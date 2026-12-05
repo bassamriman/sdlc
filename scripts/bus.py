@@ -34,16 +34,6 @@ def send(who: tuple[Path, str], to: str, text: str) -> dict:
     return record
 
 
-def doorbells(root: Path, record: dict) -> list[dict]:
-    """Native SendMessage calls the sender should make next: one per recipient session, pointing at the outbox, never carrying the payload."""
-    epic = os.environ.get("SDLC_EPIC", "")
-    fleet = json.loads((root / ".sdlc" / "fleet.json").read_text()) if (root / ".sdlc" / "fleet.json").exists() else {"agents": []}
-    gone = set(json.loads((root / ORCHESTRATOR / "retired.json").read_text())) if (root / ORCHESTRATOR / "retired.json").exists() else set()
-    names = [a["name"] for a in fleet["agents"] if a["name"] not in gone] + [ORCHESTRATOR] if record["to"] == "all" else [record["to"]]
-    note = f"fleet bus: new message from {record['from']} in {outbox(root, record['from'])}; run bus.py inbox"
-    return [{"to": f"sdlc/{epic}/{n}", "message": note} for n in names if n != record["from"]]
-
-
 def _rows(p: Path) -> list:
     out = []
     for line in p.read_text().splitlines():
@@ -125,7 +115,7 @@ def wake_recipient(to: str) -> None:
         targets = [] if to == me else [to]
     script = str(Path(__file__).with_name("fleet.py"))
     for target in targets:
-        text = "Fleet: new message for you; read it (bus.py inbox), act on it, then /sdlc:save."
+        text = "Fleet: new message for you; act on it, then /sdlc:save."
         command = [sys.executable, script, "fanout-wake", "--run"] if target == "--all" else [sys.executable, script, "wake", target, text, "--run"]
         subprocess.Popen(command, cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -137,7 +127,7 @@ def usage(cmd: str) -> int:
 
 def sent(root: Path, me: str, argv: list[str]) -> dict:
     record = send((root, me), argv[1], " ".join(argv[2:]))
-    return {"sent": record, "notify_with_SendMessage": doorbells(root, record)}
+    return {"sent": record}
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
