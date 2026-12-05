@@ -161,5 +161,43 @@ class Cli(unittest.TestCase):
         self.assertLess(len(text.splitlines()), 30)
 
 
+class FollowUpPr(unittest.TestCase):
+    def test_merged_cache_counts_only_for_its_own_pr(self) -> None:
+        root = make_root()
+        d = clone_dir(root)
+        agent = fleet.load_fleet(root)["agents"][0]
+        repo = fleet.repo_dir(root, agent)
+        (d / "merged").write_text("https://github.com/o/r/pull/5")
+        with unittest.mock.patch.object(fleet, "pr_merged_by_url", return_value=False) as asked:
+            self.assertTrue(fleet.merged_on_github(repo, agent, "https://github.com/o/r/pull/5"))
+            self.assertFalse(fleet.merged_on_github(repo, agent, "https://github.com/o/r/pull/7"))
+        asked.assert_called_once_with(repo, "https://github.com/o/r/pull/7")
+
+
+class SessionsById(unittest.TestCase):
+    def test_status_prints_the_agent_beside_the_title_found_by_id(self) -> None:
+        root = make_root()
+        fleet._store(fleet.sessions_file(root), {"api": "abcdef123456"})
+        rows = [{"sessionId": "abcdef123456", "name": "rebase-review-engine-contract"}]
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), unittest.mock.patch.object(fleet, "session_id", return_value="abcdef123456"):
+            agent = fleet.status_report(root)["agents"][0]
+        self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract"})
+
+
+class BehindBase(unittest.TestCase):
+    def test_pr_open_agent_missing_the_base_is_reported(self) -> None:
+        root = make_root()
+        clone_dir(root)
+        current = {"running": [{"name": "api", "status": "pr-open"}, {"name": "x", "status": "in-progress"}]}
+        with unittest.mock.patch.object(fleet, "contains_base", return_value=False):
+            behind = fleet.behind_base(root, current)
+        self.assertEqual(behind, [{"name": "api", "advice": "rebase and recheck before merge"}])
+        with unittest.mock.patch.object(fleet, "contains_base", return_value=True):
+            self.assertEqual(fleet.behind_base(root, current), [])
+
+    def test_fleet_doc_says_branch_protection_enforces_it(self) -> None:
+        self.assertIn("require branches to be up to date", (ROOT / "skills/fleet/references/fleet.md").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

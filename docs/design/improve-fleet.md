@@ -38,3 +38,26 @@ sequenceDiagram
 | dry run or failed launch blocks agent forever | fleet.py launch_new | fixed | verified, test LaunchedRecord |
 | open PR keeps dependants blocked | fleet.py read_status | fixed | verified, test PrOpenFromState |
 | skills/load tells agents to run bus.py inbox | skills/load/SKILL.md | deferred, not owned | verified |
+
+## Flow: follow-up PR, sessions by id, behind_base
+
+```mermaid
+sequenceDiagram
+  participant O as orchestrate / status
+  participant C as .sdlc/merged cache
+  participant G as GitHub
+  O->>C: read cached PR url
+  alt equals the current pr
+    C-->>O: merged (permanent)
+  else different or missing
+    O->>G: gh pr view current pr
+  end
+  O->>O: status: sessions.json id -> listed title (shown beside the agent)
+  O->>O: behind_base: git fetch; origin/base ancestor of HEAD? else report "rebase and recheck before merge"
+```
+
+| Hazard | Where | Status | Evidence |
+|---|---|---|---|
+| follow-up PR read as merged from the old cache | fleet.py merged_on_github | fixed | verified, test FollowUpPr |
+| two green PRs break the base together | fleet.py behind_base | report only; GitHub branch protection enforces | verified |
+| renamed session unidentifiable | fleet.py status_report | fixed, by id | inferred |

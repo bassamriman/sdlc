@@ -79,8 +79,8 @@ def merged_on_github(repo: Path, agent: dict, pr: str | None) -> bool:
     clone's HEAD, so a branch name reused after a reset never inherits an old PR. A positive answer is cached, since a
     merge is permanent, to keep status calls off the network."""
     cache = repo / ".sdlc" / "merged"
-    if cache.exists():
-        return True
+    if cache.exists() and cache.read_text().strip() == (pr or agent.get("branch", "")):
+        return True  # a merge is permanent, but only for the PR it was recorded for: a follow-up PR is checked afresh
     merged = pr_merged_by_url(repo, pr) if pr else pr_merged_by_branch(repo, agent.get("branch", ""))
     if merged and cache.parent.exists():
         cache.write_text(pr or agent.get("branch", ""))
@@ -571,7 +571,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current), **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -591,7 +591,29 @@ def wait_for_change(root: Path, seconds: float) -> bool:
 
 def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
-    return {"epic": fleet["name"], "agents": [read_status(root, a) for a in fleet["agents"]]}
+    titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
+    ids = _load(sessions_file(root), {})
+    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+
+
+def session_label(sid: str | None, titles: dict) -> dict:
+    """The agent's real session found by id, with whatever title it shows now (a session can lose its fleet name)."""
+    return {"session": {"id": sid[:8], "title": titles.get(sid)}} if sid else {}
+
+
+def contains_base(repo: Path, base: str) -> bool:
+    subprocess.run(["git", "fetch", "-q", "origin", base], cwd=repo, capture_output=True)
+    return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True).returncode == 0
+
+
+def behind_base(root: Path, current: dict) -> list[dict]:
+    """pr-open agents whose branch lacks the base tip: two PRs green alone can break the base together. Merging is the human's
+    act, so this only reports; GitHub branch protection enforces it."""
+    fleet = load_fleet(root)
+    by_name = {a["name"]: a for a in fleet["agents"]}
+    return [{"name": e["name"], "advice": "rebase and recheck before merge"} for e in current["running"]
+            if e["status"] == "pr-open" and repo_dir(root, by_name[e["name"]]).exists()
+            and not contains_base(repo_dir(root, by_name[e["name"]]), fleet.get("base", "main"))]
 
 
 WATCH_INTERVAL = 60
