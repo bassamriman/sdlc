@@ -13,7 +13,7 @@ from pathlib import Path
 import gates
 import state as st
 
-VALUE = r"""(?:[^\s"']+|"[^"]*"|'[^']*')+"""
+VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
 AT_COMMAND = r"(?:^|[;&|(\n]\s*|\b(?:then|do|sudo|exec|command)\s+)(?:\w+=\S*\s+)*"  # command position only: not text inside a quoted grep pattern
 GIT = AT_COMMAND + rf"git\b(?:\s+(?:-C|-c|--git-dir|--work-tree)\s+{VALUE}|\s+-\S+)*\s+"
 COMMIT = re.compile(GIT + r"commit(?![\w-])")
