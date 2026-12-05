@@ -44,7 +44,20 @@ SEGMENT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?(?![>&])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and is none
 VERB = re.compile(r"^(?:\w+=\S*\s+)*(?:sudo\s+)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed\s+-i|perl\s+-p?i|(?:python[0-9.]*|node|perl|ruby)\s+-[ce])\b")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
-GIT_WRITE = re.compile(r"\bgit\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*)(?:merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)\b")
+GIT_WRITE = re.compile(r"\bgit\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])(.*)")
+BRANCH_LISTS = {"-a", "-r", "-l", "-v", "-vv", "--all", "--remotes", "--list", "--verbose", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged"}
+BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track)\b)")
+
+
+def git_read_only(verb: str, rest: str) -> bool:
+    """git branch only lists when it names no branch or asks for a list, and carries no flag that changes a branch;
+    git worktree list only reads. Anything else stays a write: fail closed."""
+    words = rest.split()
+    if verb == "worktree":
+        return words[:1] == ["list"]
+    if verb != "branch" or any(BRANCH_WRITES.match(w) for w in words):
+        return False
+    return not words or any(w.split("=", 1)[0] in BRANCH_LISTS for w in words)
 GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
 
 
@@ -66,7 +79,7 @@ def segment_targets(segment: str, cwd: str) -> list[str]:
         targets += segment_paths(bare, cwd)
     targets += [resolve(t, cwd) for t in DD_OUT.findall(segment)]
     git = GIT_WRITE.search(segment)
-    if git:
+    if git and not git_read_only(git.group(2), git.group(3)):
         places = [next(p for p in m if p) for m in GIT_PLACE.findall(git.group(1))]
         targets += [resolve(p, cwd) for p in places] or [cwd]
     return targets

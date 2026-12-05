@@ -16,8 +16,24 @@ sequenceDiagram
     Note over G,H: crash or timeout blocks (fail closed)
 ```
 
+## Flow: isolate.py judges a git command in a fleet agent
+
+```mermaid
+flowchart LR
+    C[segment] --> W{GIT_WRITE verb?}
+    W -- no --> N[no git target]
+    W -- yes --> R{git_read_only?}
+    R -- "branch: no name or a list flag, no write flag; worktree list" --> N
+    R -- otherwise --> T["target = -C / --git-dir / --work-tree, else cwd"]
+    T --> O{outside workspace?} -- yes --> A[ask]
+```
+
+`checkout-index` no longer matches `checkout` (verb must end at a non-word, non-dash character).
+
 ## Pitfalls
 
 | Hazard | Where | Status |
 |---|---|---|
 | Exponential backtracking on `git -C <long path>` hit the 30 s hook timeout and blocked the command | scripts/guard.py:16 | fixed, verified (200-char path judged under 0.1 s) |
+| `git branch -a`, `--show-current`, `worktree list`, `checkout-index` judged as writes, prompting for reads outside the workspace | scripts/isolate.py:47 | fixed, verified |
+| An unknown `git branch` flag combination (e.g. `-av`) is still judged a write | scripts/isolate.py git_read_only | deferred: fails closed by design |
