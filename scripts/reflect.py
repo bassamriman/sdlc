@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import sys
 from collections import Counter
+from pathlib import Path
 
 import record
 
@@ -17,7 +18,24 @@ def read(log: str) -> list[dict]:
         lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()[-TAIL:]
     except OSError:
         return []
-    return [json.loads(line) for line in lines if line.strip()]
+    rows = []
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict):
+            rows.append(row)
+    return rows
+
+
+def skill_dirs() -> list[str]:
+    root = Path(__file__).resolve().parent.parent / "skills"
+    return sorted(p.name for p in root.iterdir() if (p / "SKILL.md").exists()) if root.is_dir() else []
+
+
+def bare(name: str) -> str:
+    return name.split(":", 1)[-1]
 
 
 def seconds_between(a: dict, b: dict) -> float:
@@ -46,7 +64,8 @@ def repeats(rows: list[dict]) -> Counter:
 def summary(rows: list[dict], feedback: list[dict]) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
-        "skills": Counter(r["skill"] for r in rows if r["kind"] == "skill").most_common(TOP),
+        "skills": Counter(r["skill"] for r in rows if r["kind"] == "skill").most_common(),
+        "unused": sorted(set(skill_dirs()) - {bare(r["skill"]) for r in rows if r["kind"] == "skill" and r.get("skill")}),
         "skill_failures": Counter(r["skill"] for r in rows if r["kind"] == "skill" and r.get("ok") is False).most_common(TOP),
         "sequences": sequences(rows).most_common(TOP),
         "repeats_within_2min": repeats(rows).most_common(TOP),

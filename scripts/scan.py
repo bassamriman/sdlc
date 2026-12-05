@@ -197,9 +197,15 @@ def slice_findings(file: str, root) -> list[str]:
     return found
 
 
+def rule_name(item: str) -> str:
+    if item.startswith("slice:"):
+        return "slice"  # its message carries line and file counts that would make every firing a distinct rule
+    return item.split(": ", 1)[-1].split(",")[0].split(";")[0]
+
+
 def report(found: list[str], file: str, cwd: str) -> None:
     record.append({"kind": "scan", "cwd": os.path.basename(cwd), "file": os.path.basename(file),
-                   "rules": [item.split(": ", 1)[-1].split(",")[0].split(";")[0] for item in found]})
+                   "rules": [rule_name(item) for item in found]})
     print(f"sdlc standards scan, {os.path.basename(file)}:", file=sys.stderr)
     for item in found[:MAX_FINDINGS]:
         print(f"  {item}", file=sys.stderr)

@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 
 TRIVIAL = {"ls", "cat", "echo", "cd", "pwd", "head", "tail", "wc", "true", "false", "which", "env", "printenv"}
+INTERPRETERS, SCRIPT_EXT = ("python", "node", "bash", "sh", "ruby"), (".py", ".sh", ".js", ".rb")
+REDIRECT = re.compile(r"^(\d*[<>]|<<|&>)")
 INTENT_MAX, ARGS_MAX, TEXT_MAX = 280, 160, 2000
 
 
@@ -40,7 +42,7 @@ def append(record: dict, log: str = "usage") -> None:
 
 
 def signature(command: str) -> str | None:
-    segment = command.split("&&")[0].split("||")[0].split(";")[0].split("|")[0]
+    segment = command.split("<<")[0].split("\n")[0].split("&&")[0].split("||")[0].split(";")[0].split("|")[0]
     try:
         tokens = [t for t in shlex.split(segment) if "=" not in t or t.startswith("-")]
     except ValueError:
@@ -48,8 +50,18 @@ def signature(command: str) -> str | None:
     if not tokens or os.path.basename(tokens[0]) in TRIVIAL:
         return None
     binary = os.path.basename(tokens[0])
-    sub = next((t for t in tokens[1:] if not t.startswith(("-", "/", ".", "~"))), "")
+    rest = [t for t in tokens[1:] if not REDIRECT.match(t)]
+    if binary.startswith(INTERPRETERS):
+        script = next((t for t in rest if t.endswith(SCRIPT_EXT)), None)
+        if script:
+            after = rest[rest.index(script) + 1:]
+            return f"{os.path.basename(script)} {next((t for t in after if plain(t)), '')}".strip()
+    sub = next((t for t in rest if plain(t)), "")
     return f"{binary} {sub}".strip()
+
+
+def plain(token: str) -> bool:
+    return not token.startswith(("-", "/", ".", "~")) and "/" not in token
 
 
 def outcome(event: dict) -> bool | None:
