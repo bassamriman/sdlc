@@ -24,9 +24,20 @@ def read(log: str) -> list[dict]:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and isinstance(row.get("kind"), str) and "ts" in row:
+        if well_formed(row):
             rows.append(row)
     return rows
+
+
+def well_formed(row: object) -> bool:
+    """Parse at the boundary: later code indexes kind, ts and (for skill rows) skill without checks."""
+    if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not isinstance(row.get("ts"), str):
+        return False
+    try:
+        dt.datetime.fromisoformat(row["ts"])
+    except ValueError:
+        return False
+    return row["kind"] != "skill" or isinstance(row.get("skill"), str)
 
 
 def skill_dirs() -> list[str]:
@@ -34,8 +45,16 @@ def skill_dirs() -> list[str]:
     return sorted(p.name for p in root.iterdir() if (p / "SKILL.md").exists()) if root.is_dir() else []
 
 
-def bare(name: str) -> str:
-    return name.split(":", 1)[-1]
+def own_skill(name: object) -> str | None:
+    """The directory name for a skill of this plugin (`sdlc:plan` or bare `plan`); None for other plugins' skills or junk."""
+    if not isinstance(name, str):
+        return None
+    prefix, _, rest = name.rpartition(":")
+    return rest if prefix in ("", "sdlc") and rest else None
+
+
+def skill_names(rows: list[dict]) -> list[str]:
+    return [r["skill"] for r in rows if r["kind"] == "skill" and isinstance(r.get("skill"), str)]
 
 
 def seconds_between(a: dict, b: dict) -> float:
@@ -52,7 +71,7 @@ def unresolved_intents(rows: list[dict]) -> list[str]:
 
 
 def sequences(rows: list[dict]) -> Counter:
-    skills = [r["skill"] for r in rows if r["kind"] == "skill" and r.get("skill")]
+    skills = skill_names(rows)
     return Counter(f"{a} > {b}" for a, b in zip(skills, skills[1:]) if a != b)
 
 
@@ -64,9 +83,9 @@ def repeats(rows: list[dict]) -> Counter:
 def summary(rows: list[dict], feedback: list[dict]) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
-        "skills": Counter(r["skill"] for r in rows if r["kind"] == "skill").most_common(),
-        "unused": sorted(set(skill_dirs()) - {bare(r["skill"]) for r in rows if r["kind"] == "skill" and r.get("skill")}),
-        "skill_failures": Counter(r["skill"] for r in rows if r["kind"] == "skill" and r.get("ok") is False).most_common(TOP),
+        "skills": Counter(skill_names(rows)).most_common(),
+        "unused": sorted(set(skill_dirs()) - {own_skill(n) for n in skill_names(rows)}),
+        "skill_failures": Counter(r["skill"] for r in rows if r["kind"] == "skill" and r.get("ok") is False and isinstance(r.get("skill"), str)).most_common(TOP),
         "sequences": sequences(rows).most_common(TOP),
         "repeats_within_2min": repeats(rows).most_common(TOP),
         "commands": Counter(r["sig"] for r in rows if r["kind"] == "cmd").most_common(TOP),

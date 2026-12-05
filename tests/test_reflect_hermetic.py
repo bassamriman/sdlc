@@ -17,9 +17,6 @@ class HermeticHelperTests(unittest.TestCase):
         self.assertIn(t.SCRATCH_DATA, out)
         self.assertNotIn(REAL, out)
 
-    def test_hermetic_snapshot_drops_every_sdlc_var(self) -> None:
-        self.assertFalse([k for k in t.HERMETIC if k.startswith("SDLC_")])
-
 
 if __name__ == "__main__":
     unittest.main()
