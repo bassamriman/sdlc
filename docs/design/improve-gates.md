@@ -70,5 +70,5 @@ the first commit rather than learned from the commit gate's denial. The generic 
 | Review gate bypassed by `gh pr new`, `gh -R x pr create`, `env gh`, `--head other`, `cd` or a HEAD-moving git verb in the same command, and by an unborn HEAD echoing the literal `HEAD` | scripts/guard.py review_missing, scripts/state.py head_sha | fixed, verified (wrap review) |
 | Read-only exemption fooled by a `#` comment, an option value (`--format -v`), `-v`/`-a` with a name, or a second git after `&`, newline or `$(` | scripts/isolate.py git_read_only, segment_targets | fixed, verified (wrap review) |
 | An agent can write `reviewed_head` itself (`state.py reviewed`) without reviewing | scripts/state.py | deferred: same self-attestation as `mark-checked`; raised with the orchestrator |
-| Wrap commits after the review, so the first `gh pr create` is denied | skills/wrap (not owned here) | deferred: raised with the orchestrator |
-| prlink.py matches only `gh pr create`, not `gh pr new` | scripts/prlink.py (not owned here) | deferred: raised with the orchestrator |
+| Wrap commits after the review, so the first `gh pr create` is denied | skills/wrap/SKILL.md step 7 | fixed: wrap records the review after its last commit |
+| prlink.py matched only `gh pr create`, and a quoted `echo` of it | scripts/prlink.py | fixed, verified: shares guard.PR_ACTION |
