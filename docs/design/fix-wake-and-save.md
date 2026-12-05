@@ -36,3 +36,7 @@ sequenceDiagram
 |---|---|---|
 | a busy orchestrator never got the retry: the signature moved once and `last` was set | `watch` | fixed: `owed` retries while unread and the wake had no effect |
 | reading the inbox changes the signature | `watch` | fixed: a change that only lowers unread wakes nobody |
+
+## Saved context shape
+
+`skills/save/SKILL.md` and step 6 of `skills/orchestrate/SKILL.md` now say: one fact per line, short bullets, never a running log on one line. Both stay under 30 lines (tested). No flow or state changes.

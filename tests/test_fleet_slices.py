@@ -327,3 +327,11 @@ class WatchSignatureUnread(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 fleet.watch(root)
         self.assertEqual(len(calls), 3)  # busy twice, woke once, then quiet: no loop
+
+
+class SavedContextShape(unittest.TestCase):
+    def test_save_and_orchestrate_step_6_say_one_fact_per_line(self) -> None:
+        for skill in ("save", "orchestrate"):
+            text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+            self.assertIn("one fact per line", text, skill)
+            self.assertLess(len(text.splitlines()), 30, skill)
