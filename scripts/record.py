@@ -11,6 +11,10 @@ import sys
 from pathlib import Path
 
 TRIVIAL = {"ls", "cat", "echo", "cd", "pwd", "head", "tail", "wc", "true", "false", "which", "env", "printenv"}
+INTERPRETER, SCRIPT_EXT = re.compile(r"^(python[\d.]*|node|bash|sh|ruby)$"), (".py", ".sh", ".js", ".rb")
+REDIRECT = re.compile(r"^(\d*[<>]|<<|&>)")
+REDIRECT_OP = re.compile(r"^(\d*>>?|\d*<|&>>?)$")
+WORD = re.compile(r"^[a-z][a-z-]{0,30}$")  # a subcommand looks like a verb; tokens, emails and hosts do not
 INTENT_MAX, ARGS_MAX, TEXT_MAX = 280, 160, 2000
 
 
@@ -39,17 +43,63 @@ def append(record: dict, log: str = "usage") -> None:
         f.write(json.dumps(stamped) + "\n")
 
 
+def tokens_of(command: str) -> list[str] | None:
+    """Parse the first simple command. The heredoc cut comes first; when it leaves an unterminated quote
+    (`git commit -m "$(cat <<EOF ...`), fall back to the separator split alone."""
+    seps = lambda text: text.split("&&")[0].split("||")[0].split(";")[0].split("|")[0]
+    for segment in (seps(command.split("<<")[0].split("\n")[0].replace("\\\n", " ")), seps(command)):
+        try:
+            return [t for t in shlex.split(segment) if "=" not in t or t.startswith("-")]
+        except ValueError:
+            continue
+    return None
+
+
 def signature(command: str) -> str | None:
-    segment = command.split("&&")[0].split("||")[0].split(";")[0].split("|")[0]
-    try:
-        tokens = [t for t in shlex.split(segment) if "=" not in t or t.startswith("-")]
-    except ValueError:
-        return None
+    tokens = tokens_of(command)
     if not tokens or os.path.basename(tokens[0]) in TRIVIAL:
         return None
     binary = os.path.basename(tokens[0])
-    sub = next((t for t in tokens[1:] if not t.startswith(("-", "/", ".", "~"))), "")
-    return f"{binary} {sub}".strip()
+    rest = drop_redirects(tokens[1:])
+    if INTERPRETER.match(binary):
+        script = script_of(rest)
+        if script:
+            return f"{os.path.basename(script)} {subcommand(rest[rest.index(script) + 1:])}".strip()
+    code = {"-c", "-e"} & set(rest) if INTERPRETER.match(binary) else set()
+    return binary if code else f"{binary} {subcommand(rest)}".strip()
+
+
+def script_of(rest: list[str]) -> str | None:
+    for t in rest:
+        if t in ("-m", "-c", "-e"):
+            return None
+        if t.endswith(SCRIPT_EXT):
+            return t
+    return None
+
+
+def subcommand(rest: list[str]) -> str:
+    """The first plain word that is not the value of a preceding flag, so `--token abc` never logs abc."""
+    for i, t in enumerate(rest):
+        if WORD.match(t) and not (i and rest[i - 1].startswith("-") and rest[i - 1] != "-m"):  # -m names a module, not data
+            return t
+    return ""
+
+
+def drop_redirects(tokens: list[str]) -> list[str]:
+    kept, skip = [], False
+    for t in tokens:
+        if skip:
+            skip = False
+        elif REDIRECT_OP.match(t):
+            skip = True  # the target file follows as its own token
+        elif not REDIRECT.match(t):
+            kept.append(t)
+    return kept
+
+
+def plain(token: str) -> bool:
+    return not token.startswith(("-", "/", ".", "~")) and "/" not in token
 
 
 def outcome(event: dict) -> bool | None:
