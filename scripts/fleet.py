@@ -65,10 +65,9 @@ def read_status(root: Path, agent: dict) -> dict:
     if not pr and (sdlc / "context.md").exists():
         found = PR_URL.search((sdlc / "context.md").read_text())
         pr = found.group(0) if found else None
-    saved = status  # only a status the agent saved itself is checked against GitHub; a lifted one waits for its save, so it never flips back
     if hooked and status in ("in-progress", "not-started") and not _merged_marker(sdlc, pr):
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
-    if saved == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
+    if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
@@ -620,12 +619,12 @@ def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
     titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
     ids = _load(sessions_file(root), {})
-    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
 
 
-def session_label(sid: str | None, titles: dict) -> dict:
-    """The agent's real session found by id, with whatever title it shows now (a session can lose its fleet name)."""
-    return {"session": {"id": sid[:8], "title": titles.get(sid)}} if sid else {}
+def session_label(agent: str, sid: str | None, titles: dict) -> dict:
+    """The agent's real session found by id, with whatever title it shows now (a session can lose its fleet name) and the agent it belongs to."""
+    return {"session": {"id": sid[:8], "title": titles.get(sid), "agent": agent}} if sid else {}
 
 
 def contains_base(repo: Path, base: str) -> bool:

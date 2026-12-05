@@ -148,15 +148,15 @@ class PrOpenFromState(unittest.TestCase):
         with unittest.mock.patch.object(fleet, "merged_on_github", return_value=False):
             self.assertEqual(fleet.read_status(root, agent)["status"], "pr-open")
 
-    def test_a_lifted_merged_pr_stays_pr_open_instead_of_flipping(self) -> None:
+    def test_a_lifted_pr_that_merged_reads_done(self) -> None:
         root = make_root()
         d = clone_dir(root)
         (d / "context.md").write_text("**Status**: in-progress\n")
         (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True) as asked:
-            self.assertEqual([fleet.read_status(root, agent)["status"] for _ in range(2)], ["pr-open", "pr-open"])
-        asked.assert_not_called()
+        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True):
+            self.assertEqual(fleet.read_status(root, agent)["status"], "done")
+            self.assertEqual(fleet.active(root), [])
 
     def test_blocked_done_and_no_pr_stay(self) -> None:
         self.assertEqual(self.status("blocked"), "blocked")
@@ -249,7 +249,7 @@ class SessionsById(unittest.TestCase):
         rows = [{"sessionId": "abcdef123456", "name": "rebase-review-engine-contract"}]
         with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), unittest.mock.patch.object(fleet, "session_id", return_value="abcdef123456"):
             agent = fleet.status_report(root)["agents"][0]
-        self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract"})
+        self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract", "agent": "api"})
 
 
 class ContainsBase(unittest.TestCase):
