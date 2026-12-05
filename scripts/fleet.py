@@ -65,9 +65,10 @@ def read_status(root: Path, agent: dict) -> dict:
     if not pr and (sdlc / "context.md").exists():
         found = PR_URL.search((sdlc / "context.md").read_text())
         pr = found.group(0) if found else None
+    saved = status  # only a status the agent saved itself is checked against GitHub; a lifted one waits for its save, so it never flips back
     if hooked and status in ("in-progress", "not-started") and not _merged_marker(sdlc, pr):
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
-    if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
+    if saved == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
@@ -146,8 +147,8 @@ def sessions_file(root: Path) -> Path:
 
 def listed_sessions() -> list[dict]:
     try:
-        out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True)
-    except OSError:  # no claude on PATH
+        out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):  # no claude on PATH, or it hangs
         return []
     return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
 
@@ -476,10 +477,19 @@ def launched_file(root: Path) -> Path:
     return root / bus.ORCHESTRATOR / "launched.json"
 
 
+LAUNCH_GRACE = 300
+
+
+def recently_launched(root: Path, name: str) -> bool:
+    """A background session is not listed for a moment after `claude --bg` returns, so it must not read as lost yet."""
+    at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
+    return time.time() - at < LAUNCH_GRACE
+
+
 def is_lost(root: Path, agent: dict) -> bool:
     """Recorded as launched, yet no session exists and nothing was saved. Never judged when the session list is empty: a failed
     `claude agents` listing looks the same, and a second session in the same clone is worse than a late relaunch."""
-    return (bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
+    return (not recently_launched(root, agent["name"]) and bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
             and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
 
 
@@ -488,7 +498,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
     by_name = {a["name"]: a for a in fleet["agents"]}
-    lost = {n for n in launched if n in by_name and is_lost(root, by_name[n])}
+    lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root)]
     ran = []
     for name in started:
@@ -496,6 +506,9 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
         if run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
     _store(path, sorted(launched | set(ran)))
+    if ran:
+        stamps = root / bus.ORCHESTRATOR / "launched_at.json"
+        _store(stamps, {**_load(stamps, {}), **{n: time.time() for n in ran}})
     return ran if run else started
 
 
@@ -585,7 +598,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current), **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current) if run else [], **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -617,7 +630,7 @@ def session_label(sid: str | None, titles: dict) -> dict:
 
 def contains_base(repo: Path, base: str) -> bool:
     try:
-        fetched = subprocess.run(["git", "fetch", "-q", "origin", base], cwd=repo, capture_output=True, timeout=30).returncode == 0
+        fetched = subprocess.run(["git", "fetch", "-q", "origin", "--", base], cwd=repo, capture_output=True, timeout=30).returncode == 0
         return not fetched or subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return True  # unknown is not reported: a stale origin ref must not produce a false "rebase" order
@@ -868,6 +881,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
 
 def bootstrap(root: Path, name: str | None = None) -> Path:
     """An empty fleet in this folder, so the orchestrator can start before any agent exists; /sdlc:orchestrate defines them."""
+    if name and not re.fullmatch(r"[\w.-]+", name):
+        raise SystemExit(f"epic name {name!r} may contain only letters, digits, '.', '_' and '-'")
     draft = root / "fleet.json"
     if not draft.exists():
         draft.write_text(json.dumps({"name": name or root.name, "agents": []}, indent=2) + "\n")

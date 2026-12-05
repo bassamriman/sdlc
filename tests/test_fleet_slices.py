@@ -66,7 +66,6 @@ class LaunchedRecord(unittest.TestCase):
     def test_successful_launch_is_recorded(self) -> None:
         root = make_root()
         self.assertEqual(self.launch(root, run=True, code=0), ["api"])
-        self.assertEqual(self.launch(root, run=True, code=1), [], "a failed launch is not reported as launched")
         self.assertEqual(self.recorded(root), ["api"])
 
     def test_recorded_agent_with_no_session_and_not_started_is_relaunched(self) -> None:
@@ -74,6 +73,12 @@ class LaunchedRecord(unittest.TestCase):
         fleet._store(fleet.launched_file(root), ["api"])
         with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
             self.assertEqual(self.launch(root, run=True, code=0), ["api"])
+
+    def test_a_just_launched_agent_is_not_relaunched_before_its_session_is_listed(self) -> None:
+        root = make_root()
+        self.launch(root, run=True, code=0)
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+            self.assertEqual(self.launch(root, run=True, code=0), [])
 
     def test_failed_session_listing_never_relaunches(self) -> None:
         root = make_root()
@@ -84,8 +89,23 @@ class LaunchedRecord(unittest.TestCase):
     def test_recorded_agent_with_a_session_is_left_alone(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "session_state", return_value="idle"):
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]), \
+                unittest.mock.patch.object(fleet, "session_state", return_value="idle"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
             self.assertEqual(fleet.launch_new(root, ["api"], run=True), [])
+        ran.assert_not_called()
+
+    def test_failed_relaunch_is_not_reported_and_not_recorded_twice(self) -> None:
+        root = make_root()
+        fleet._store(fleet.launched_file(root), ["api"])
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+            self.assertEqual(self.launch(root, run=True, code=1), [])
+
+    def test_saved_in_progress_agent_with_no_session_is_not_relaunched(self) -> None:
+        root = make_root()
+        (clone_dir(root) / "context.md").write_text("**Status**: in-progress\n")
+        fleet._store(fleet.launched_file(root), ["api"])
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+            self.assertEqual(self.launch(root, run=True, code=0), [])
 
 
 class PrOpenFromState(unittest.TestCase):
@@ -111,7 +131,6 @@ class PrOpenFromState(unittest.TestCase):
         (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
         (d / "merged").write_text("https://github.com/o/r/pull/3")
         agent = fleet.load_fleet(root)["agents"][0]
-        self.assertEqual(fleet.read_status(root, agent)["status"], "done" if False else fleet.read_status(root, agent)["status"])
         self.assertEqual(fleet.read_status(root, agent)["status"], "in-progress")
 
     def test_a_url_only_in_context_does_not_lift_in_progress(self) -> None:
@@ -119,6 +138,25 @@ class PrOpenFromState(unittest.TestCase):
         (clone_dir(root) / "context.md").write_text("**Status**: in-progress\nsee https://github.com/o/r/pull/9\n")
         agent = fleet.load_fleet(root)["agents"][0]
         self.assertEqual(fleet.read_status(root, agent)["status"], "in-progress")
+
+    def test_an_older_merged_pr_does_not_block_the_lift_for_a_follow_up(self) -> None:
+        root = make_root()
+        d = clone_dir(root)
+        (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/7"}))
+        (d / "merged").write_text("https://github.com/o/r/pull/3")
+        agent = fleet.load_fleet(root)["agents"][0]
+        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=False):
+            self.assertEqual(fleet.read_status(root, agent)["status"], "pr-open")
+
+    def test_a_lifted_merged_pr_stays_pr_open_instead_of_flipping(self) -> None:
+        root = make_root()
+        d = clone_dir(root)
+        (d / "context.md").write_text("**Status**: in-progress\n")
+        (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
+        agent = fleet.load_fleet(root)["agents"][0]
+        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True) as asked:
+            self.assertEqual([fleet.read_status(root, agent)["status"] for _ in range(2)], ["pr-open", "pr-open"])
+        asked.assert_not_called()
 
     def test_blocked_done_and_no_pr_stay(self) -> None:
         self.assertEqual(self.status("blocked"), "blocked")
@@ -172,6 +210,12 @@ class Cli(unittest.TestCase):
             out = self.run_cli(*args, cwd=cwd)
             self.assertNotIn("Traceback", out.stderr)
             self.assertIn("usage", (out.stdout + out.stderr).lower())
+        self.assertEqual(self.run_cli("init", "--help", cwd=cwd).returncode, 0)
+        self.assertEqual(self.run_cli("init", cwd=cwd).returncode, 2)
+
+    def test_up_with_a_bad_epic_name_is_refused(self) -> None:
+        with self.assertRaises(SystemExit):
+            fleet.bootstrap(Path(tempfile.mkdtemp()), "a/b")
 
     def test_up_name_names_the_epic(self) -> None:
         cwd = Path(tempfile.mkdtemp()).resolve()
@@ -206,6 +250,27 @@ class SessionsById(unittest.TestCase):
         with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), unittest.mock.patch.object(fleet, "session_id", return_value="abcdef123456"):
             agent = fleet.status_report(root)["agents"][0]
         self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract"})
+
+
+class ContainsBase(unittest.TestCase):
+    def check(self, *results):
+        calls = iter(results)
+        def fake(*a, **k):
+            r = next(calls)
+            if isinstance(r, Exception):
+                raise r
+            return subprocess.CompletedProcess(a, r)
+        with unittest.mock.patch.object(fleet.subprocess, "run", side_effect=fake):
+            return fleet.contains_base(Path("."), "main")
+
+    def test_ancestor_check_decides_when_fetch_works(self) -> None:
+        self.assertTrue(self.check(0, 0))
+        self.assertFalse(self.check(0, 1))
+
+    def test_unknown_is_not_reported_behind(self) -> None:
+        self.assertTrue(self.check(1))
+        self.assertTrue(self.check(subprocess.TimeoutExpired("git", 30)))
+        self.assertTrue(self.check(OSError()))
 
 
 class BehindBase(unittest.TestCase):

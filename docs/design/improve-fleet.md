@@ -68,6 +68,10 @@ sequenceDiagram
 |---|---|---|---|
 | URL in context.md or a merged old PR lifted a working agent to pr-open then done | fleet.py read_status | fixed: lift needs the hook's state.json pr_url and no merged marker for it | verified |
 | failed `claude agents` listing relaunches a live agent | fleet.py is_lost | fixed for an empty listing | verified |
-| a just-launched session not yet listed can be relaunched | fleet.py is_lost | deferred: needs a launch timestamp | inferred |
-| behind_base fetches into live clones serially | fleet.py contains_base | deferred: timeouts added; ls-remote sha would avoid writes | verified |
+| a just-launched session not yet listed was relaunched | fleet.py is_lost | fixed: 5 minute grace from orchestrator/launched_at.json | verified |
+| behind_base fetches into live clones serially | fleet.py contains_base | partly fixed: timeouts, option guard, skipped on dry runs; ls-remote sha would avoid writes (deferred) | verified |
 | start_watch is check-then-spawn | fleet.py start_watch | deferred | verified |
+| lifted pr-open then read done then flipped back to in-progress | fleet.py read_status | fixed: only a saved pr-open is checked against GitHub | verified |
+| is_lost evaluated for every launched agent, listing without timeout | fleet.py launch_new, listed_sessions | fixed: ready agents only, 30s timeout | verified |
+| epic name with a slash widens the session-name prefix | fleet.py bootstrap | fixed: name must match letters, digits, dot, underscore, dash | inferred |
+| fresh clone launched days after init may start on a stale base | launch prompt | deferred: item 7 approves init only; base_moved and behind_base cover it | inferred |
