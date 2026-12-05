@@ -49,6 +49,12 @@ sequenceDiagram
 
 Default `off`; a fleet sets `review=require` in fleet.json `gates`; a misspelled value tightens to `require`. `gh pr merge` is not gated by review.
 
+## Flow: check.py
+
+GREEN now also prints `commit record template: <plugin>/skills/check/references/record.md`, so the record format is read before
+the first commit rather than learned from the commit gate's denial. The generic pack lints with
+`git diff --check && git diff --cached --check`: an empty repo is green, a whitespace error, staged or not, is red.
+
 ## Pitfalls
 
 | Hazard | Where | Status |
@@ -58,3 +64,6 @@ Default `off`; a fleet sets `review=require` in fleet.json `gates`; a misspelled
 | An unknown `git branch` flag combination (e.g. `-av`) is still judged a write | scripts/isolate.py git_read_only | deferred: fails closed by design |
 | PR opened on unreviewed work | scripts/guard.py review_missing | fixed, verified, when the epic sets review=require |
 | Fixes applied after the review and committed before `state.py reviewed` are themselves unreviewed | skills/review/SKILL.md | deferred: the record is taken after the fixes so the gate does not loop |
+| Record format learned only from a denied commit | scripts/check.py main | fixed, verified |
+| Generic pack had every command null, so check was red in any unknown repo | stacks/generic.json | fixed, verified; green now means no whitespace errors, nothing more |
+| `git diff --check` alone misses staged changes | stacks/generic.json | fixed, verified (cached diff checked too) |
