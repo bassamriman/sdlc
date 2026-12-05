@@ -136,6 +136,7 @@ TRANSITIONS = {
     "base": lambda s, a: record_base(s),
     "set": lambda s, a: {**s, a[0]: a[1]},
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
+    "reviewed": lambda s, a: {**s, "reviewed_head": git(root(), "rev-parse", "HEAD").strip()},
     "mark-checked": lambda s, a: {**s, "checked_hash": tree_hash()},
 }
 

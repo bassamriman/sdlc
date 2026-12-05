@@ -30,6 +30,25 @@ flowchart LR
 
 `checkout-index` no longer matches `checkout` (verb must end at a non-word, non-dash character).
 
+## State: the review gate (`review`: off | require)
+
+```mermaid
+sequenceDiagram
+    participant R as /sdlc:review
+    participant S as state.py (.sdlc/state.json)
+    participant G as guard.py
+    R->>S: reviewed -> reviewed_head = git rev-parse HEAD
+    Note over G: gh pr create, gates.review == require
+    G->>S: load reviewed_head
+    alt reviewed_head == HEAD
+        G-->>G: fall through to the pr gate (ask or auto)
+    else missing, stale (new commit), unreadable
+        G-->>G: deny (fail closed)
+    end
+```
+
+Default `off`; a fleet sets `review=require` in fleet.json `gates`; a misspelled value tightens to `require`. `gh pr merge` is not gated by review.
+
 ## Pitfalls
 
 | Hazard | Where | Status |
@@ -37,3 +56,5 @@ flowchart LR
 | Exponential backtracking on `git -C <long path>` hit the 30 s hook timeout and blocked the command | scripts/guard.py:16 | fixed, verified (200-char path judged under 0.1 s) |
 | `git branch -a`, `--show-current`, `worktree list`, `checkout-index` judged as writes, prompting for reads outside the workspace | scripts/isolate.py:47 | fixed, verified |
 | An unknown `git branch` flag combination (e.g. `-av`) is still judged a write | scripts/isolate.py git_read_only | deferred: fails closed by design |
+| PR opened on unreviewed work | scripts/guard.py review_missing | fixed, verified, when the epic sets review=require |
+| Fixes applied after the review and committed before `state.py reviewed` are themselves unreviewed | skills/review/SKILL.md | deferred: the record is taken after the fixes so the gate does not loop |

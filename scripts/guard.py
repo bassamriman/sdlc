@@ -21,6 +21,7 @@ PUSH = re.compile(GIT + r"push\b(?P<rest>[^|&;]*)")
 BRANCH_DELETE = re.compile(GIT + r"branch\b[^|&;]*\s(-d|-D|--delete)\b")
 REMOTE_DELETE = re.compile(r"(^|\s)(--delete|-d|:\S+)(\s|$)")
 PR_ACTION = re.compile(AT_COMMAND + r"gh\s+pr\s+(create|merge)\b")
+PR_CREATE = re.compile(AT_COMMAND + r"gh\s+pr\s+create\b")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 RELEVANT = re.compile(r"\b(git|gh)\b")
 
@@ -101,6 +102,14 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
         return True
 
 
+def review_missing(command: str, cwd: str | None) -> bool:
+    """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (state.py reviewed)."""
+    if not PR_CREATE.search(command) or gates.current()["review"] != "require":
+        return False
+    reviewed = st.load(cwd).get("reviewed_head")
+    return not reviewed or reviewed != st.git(st.root(cwd), "rev-parse", "HEAD").strip()
+
+
 def confirmations(command: str) -> None:
     """Human gates per SDLC_GATES; the bare force-push denial never relaxes."""
     gate = gates.current()
@@ -126,6 +135,9 @@ def _main() -> int:
     if commit_blocked(command, event.get("cwd")):
         print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
         return 2
+    if review_missing(command, event.get("cwd")):
+        decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR; run /sdlc:wrap (it runs /sdlc:review), then open the PR")
+        return 0
     confirmations(command)
     return 0
 
