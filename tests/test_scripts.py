@@ -352,7 +352,7 @@ class FleetTests(unittest.TestCase):
         command = run("fleet.py", "launch", "api", cwd=self.root).stdout
         self.assertIn(f"SDLC_AGENT_WORKSPACE={self.root / 'api'}", command)
         self.assertIn("--name sdlc/epic/api", command)
-        self.assertIn("rebase this branch onto origin/main", command)
+        self.assertNotIn("/sdlc:rebase", command, "a fresh clone is already on the base; rebase belongs to the base-moved wake")
         self.assertIn("push and open the draft PR", command)
         self.assertNotIn("--plugin-dir", command)
         self.assertIn("--model sonnet --effort low --permission-mode auto", command, "speed by default")
@@ -435,8 +435,7 @@ class OrchestratorTests(FleetTests):
         api = {"SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_WORKSPACE": str(self.root / "api")}
         orch = {"SDLC_FLEET_ROOT": str(self.root)}
         sent = json.loads(run("bus.py", "send", "orchestrator", "contract v1 published", cwd=self.root, env={**api, "SDLC_EPIC": "epic"}).stdout)
-        self.assertEqual(sent["notify_with_SendMessage"][0]["to"], "sdlc/epic/orchestrator")
-        self.assertIn("outbox.jsonl", sent["notify_with_SendMessage"][0]["message"])
+        self.assertEqual(list(sent), ["sent"], "send wakes the recipient itself; no SendMessage doorbell")
         run("bus.py", "send", "all", "freeze at 17:00", cwd=self.root, env=orch)
         self.assertTrue((self.root / "api" / "outbox.jsonl").exists())
         self.assertEqual(run("bus.py", "peek", cwd=self.root, env=orch).stdout.strip(), "1")
@@ -451,8 +450,7 @@ class OrchestratorTests(FleetTests):
     def test_orchestrate_launches_ready_once_and_reports_done(self) -> None:
         step = json.loads(run("fleet.py", "orchestrate", cwd=self.root).stdout)
         self.assertEqual(step["launched_now"], ["contracts", "web"])
-        again = json.loads(run("fleet.py", "orchestrate", cwd=self.root).stdout)
-        self.assertEqual(again["launched_now"], [])
+        self.assertEqual(json.loads((self.root / "orchestrator" / "launched.json").read_text()), [], "a dry run records nothing")
         for name in ("contracts", "api", "web"):
             self.status(name, "done")
         self.assertTrue(json.loads(run("fleet.py", "orchestrate", cwd=self.root).stdout)["epic_done"])

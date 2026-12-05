@@ -64,6 +64,8 @@ def read_status(root: Path, agent: dict) -> dict:
     if not pr and (sdlc / "context.md").exists():
         found = PR_URL.search((sdlc / "context.md").read_text())
         pr = found.group(0) if found else None
+    if pr and status in ("in-progress", "not-started"):
+        status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
     if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
@@ -310,10 +312,15 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     name, epic = agent["name"], fleet["name"]
     workspace, repo = root / name, repo_dir(root, agent)
     base = fleet.get("base", "main")
-    push = (f"Pushing this branch to origin ({agent['branch']}) is expected and approved for this epic; never force-push."
-            if gates.parse(gates.encode(fleet))["push"] == "auto" else "When the slice is done, push and open the draft PR with /sdlc:pr open; the push and PR gates ask the human, so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator). Work through every slice of your plan without stopping between them: after each commit go straight to the next slice. End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
-    prompt = (f"You are fleet agent {name} of epic {epic}. First sync: git fetch origin and rebase this branch onto origin/{base} "
-              f"(/sdlc:rebase).{start_contract(root, agent, fleet)} {push} Then /sdlc:init, read your fleet inbox (bus.py inbox); then /sdlc:load if .sdlc/context.md exists, "
+    work = ("Work through every slice of your plan without stopping between them: after each commit go straight to the next slice. "
+            "End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
+    if gates.parse(gates.encode(fleet))["push"] == "auto":
+        push = (f"Pushing this branch to origin ({agent['branch']}) is expected and approved for this epic; never force-push. {work} "
+                "When every slice is done, run /sdlc:wrap, then open the draft PR with /sdlc:pr open. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
+    else:
+        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open; the push and PR gates ask the human, "
+                "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
+    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
               f"before deciding anything, and ask the orchestrator over the bus to change it. Run /sdlc:save before you stop.")
     session = shlex.quote(f"sdlc/{epic}/{name}")
@@ -466,12 +473,15 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
-    started = [name for name in ready if name not in launched and name not in retired(root)]
+    lost = {n for n in launched if session_state(root, n) == "absent" and next((a for a in fleet["agents"] if a["name"] == n), None)
+            and read_status(root, next(a for a in fleet["agents"] if a["name"] == n))["status"] in ("not-started", "no-workspace")}
+    started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root)]
+    ran = []
     for name in started:
         command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
-        if run:
-            subprocess.run(command, shell=True, check=False)
-    _store(path, sorted(launched | set(started)))
+        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+            ran.append(name)
+    _store(path, sorted(launched | set(ran)))
     return started
 
 
@@ -504,7 +514,7 @@ def landed(root: Path, name: str) -> bool:
 def wake_reasons(root: Path, entry: dict) -> list[str]:
     name, reasons = entry["name"], []
     if bus.unread_count(root, name):
-        reasons.append("unread fleet messages: run bus.py inbox")
+        reasons.append("you have unread fleet messages")
     if entry["status"] == "blocked" and not entry["cannot_land_until"]:
         reasons.append("every merge dependency landed: you may land now")
     if entry["status"] == "pr-open" and landed(root, name):
@@ -602,7 +612,7 @@ def watch(root: Path) -> int:
         now = watch_signature(root)
         if now != last:
             step = orchestrate(root, run=True)
-            wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge or a status); run fleet.py orchestrate --run and read your inbox.")
+            wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge or a status); run fleet.py orchestrate --run.")
             if step.get("epic_done"):
                 return 0
             last = now
@@ -616,6 +626,7 @@ def start_watch(root: Path) -> None:
         return
     except (OSError, ValueError):
         pass
+    pid_file.parent.mkdir(exist_ok=True)
     proc = subprocess.Popen([sys.executable, __file__, "watch"], cwd=root, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pid_file.write_text(str(proc.pid))
@@ -634,24 +645,24 @@ def up(root: Path, *, run: bool) -> dict:
         if run:
             subprocess.run(command, shell=True, check=False)
         return {"orchestrator": "launched" if run else "absent", "command": command}
-    text = "Fleet: run fleet.py orchestrate --run, read your inbox, continue /sdlc:orchestrate."
+    text = "Fleet: run fleet.py orchestrate --run, continue /sdlc:orchestrate."
     return {"orchestrator": state, "woken": wake_now(root, bus.ORCHESTRATOR, text) if run else None}
 
 
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
-    text = "Fleet: new broadcast, run bus.py inbox and act on it, then /sdlc:save."
+    text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
     woken = [name for name in active(root) if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True)]
     return {"woken": woken}
 
 
 def fanout(root: Path, text: str, *, run: bool) -> dict:
-    """Broadcast from the orchestrator identity, then wake every idle agent so nobody waits for a doorbell."""
+    """Broadcast from the orchestrator identity, then wake every idle agent so nobody waits."""
     if run:
         bus.send((root, bus.ORCHESTRATOR), "all", text)
     woken = []
     for name in active(root):
-        text = "Fleet: new broadcast, run bus.py inbox and act on it, then /sdlc:save."
+        text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
         if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return {"sent_to": "all", "woken": woken}
@@ -661,7 +672,7 @@ def wake(root: Path, args: list[str]) -> int:
     if args and args[0] in retired(root):
         print(f"{args[0]} is retired; it is not woken")
         return 2
-    text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, run bus.py inbox and continue your brief."
+    text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, act on them and continue your brief."
     command = wake_command(root, args[0], text)
     print(command or f"no session found named {session_name(root, args[0])}; launch it first")
     if "--run" in args and command:
@@ -816,11 +827,11 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
     return 0
 
 
-def bootstrap(root: Path) -> Path:
+def bootstrap(root: Path, name: str | None = None) -> Path:
     """An empty fleet in this folder, so the orchestrator can start before any agent exists; /sdlc:orchestrate defines them."""
     draft = root / "fleet.json"
     if not draft.exists():
-        draft.write_text(json.dumps({"name": root.name, "agents": []}, indent=2) + "\n")
+        draft.write_text(json.dumps({"name": name or root.name, "agents": []}, indent=2) + "\n")
     init(draft, root)
     return root
 
@@ -828,12 +839,16 @@ def bootstrap(root: Path) -> Path:
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
     if cmd == "init":
+        if not args or args[0] in ("-h", "--help") or args[0].startswith("--"):
+            print("usage: fleet.py init <fleet.json> [--root <dir>]")
+            return 0 if args and args[0] in ("-h", "--help") else 2
         root_arg = Path(args[args.index("--root") + 1]) if "--root" in args else None
         print(json.dumps(init(Path(args[0]), root_arg), indent=2))
         return 0
     root = find_root(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()))
     if root is None and cmd == "up":
-        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve())
+        named = next((a for a in args if not a.startswith("--")), None)
+        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), named)
     if root is None:
         print("no .sdlc/fleet.json found here or above; run: fleet.py init <fleet.json>")
         return 2
