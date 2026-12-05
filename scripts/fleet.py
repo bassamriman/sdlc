@@ -649,24 +649,27 @@ WATCH_INTERVAL = 60
 
 
 def watch_signature(root: Path) -> str:
-    """What changes when something happens outside any session: the base tip (a PR merged on GitHub) and each status."""
+    """What changes when something happens outside any session: the base tip (a PR merged on GitHub), each status, and the
+    orchestrator's unread count (a message sent while it was busy, whose wake had no effect, is retried once it is idle)."""
     statuses = ",".join(f"{a['name']}={read_status(root, a)['status']}" for a in load_fleet(root)["agents"])
-    return f"{base_sha(root, load_fleet(root))}|{statuses}"
+    return f"{base_sha(root, load_fleet(root))}|{statuses}|unread={bus.unread_count(root, bus.ORCHESTRATOR)}"
 
 
 def watch(root: Path) -> int:
     """Background poller started by `up`: when a merge or status change happens that no hook saw (a PR merged on GitHub),
     run one orchestrate step, which wakes whoever is waiting, and wake the orchestrator. Exits when the epic is done."""
-    last = watch_signature(root)
+    last, owed = watch_signature(root), False
     while True:
         time.sleep(WATCH_INTERVAL)
         now = watch_signature(root)
-        if now != last:
-            step = orchestrate(root, run=True)
-            wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge or a status); run fleet.py orchestrate --run.")
+        unread = bus.unread_count(root, bus.ORCHESTRATOR)
+        if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
+            step = orchestrate(root, run=True) if now != last else {}
+            woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
             if step.get("epic_done"):
                 return 0
-            last = now
+            owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read
+        last = now
 
 
 def start_watch(root: Path) -> None:

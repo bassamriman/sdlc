@@ -290,3 +290,40 @@ class BehindBase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchSignatureUnread(unittest.TestCase):
+    def test_an_unread_message_for_the_orchestrator_changes_the_signature_and_reading_it_settles(self) -> None:
+        root = make_root()
+        quiet = fleet.watch_signature(root)
+        bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")
+        waiting = fleet.watch_signature(root)
+        self.assertNotEqual(quiet, waiting)
+        self.assertEqual(waiting, fleet.watch_signature(root))  # unread alone does not make it move again
+        bus.inbox(root, bus.ORCHESTRATOR)
+        settled = fleet.watch_signature(root)
+        self.assertEqual(settled, quiet)
+        self.assertEqual(settled, fleet.watch_signature(root))
+
+    def test_a_wake_that_had_no_effect_is_retried_until_the_message_is_read(self) -> None:
+        root = make_root()
+        woke = iter([False, False, True])
+        calls = []
+        def wake(*a, **k):
+            calls.append(1)
+            result = next(woke)
+            if result:
+                bus.inbox(root, bus.ORCHESTRATOR)
+            return result
+        sleeps = iter(range(5))
+        def nap(_):
+            tick = next(sleeps)
+            if tick == 0:
+                bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")  # arrives while the watcher sleeps
+            if tick == 4:
+                raise KeyboardInterrupt
+        with unittest.mock.patch.object(fleet, "wake_now", side_effect=wake), unittest.mock.patch.object(fleet, "orchestrate", return_value={}), \
+                unittest.mock.patch.object(fleet.time, "sleep", side_effect=nap):
+            with self.assertRaises(KeyboardInterrupt):
+                fleet.watch(root)
+        self.assertEqual(len(calls), 3)  # busy twice, woke once, then quiet: no loop

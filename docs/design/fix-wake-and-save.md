@@ -16,3 +16,23 @@ A done agent leaves `active()`, so broadcasts no longer wake it. `fleet.py statu
 |---|---|---|
 | stale merged pr_url never lifts a working agent | `_merged_marker` in `read_status` | kept, tested |
 | a lifted pr-open now calls `gh` on every status read until the merge is cached | `merged_on_github` | deferred: positive answers are cached in `.sdlc/merged`; a gh failure reads as not merged (fails closed to pr-open) |
+
+## Flow: orchestrator busy when an agent messages it
+
+```mermaid
+sequenceDiagram
+  participant A as agent
+  participant W as watcher (every 60s)
+  participant O as orchestrator
+  A->>O: bus send (wake_now returns False: O busy)
+  W->>W: signature changed (unread 0 -> 1)
+  W->>O: wake_now -> False (busy), owed = True
+  W->>O: next tick: retry wake_now -> True (idle)
+  O->>O: reads inbox, unread 1 -> 0
+  Note over W: unread-only change wakes nobody: no loop
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a busy orchestrator never got the retry: the signature moved once and `last` was set | `watch` | fixed: `owed` retries while unread and the wake had no effect |
+| reading the inbox changes the signature | `watch` | fixed: a change that only lowers unread wakes nobody |
