@@ -148,15 +148,15 @@ class PrOpenFromState(unittest.TestCase):
         with unittest.mock.patch.object(fleet, "merged_on_github", return_value=False):
             self.assertEqual(fleet.read_status(root, agent)["status"], "pr-open")
 
-    def test_a_lifted_merged_pr_stays_pr_open_instead_of_flipping(self) -> None:
+    def test_a_lifted_pr_that_merged_reads_done(self) -> None:
         root = make_root()
         d = clone_dir(root)
         (d / "context.md").write_text("**Status**: in-progress\n")
         (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True) as asked:
-            self.assertEqual([fleet.read_status(root, agent)["status"] for _ in range(2)], ["pr-open", "pr-open"])
-        asked.assert_not_called()
+        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True):
+            self.assertEqual(fleet.read_status(root, agent)["status"], "done")
+            self.assertEqual(fleet.active(root), [])
 
     def test_blocked_done_and_no_pr_stay(self) -> None:
         self.assertEqual(self.status("blocked"), "blocked")
@@ -249,7 +249,7 @@ class SessionsById(unittest.TestCase):
         rows = [{"sessionId": "abcdef123456", "name": "rebase-review-engine-contract"}]
         with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), unittest.mock.patch.object(fleet, "session_id", return_value="abcdef123456"):
             agent = fleet.status_report(root)["agents"][0]
-        self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract"})
+        self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract", "agent": "api"})
 
 
 class ContainsBase(unittest.TestCase):
@@ -290,3 +290,48 @@ class BehindBase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchSignatureUnread(unittest.TestCase):
+    def test_an_unread_message_for_the_orchestrator_changes_the_signature_and_reading_it_settles(self) -> None:
+        root = make_root()
+        quiet = fleet.watch_signature(root)
+        bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")
+        waiting = fleet.watch_signature(root)
+        self.assertNotEqual(quiet, waiting)
+        self.assertEqual(waiting, fleet.watch_signature(root))  # unread alone does not make it move again
+        bus.inbox(root, bus.ORCHESTRATOR)
+        settled = fleet.watch_signature(root)
+        self.assertEqual(settled, quiet)
+        self.assertEqual(settled, fleet.watch_signature(root))
+
+    def test_a_wake_that_had_no_effect_is_retried_until_the_message_is_read(self) -> None:
+        root = make_root()
+        woke = iter([False, False, True])
+        calls = []
+        def wake(*a, **k):
+            calls.append(1)
+            result = next(woke)
+            if result:
+                bus.inbox(root, bus.ORCHESTRATOR)
+            return result
+        sleeps = iter(range(5))
+        def nap(_):
+            tick = next(sleeps)
+            if tick == 0:
+                bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")  # arrives while the watcher sleeps
+            if tick == 4:
+                raise KeyboardInterrupt
+        with unittest.mock.patch.object(fleet, "wake_now", side_effect=wake), unittest.mock.patch.object(fleet, "orchestrate", return_value={}), \
+                unittest.mock.patch.object(fleet.time, "sleep", side_effect=nap):
+            with self.assertRaises(KeyboardInterrupt):
+                fleet.watch(root)
+        self.assertEqual(len(calls), 3)  # busy twice, woke once, then quiet: no loop
+
+
+class SavedContextShape(unittest.TestCase):
+    def test_save_and_orchestrate_step_6_say_one_fact_per_line(self) -> None:
+        for skill in ("save", "orchestrate"):
+            text = (ROOT / "skills" / skill / "SKILL.md").read_text()
+            self.assertIn("one fact per line", text, skill)
+            self.assertLess(len(text.splitlines()), 30, skill)

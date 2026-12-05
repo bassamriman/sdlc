@@ -65,10 +65,9 @@ def read_status(root: Path, agent: dict) -> dict:
     if not pr and (sdlc / "context.md").exists():
         found = PR_URL.search((sdlc / "context.md").read_text())
         pr = found.group(0) if found else None
-    saved = status  # only a status the agent saved itself is checked against GitHub; a lifted one waits for its save, so it never flips back
     if hooked and status in ("in-progress", "not-started") and not _merged_marker(sdlc, pr):
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
-    if saved == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
+    if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
@@ -620,12 +619,12 @@ def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
     titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
     ids = _load(sessions_file(root), {})
-    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
 
 
-def session_label(sid: str | None, titles: dict) -> dict:
-    """The agent's real session found by id, with whatever title it shows now (a session can lose its fleet name)."""
-    return {"session": {"id": sid[:8], "title": titles.get(sid)}} if sid else {}
+def session_label(agent: str, sid: str | None, titles: dict) -> dict:
+    """The agent's real session found by id, with whatever title it shows now (a session can lose its fleet name) and the agent it belongs to."""
+    return {"session": {"id": sid[:8], "title": titles.get(sid), "agent": agent}} if sid else {}
 
 
 def contains_base(repo: Path, base: str) -> bool:
@@ -650,24 +649,27 @@ WATCH_INTERVAL = 60
 
 
 def watch_signature(root: Path) -> str:
-    """What changes when something happens outside any session: the base tip (a PR merged on GitHub) and each status."""
+    """What changes when something happens outside any session: the base tip (a PR merged on GitHub), each status, and the
+    orchestrator's unread count (a message sent while it was busy, whose wake had no effect, is retried once it is idle)."""
     statuses = ",".join(f"{a['name']}={read_status(root, a)['status']}" for a in load_fleet(root)["agents"])
-    return f"{base_sha(root, load_fleet(root))}|{statuses}"
+    return f"{base_sha(root, load_fleet(root))}|{statuses}|unread={bus.unread_count(root, bus.ORCHESTRATOR)}"
 
 
 def watch(root: Path) -> int:
     """Background poller started by `up`: when a merge or status change happens that no hook saw (a PR merged on GitHub),
     run one orchestrate step, which wakes whoever is waiting, and wake the orchestrator. Exits when the epic is done."""
-    last = watch_signature(root)
+    last, owed = watch_signature(root), False
     while True:
         time.sleep(WATCH_INTERVAL)
         now = watch_signature(root)
-        if now != last:
-            step = orchestrate(root, run=True)
-            wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge or a status); run fleet.py orchestrate --run.")
+        unread = bus.unread_count(root, bus.ORCHESTRATOR)
+        if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
+            step = orchestrate(root, run=True) if now != last else {}
+            woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
             if step.get("epic_done"):
                 return 0
-            last = now
+            owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read
+        last = now
 
 
 def start_watch(root: Path) -> None:

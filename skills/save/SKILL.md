@@ -25,4 +25,4 @@ Overwrite `.sdlc/context.md`, hard cap 40 lines:
 ## Open questions
 - ...
 ```
-Keep the `**Key**: value` lines exactly in that shape; the session hook reads them. Replace, never append: done slices collapse to one line, answered questions and superseded decisions are deleted, references only for files still in play. The file is reloaded in full every session, so every line costs context. Say what you wrote in one line.
+Keep the `**Key**: value` lines exactly in that shape; the session hook reads them. Replace, never append: done slices collapse to one line, answered questions and superseded decisions are deleted, references only for files still in play. The file is reloaded in full every session, so every line costs context: one fact per line, short bullets, never a running log on one line. Say what you wrote in one line.
