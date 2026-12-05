@@ -14,14 +14,15 @@ import gates
 import state as st
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
-AT_COMMAND = r"(?:^|[;&|(\n]\s*|\b(?:then|do|sudo|exec|command)\s+)(?:\w+=\S*\s+)*"  # command position only: not text inside a quoted grep pattern
+AT_COMMAND = r"(?:^|[;&|(\n]\s*|\b(?:then|do|sudo|exec|command|env)\s+)(?:\w+=\S*\s+)*"  # command position only: not text inside a quoted grep pattern
 GIT = AT_COMMAND + rf"git\b(?:\s+(?:-C|-c|--git-dir|--work-tree)\s+{VALUE}|\s+-\S+)*\s+"
 COMMIT = re.compile(GIT + r"commit(?![\w-])")
 PUSH = re.compile(GIT + r"push\b(?P<rest>[^|&;]*)")
 BRANCH_DELETE = re.compile(GIT + r"branch\b[^|&;]*\s(-d|-D|--delete)\b")
 REMOTE_DELETE = re.compile(r"(^|\s)(--delete|-d|:\S+)(\s|$)")
-PR_ACTION = re.compile(AT_COMMAND + r"gh\s+pr\s+(create|merge)\b")
-PR_CREATE = re.compile(AT_COMMAND + r"gh\s+pr\s+create\b")
+PR_ACTION = re.compile(AT_COMMAND + r"gh\b(?:\s+(?:-R|--repo)\s+\S+|\s+-\S+)*\s+pr\s+(?P<verb>create|new|merge)\b")  # new is gh's alias of create
+OTHER_HEAD = re.compile(r"(^|\s)(-H|--head)(\s|=|$)")
+MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 RELEVANT = re.compile(r"\b(git|gh)\b")
 
@@ -104,10 +105,13 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
 
 def review_missing(command: str, cwd: str | None) -> bool:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (state.py reviewed)."""
-    if not PR_CREATE.search(command) or gates.current()["review"] != "require":
+    pr = PR_ACTION.search(command)
+    if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
         return False
-    reviewed = st.load(cwd).get("reviewed_head")
-    return not reviewed or reviewed != st.git(st.root(cwd), "rev-parse", "HEAD").strip()
+    if OTHER_HEAD.search(command[pr.end():]) or MOVES_HEAD.search(command):
+        return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
+    reviewed, head = st.load(cwd).get("reviewed_head"), st.head_sha(cwd)
+    return not reviewed or not head or reviewed != head
 
 
 def confirmations(command: str) -> None:
@@ -136,7 +140,7 @@ def _main() -> int:
         print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
         return 2
     if review_missing(command, event.get("cwd")):
-        decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR; run /sdlc:wrap (it runs /sdlc:review), then open the PR")
+        decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
         return 0
     confirmations(command)
     return 0

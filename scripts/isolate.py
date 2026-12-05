@@ -14,10 +14,6 @@ PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
-WRITES = re.compile(r"\d?>>?|&>"
-                    r"|(^|[\s;&|(])(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed\s+-i|perl\s+-p?i|(python[0-9.]*|node|perl|ruby)\s+-[ce])(?=\s|$)"
-                    r"|\bdd\b[^;&|]*\bof="
-                    r"|\bgit\s+((-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)\b")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
 PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$))")  # these files carry the isolation itself
 
@@ -44,9 +40,11 @@ SEGMENT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?(?![>&])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and is none
 VERB = re.compile(r"^(?:\w+=\S*\s+)*(?:sudo\s+)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed\s+-i|perl\s+-p?i|(?:python[0-9.]*|node|perl|ruby)\s+-[ce])\b")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
-GIT_WRITE = re.compile(r"\bgit\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])(.*)")
-BRANCH_LISTS = {"-a", "-r", "-l", "-v", "-vv", "--all", "--remotes", "--list", "--verbose", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged"}
+GIT_WRITE = re.compile(r"\bgit\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
+BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose"}  # list modifiers: read-only alone, but they do not force list mode
+BRANCH_LISTS = {"-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged"}  # these force list mode
 BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track)\b)")
+GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
 
 
 def git_read_only(verb: str, rest: str) -> bool:
@@ -57,8 +55,10 @@ def git_read_only(verb: str, rest: str) -> bool:
         return words[:1] == ["list"]
     if verb != "branch" or any(BRANCH_WRITES.match(w) for w in words):
         return False
-    return not words or any(w.split("=", 1)[0] in BRANCH_LISTS for w in words)
-GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
+    flags = [w.split("=", 1)[0] for w in words if w.startswith("-")]
+    if any(f not in BRANCH_FLAGS | BRANCH_LISTS for f in flags):
+        return False  # an option that takes a value (--format, --sort) could hide a branch name: judge it a write
+    return len(flags) == len(words) or any(f in BRANCH_LISTS for f in flags)
 
 
 def resolve(token: str, cwd: str) -> str:
@@ -78,10 +78,10 @@ def segment_targets(segment: str, cwd: str) -> list[str]:
     if VERB.search(bare):
         targets += segment_paths(bare, cwd)
     targets += [resolve(t, cwd) for t in DD_OUT.findall(segment)]
-    git = GIT_WRITE.search(segment)
-    if git and not git_read_only(git.group(2), git.group(3)):
-        places = [next(p for p in m if p) for m in GIT_PLACE.findall(git.group(1))]
-        targets += [resolve(p, cwd) for p in places] or [cwd]
+    for git in GIT_WRITE.finditer(segment):  # every git in the segment: a read first must not hide a write after it
+        if not git_read_only(git.group(2), git.group(3)):
+            places = [next(p for p in m if p) for m in GIT_PLACE.findall(git.group(1))]
+            targets += [resolve(p, cwd) for p in places] or [cwd]
     return targets
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,8 @@ class ReviewGate(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
         self.data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(shutil.rmtree, self.data, True)
         for args in (["init", "-q"], ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "one"]):
             subprocess.run(["git", *args], cwd=self.dir, check=True)
 
@@ -49,6 +52,36 @@ class ReviewGate(unittest.TestCase):
         self.run_script("state.py", "reviewed")
         self.assertEqual(self.pr_create(), "ask")
         self.assertEqual(self.pr_create("review=require,pr=auto"), "allow")
+
+    def test_aliases_global_flags_and_other_heads_are_gated(self) -> None:
+        self.run_script("state.py", "reviewed")
+        for command in ("gh pr new", "gh -R o/r pr create", "gh --repo o/r pr new --draft"):
+            out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": command}})
+            self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "ask", command)
+        out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": "gh pr create --head other"}})
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "two"], cwd=self.dir, check=True)
+        for command in ("gh pr new", "gh -R o/r pr create"):
+            out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": command}})
+            self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
+
+    def test_head_moving_or_relocating_commands_are_denied(self) -> None:
+        self.run_script("state.py", "reviewed")
+        for command in ('git merge x && gh pr create', "git pull && gh pr create", "cd /other && gh pr create", "env gh pr create --head x"):
+            out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": command}})
+            self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
+        out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": "git status && gh pr create"}})
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_unborn_head_never_matches(self) -> None:
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, True)
+        subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
+        subprocess.run([sys.executable, str(SCRIPTS / "state.py"), "reviewed"], cwd=empty, env={**HERMETIC, "SDLC_DATA_DIR": self.data})
+        out = subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], cwd=empty, text=True, capture_output=True,
+                             input=json.dumps({"cwd": str(empty), "tool_input": {"command": "gh pr create"}}),
+                             env={**HERMETIC, "SDLC_DATA_DIR": self.data, "SDLC_GATES": "review=require"})
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_new_commit_after_review_denies_again(self) -> None:
         self.run_script("state.py", "reviewed")

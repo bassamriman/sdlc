@@ -18,13 +18,16 @@ HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
 class CheckGreen(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
+        self.data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(shutil.rmtree, self.data, True)
         subprocess.run(["git", "init", "-q"], cwd=self.dir, check=True)
         (self.dir / ".sdlc").mkdir()
         shutil.copy(ROOT / "stacks" / "generic.json", self.dir / ".sdlc" / "stack.json")
 
     def check(self):
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "check.py")], cwd=self.dir, text=True, capture_output=True,
-                              env={**HERMETIC, "SDLC_DATA_DIR": tempfile.mkdtemp()})
+                              env={**HERMETIC, "SDLC_DATA_DIR": self.data})
 
     def test_generic_pack_lints_with_git_diff_check(self) -> None:
         self.assertEqual(json.loads((ROOT / "stacks" / "generic.json").read_text())["commands"]["lint"], "git diff --check && git diff --cached --check")

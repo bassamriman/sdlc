@@ -17,12 +17,12 @@ class GuardMatching(unittest.TestCase):
             start = time.monotonic()
             for pattern in (guard.COMMIT, guard.PUSH, guard.BRANCH_DELETE):
                 self.assertIsNone(pattern.search(command), command)
-            self.assertLess(time.monotonic() - start, 0.1, command)
+            self.assertLess(time.monotonic() - start, 1.0, command)  # the old pattern took over 30 s at 27 characters; 1 s is a loose, CI-safe bound
 
     def test_long_quoted_value_is_judged_fast(self) -> None:
         start = time.monotonic()
         self.assertIsNone(guard.COMMIT.search("git -c 'x=" + "b" * 200 + " log"))
-        self.assertLess(time.monotonic() - start, 0.1)
+        self.assertLess(time.monotonic() - start, 1.0)
 
     def test_commit_matches(self) -> None:
         for command in ("git commit -m x", "git -C /tmp/repo commit -m x", "git -c user.name='A B' commit", 'git -C "/a b" commit',
@@ -36,7 +36,7 @@ class GuardMatching(unittest.TestCase):
             self.assertIsNotNone(guard.PUSH.search(command), command)
         for command in ("git branch -D x", "git -C /p branch --delete x", "git branch -d x"):
             self.assertIsNotNone(guard.BRANCH_DELETE.search(command), command)
-        for command in ("gh pr create --draft", "cd x && gh pr merge 3"):
+        for command in ("gh pr create --draft", "cd x && gh pr merge 3", "gh pr new", "gh -R o/r pr create"):
             self.assertIsNotNone(guard.PR_ACTION.search(command), command)
         self.assertIsNone(guard.BRANCH_DELETE.search("git branch -a"))
         self.assertIsNone(guard.PUSH.search("git -C /p log push"))

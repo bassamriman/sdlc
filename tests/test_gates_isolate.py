@@ -28,6 +28,12 @@ class GitReadOnly(unittest.TestCase):
                      "switch x", "merge x", "reset --hard", "rebase main", "commit -m x", "push", "cherry-pick abc", "apply p", "am p"):
             self.assertEqual(self.targets(rest), [OUTSIDE], rest)
 
+    def test_bypasses_found_in_review_are_writes(self) -> None:
+        for rest in ("branch newb # --list", "branch --format -v newb", "branch -v newb", "branch -a newb", "branch --sort x newb",
+                     "worktree list & git -C /elsewhere/repo reset --hard", "branch --list\ngit -C /elsewhere/repo reset --hard",
+                     "branch --show-current $(git -C /elsewhere/repo reset --hard)"):
+            self.assertIn(OUTSIDE, self.targets(rest), rest)
+
     def test_bare_git_write_targets_the_cwd(self) -> None:
         self.assertEqual(isolate.segment_targets("git branch new", "/work"), ["/work"])
         self.assertEqual(isolate.segment_targets("git branch --show-current", "/work"), [])

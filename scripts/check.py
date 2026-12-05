@@ -64,6 +64,7 @@ def run_checks(stack: dict, root) -> bool:
 
 RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "references" / "record.md"  # the commit gate refuses a message without it
 
+
 def main() -> int:
     root = st.root()
     stack = load_stack(root)
