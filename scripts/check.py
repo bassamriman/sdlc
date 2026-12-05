@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import state as st
 
@@ -61,6 +62,9 @@ def run_checks(stack: dict, root) -> bool:
     return ran > 0
 
 
+RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "references" / "record.md"  # the commit gate refuses a message without it
+
+
 def main() -> int:
     root = st.root()
     stack = load_stack(root)
@@ -71,6 +75,7 @@ def main() -> int:
         return 1
     st.main(["state.py", "mark-checked"])
     print("GREEN: tree recorded, commit is unblocked")
+    print(f"commit record template: {RECORD}")
     return 0
 
 

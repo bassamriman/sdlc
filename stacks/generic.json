@@ -5,7 +5,7 @@
   "commands": {
     "test": null,
     "typecheck": null,
-    "lint": null,
+    "lint": "git diff --check && git diff --cached --check",
     "format": null,
     "run": null
   },

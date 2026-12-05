@@ -21,6 +21,12 @@ def git(cwd: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True).stdout
 
 
+def head_sha(cwd: str | None = None) -> str | None:
+    """HEAD's commit, or None on an unborn branch or outside a repo (rev-parse would echo the literal HEAD)."""
+    out = subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=Path(cwd or "."), capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
 def root(cwd: str | None = None) -> Path:
     base = Path(cwd or ".")
     out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=base, capture_output=True, text=True)
@@ -136,6 +142,7 @@ TRANSITIONS = {
     "base": lambda s, a: record_base(s),
     "set": lambda s, a: {**s, a[0]: a[1]},
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
+    "reviewed": lambda s, a: {**s, "reviewed_head": head_sha()},
     "mark-checked": lambda s, a: {**s, "checked_hash": tree_hash()},
 }
 
