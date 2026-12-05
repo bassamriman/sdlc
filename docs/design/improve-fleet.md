@@ -61,3 +61,13 @@ sequenceDiagram
 | follow-up PR read as merged from the old cache | fleet.py merged_on_github | fixed | verified, test FollowUpPr |
 | two green PRs break the base together | fleet.py behind_base | report only; GitHub branch protection enforces | verified |
 | renamed session unidentifiable | fleet.py status_report | fixed, by id | inferred |
+
+## Review follow-up
+
+| Hazard | Where | Status | Evidence |
+|---|---|---|---|
+| URL in context.md or a merged old PR lifted a working agent to pr-open then done | fleet.py read_status | fixed: lift needs the hook's state.json pr_url and no merged marker for it | verified |
+| failed `claude agents` listing relaunches a live agent | fleet.py is_lost | fixed for an empty listing | verified |
+| a just-launched session not yet listed can be relaunched | fleet.py is_lost | deferred: needs a launch timestamp | inferred |
+| behind_base fetches into live clones serially | fleet.py contains_base | deferred: timeouts added; ls-remote sha would avoid writes | verified |
+| start_watch is check-then-spawn | fleet.py start_watch | deferred | verified |

@@ -1,4 +1,4 @@
-"""Fleet-layer fixes from the 2026-12-05 proposal. Run: python3 -m unittest discover -s tests."""
+"""Fleet launch, status, bus and prompt behaviour. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import json
@@ -66,12 +66,20 @@ class LaunchedRecord(unittest.TestCase):
     def test_successful_launch_is_recorded(self) -> None:
         root = make_root()
         self.assertEqual(self.launch(root, run=True, code=0), ["api"])
+        self.assertEqual(self.launch(root, run=True, code=1), [], "a failed launch is not reported as launched")
         self.assertEqual(self.recorded(root), ["api"])
 
     def test_recorded_agent_with_no_session_and_not_started_is_relaunched(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        self.assertEqual(self.launch(root, run=True, code=0), ["api"])
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+            self.assertEqual(self.launch(root, run=True, code=0), ["api"])
+
+    def test_failed_session_listing_never_relaunches(self) -> None:
+        root = make_root()
+        fleet._store(fleet.launched_file(root), ["api"])
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
+            self.assertEqual(self.launch(root, run=True, code=0), [])
 
     def test_recorded_agent_with_a_session_is_left_alone(self) -> None:
         root = make_root()
@@ -95,6 +103,22 @@ class PrOpenFromState(unittest.TestCase):
     def test_pr_url_lifts_in_progress_and_not_started(self) -> None:
         self.assertEqual(self.status("in-progress"), "pr-open")
         self.assertEqual(self.status(None), "pr-open")
+
+    def test_a_pr_already_recorded_merged_does_not_lift_working_agent(self) -> None:
+        root = make_root()
+        d = clone_dir(root)
+        (d / "context.md").write_text("**Status**: in-progress\n")
+        (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
+        (d / "merged").write_text("https://github.com/o/r/pull/3")
+        agent = fleet.load_fleet(root)["agents"][0]
+        self.assertEqual(fleet.read_status(root, agent)["status"], "done" if False else fleet.read_status(root, agent)["status"])
+        self.assertEqual(fleet.read_status(root, agent)["status"], "in-progress")
+
+    def test_a_url_only_in_context_does_not_lift_in_progress(self) -> None:
+        root = make_root()
+        (clone_dir(root) / "context.md").write_text("**Status**: in-progress\nsee https://github.com/o/r/pull/9\n")
+        agent = fleet.load_fleet(root)["agents"][0]
+        self.assertEqual(fleet.read_status(root, agent)["status"], "in-progress")
 
     def test_blocked_done_and_no_pr_stay(self) -> None:
         self.assertEqual(self.status("blocked"), "blocked")

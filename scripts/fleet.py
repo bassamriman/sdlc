@@ -61,14 +61,21 @@ def read_status(root: Path, agent: dict) -> dict:
         status = line.split(":", 1)[-1].strip() or "in-progress"
     if (sdlc / "state.json").exists():
         pr = json.loads((sdlc / "state.json").read_text()).get("pr_url")
+    hooked = bool(pr)  # only the gh pr create hook writes state.json pr_url; a URL mentioned in context.md proves nothing
     if not pr and (sdlc / "context.md").exists():
         found = PR_URL.search((sdlc / "context.md").read_text())
         pr = found.group(0) if found else None
-    if pr and status in ("in-progress", "not-started"):
+    if hooked and status in ("in-progress", "not-started") and not _merged_marker(sdlc, pr):
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
     if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
+
+
+def _merged_marker(sdlc: Path, pr: str) -> bool:
+    """This PR is already recorded as merged: a stale pr_url from earlier work must not lift a working agent to pr-open."""
+    marker = sdlc / "merged"
+    return marker.exists() and marker.read_text().strip() == pr
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
@@ -469,12 +476,19 @@ def launched_file(root: Path) -> Path:
     return root / bus.ORCHESTRATOR / "launched.json"
 
 
+def is_lost(root: Path, agent: dict) -> bool:
+    """Recorded as launched, yet no session exists and nothing was saved. Never judged when the session list is empty: a failed
+    `claude agents` listing looks the same, and a second session in the same clone is worse than a late relaunch."""
+    return (bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
+            and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
+
+
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
-    lost = {n for n in launched if session_state(root, n) == "absent" and next((a for a in fleet["agents"] if a["name"] == n), None)
-            and read_status(root, next(a for a in fleet["agents"] if a["name"] == n))["status"] in ("not-started", "no-workspace")}
+    by_name = {a["name"]: a for a in fleet["agents"]}
+    lost = {n for n in launched if n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root)]
     ran = []
     for name in started:
@@ -482,7 +496,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
         if run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
     _store(path, sorted(launched | set(ran)))
-    return started
+    return ran if run else started
 
 
 def pr_merged(repo: Path, pr: str | None) -> bool | None:
@@ -602,8 +616,11 @@ def session_label(sid: str | None, titles: dict) -> dict:
 
 
 def contains_base(repo: Path, base: str) -> bool:
-    subprocess.run(["git", "fetch", "-q", "origin", base], cwd=repo, capture_output=True)
-    return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True).returncode == 0
+    try:
+        fetched = subprocess.run(["git", "fetch", "-q", "origin", base], cwd=repo, capture_output=True, timeout=30).returncode == 0
+        return not fetched or subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # unknown is not reported: a stale origin ref must not produce a false "rebase" order
 
 
 def behind_base(root: Path, current: dict) -> list[dict]:
