@@ -11,8 +11,9 @@ import sys
 from pathlib import Path
 
 TRIVIAL = {"ls", "cat", "echo", "cd", "pwd", "head", "tail", "wc", "true", "false", "which", "env", "printenv"}
-INTERPRETERS, SCRIPT_EXT = ("python", "node", "bash", "sh", "ruby"), (".py", ".sh", ".js", ".rb")
+INTERPRETER, SCRIPT_EXT = re.compile(r"^(python[\d.]*|node|bash|sh|ruby)$"), (".py", ".sh", ".js", ".rb")
 REDIRECT = re.compile(r"^(\d*[<>]|<<|&>)")
+REDIRECT_OP = re.compile(r"^(\d*>>?|\d*<|&>>?)$")
 INTENT_MAX, ARGS_MAX, TEXT_MAX = 280, 160, 2000
 
 
@@ -50,14 +51,27 @@ def signature(command: str) -> str | None:
     if not tokens or os.path.basename(tokens[0]) in TRIVIAL:
         return None
     binary = os.path.basename(tokens[0])
-    rest = [t for t in tokens[1:] if not REDIRECT.match(t)]
-    if binary.startswith(INTERPRETERS):
-        script = next((t for t in rest if t.endswith(SCRIPT_EXT)), None)
+    rest = drop_redirects(tokens[1:])
+    if INTERPRETER.match(binary):
+        first = next((t for t in rest if not t.startswith("-")), None)
+        script = first if first and first.endswith(SCRIPT_EXT) and not {"-m", "-c"} & set(rest[:rest.index(first)]) else None
         if script:
             after = rest[rest.index(script) + 1:]
             return f"{os.path.basename(script)} {next((t for t in after if plain(t)), '')}".strip()
     sub = next((t for t in rest if plain(t)), "")
     return f"{binary} {sub}".strip()
+
+
+def drop_redirects(tokens: list[str]) -> list[str]:
+    kept, skip = [], False
+    for t in tokens:
+        if skip:
+            skip = False
+        elif REDIRECT_OP.match(t):
+            skip = True  # the target file follows as its own token
+        elif not REDIRECT.match(t):
+            kept.append(t)
+    return kept
 
 
 def plain(token: str) -> bool:

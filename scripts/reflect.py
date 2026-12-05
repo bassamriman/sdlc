@@ -24,7 +24,7 @@ def read(log: str) -> list[dict]:
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict):
+        if isinstance(row, dict) and isinstance(row.get("kind"), str) and "ts" in row:
             rows.append(row)
     return rows
 

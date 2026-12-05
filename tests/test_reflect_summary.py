@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 import sys
 import unittest
 import unittest.mock
@@ -17,9 +19,9 @@ def skill(name: str, ts: str = "2026-12-01T00:00:00+00:00") -> dict:
 
 class ReflectTests(unittest.TestCase):
     def test_reflect_skips_corrupt_line(self) -> None:
-        import tempfile
         d = Path(tempfile.mkdtemp())
-        (d / "usage.jsonl").write_text(json.dumps(skill("sdlc:plan")) + "\n{not json\n[1]\n" + json.dumps(skill("sdlc:red")) + "\n")
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "usage.jsonl").write_text(json.dumps(skill("sdlc:plan")) + "\n{not json\n[1]\n{\"x\": 1}\n" + json.dumps(skill("sdlc:red")) + "\n")
         with unittest.mock.patch.object(reflect.record, "data_dir", return_value=d):
             self.assertEqual([r["skill"] for r in reflect.read("usage")], ["sdlc:plan", "sdlc:red"])
 

@@ -19,6 +19,13 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual(record.signature("python3 2>&1"), "python3")
         self.assertEqual(record.signature("git status >out.txt"), "git status")
 
+    def test_spaced_redirect_target_dropped_and_prefix_tools_not_interpreters(self) -> None:
+        self.assertEqual(record.signature("make > build.log"), "make")
+        self.assertEqual(record.signature("npm test 2> err.txt"), "npm test")
+        self.assertEqual(record.signature("shellcheck hooks/x.sh"), "shellcheck")
+        self.assertEqual(record.signature("nodemon app.js"), "nodemon app.js")
+        self.assertEqual(record.signature("python3 -m pytest tests/a.py"), "python3 pytest")
+
     def test_plain_commands_unchanged(self) -> None:
         self.assertEqual(record.signature("uv run pytest -x"), "uv run")
         self.assertIsNone(record.signature("ls -la"))
