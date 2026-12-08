@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -51,7 +52,7 @@ class PerfCheckTests(PerfRepo):
     def test_perf_does_not_run_when_no_front_end_file_changed(self) -> None:
         out = self.check("exit 1", changed="service.py")
         self.assertEqual(out.returncode, 0, out.stdout)
-        self.assertNotIn("perf", out.stdout)
+        self.assertNotIn("perf:", out.stdout)
 
     def test_a_failing_perf_command_blocks_like_a_red_test(self) -> None:
         out = self.check("exit 1")
@@ -95,6 +96,103 @@ class PerfCheckTests(PerfRepo):
         out = self.check(None, BUDGETS)
         self.assertEqual(out.returncode, 0, out.stdout)
         self.assertIn("SKIP perf", out.stdout)
+
+
+class PerfTimeoutTests(PerfRepo):
+    SLOW = "sleep 20; echo done"  # the sleep is the shell's child, so killing only the shell would leave it running
+
+    def timed(self, timeout: object, command: str):
+        self.stack(command)
+        path = self.dir / ".sdlc" / "stack.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "perf_timeout_s": timeout}))
+        self.touch("page.html")
+        began = time.monotonic()
+        return self.script("check.py"), time.monotonic() - began
+
+    def test_a_perf_command_over_its_timeout_is_red_and_says_so(self) -> None:
+        out, seconds = self.timed(1, self.SLOW)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("timed out after 1s (perf_timeout_s)", out.stdout)
+        self.assertNotIn("GREEN", out.stdout)
+        self.assertLess(seconds, 10)
+
+    def test_the_timeout_kills_the_commands_children(self) -> None:
+        out, _ = self.timed(1, "(sleep 5; touch .sdlc/survived) & wait")
+        self.assertIn("timed out", out.stdout)
+        time.sleep(6)
+        self.assertFalse((self.dir / ".sdlc" / "survived").exists())
+
+    def test_a_child_left_in_the_background_does_not_hold_the_check(self) -> None:
+        out, seconds = self.timed(15, "(sleep 8; touch .sdlc/survived) & echo ok")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertLess(seconds, 6)
+        time.sleep(9)
+        self.assertFalse((self.dir / ".sdlc" / "survived").exists(), "a server left running would hold its port")
+
+    def test_a_timeout_that_is_not_a_positive_number_is_red(self) -> None:
+        for value in (0, -1, "300", True, None):
+            out, _ = self.timed(value, "echo ok")
+            self.assertEqual(out.returncode, 1, value)
+            self.assertIn("perf_timeout_s must be a positive number", out.stdout)
+
+    def test_measure_is_bounded_too(self) -> None:
+        self.stack(self.SLOW)
+        path = self.dir / ".sdlc" / "stack.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "perf_timeout_s": 1}))
+        out = self.script("perf.py", "measure", "head")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("timed out after 1s", out.stdout)
+
+    def test_an_explicit_command_is_measured_beside_an_unreadable_stack(self) -> None:
+        for body in ("{not json", "[]", '{"commands": null}'):
+            (self.dir / ".sdlc" / "stack.json").write_text(body)
+            out = self.script("perf.py", "measure", "head", "--", GOOD)
+            self.assertEqual(out.returncode, 0, body + out.stdout + out.stderr)
+
+    def test_front_end_packs_declare_the_default_timeout(self) -> None:
+        for name in ("typescript", "python-django-react"):
+            self.assertEqual(json.loads((ROOT / "stacks" / f"{name}.json").read_text()).get("perf_timeout_s"), 300, name)
+
+
+class ResponsivenessTests(PerfRepo):
+    BOTH = {"tbt_ms": 200, "inp_ms": 200}
+
+    def judged(self, row: dict, budgets: dict):
+        return self.check(f"echo '{json.dumps(row)}'", budgets)
+
+    def test_a_lab_run_is_judged_by_tbt_and_needs_no_inp(self) -> None:
+        self.assertEqual(self.judged({"tbt_ms": 90}, self.BOTH).returncode, 0)
+        out = self.judged({"tbt_ms": 350}, self.BOTH)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("tbt_ms 350 over budget 200", out.stdout)
+
+    def test_field_data_is_judged_by_inp_and_needs_no_tbt(self) -> None:
+        self.assertEqual(self.judged({"inp_ms": 150}, self.BOTH).returncode, 0)
+        self.assertIn("inp_ms 450 over budget 200", self.judged({"inp_ms": 450}, self.BOTH).stdout)
+
+    def test_both_sources_are_both_held(self) -> None:
+        self.assertIn("inp_ms 450 over budget 200", self.judged({"tbt_ms": 10, "inp_ms": 450}, self.BOTH).stdout)
+
+    def test_an_inp_only_budget_holds_a_lab_run_to_the_default_tbt(self) -> None:
+        self.assertEqual(self.judged({"tbt_ms": 90}, {"inp_ms": 100}).returncode, 0)
+        self.assertIn("tbt_ms 201 over budget 200", self.judged({"tbt_ms": 201}, {"inp_ms": 500}).stdout)
+
+    def test_a_tbt_only_budget_holds_field_data_to_the_default_inp(self) -> None:
+        self.assertIn("inp_ms 201 over budget 200", self.judged({"inp_ms": 201}, {"tbt_ms": 500}).stdout)
+
+    def test_no_responsiveness_number_at_all_is_red(self) -> None:
+        for budgets in (self.BOTH, {"inp_ms": 200}, {"tbt_ms": 200}):
+            out = self.judged({"lcp_ms": 900}, budgets)
+            self.assertEqual(out.returncode, 1, budgets)
+            self.assertIn("responsiveness not reported", out.stdout)
+
+    def test_a_responsiveness_value_that_is_not_a_number_is_red(self) -> None:
+        out = self.judged({"tbt_ms": 10, "inp_ms": "n/a"}, self.BOTH)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("inp_ms reported as something other than a number", out.stdout)
+
+    def test_responsiveness_is_not_judged_when_not_budgeted(self) -> None:
+        self.assertEqual(self.judged({"lcp_ms": 900, "tbt_ms": 9000}, {"lcp_ms": 2500}).returncode, 0)
 
 
 class DeltaTests(PerfRepo):
@@ -196,7 +294,7 @@ class PackTests(unittest.TestCase):
         for name in ("typescript", "python-django-react"):
             pack = json.loads((ROOT / "stacks" / f"{name}.json").read_text())
             self.assertIn("perf", pack["commands"], name)
-            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "inp_ms": 200}, name)
+            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "tbt_ms": 200, "inp_ms": 200}, name)
 
 
 if __name__ == "__main__":

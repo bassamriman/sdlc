@@ -2,12 +2,16 @@
 """The measured side of delivered experience: the stack's perf command and the budgets it is held to."""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +20,8 @@ import state as st
 
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
+TIMEOUT_S = 300
+RESPONSIVENESS = {"tbt_ms": 200, "inp_ms": 200}  # lab runs report the first, field data the second
 BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
     "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
@@ -53,12 +59,23 @@ def metrics(text: str) -> list[dict]:
     return [from_lighthouse(o) if isinstance(o.get("audits"), dict) else o for o in objects(text)]
 
 
+def applicable(budgets: dict, rows: list[dict]) -> tuple[dict, list[str]]:
+    """The ceilings this run is held to. Budgeting either responsiveness metric budgets whichever one the run reports,
+    at its default when stack.json names only the other."""
+    if not RESPONSIVENESS.keys() & budgets.keys():
+        return budgets, []
+    reported = {name: budgets.get(name, default) for name, default in RESPONSIVENESS.items() if any(name in r for r in rows)}
+    others = {name: limit for name, limit in budgets.items() if name not in RESPONSIVENESS}
+    missing = [] if reported else ["responsiveness not reported: print tbt_ms (lab) or inp_ms (field), or remove the budget"]
+    return {**others, **reported}, missing
+
+
 def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     """Why the budgets are not met. A budget nobody measured is a failure, never a pass."""
     if not isinstance(budgets, dict) or not all(is_number(v) for v in budgets.values()):
         return ["budgets in stack.json must be an object of metric: number"]
-    failures = []
-    for name, limit in budgets.items():
+    limits, failures = applicable(budgets, rows)
+    for name, limit in limits.items():
         reported = [row[name] for row in rows if name in row]
         if not reported:
             failures.append(f"{name} not reported: print it as a JSON line, or remove the budget")
@@ -69,6 +86,38 @@ def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     return failures
 
 
+def terminated(signum, frame) -> None:
+    sys.exit(128 + signum)
+
+
+def kill_group(process: subprocess.Popen) -> None:
+    """Also after a normal exit: a server the command left in the background would hold its port into the next run."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS says EPERM for a group of zombies
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
+def bounded(command: str, cwd, timeout: object) -> tuple[subprocess.CompletedProcess | None, str]:
+    """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
+    hang the caller; the command leads its own process group, which is killed once it is over, however it ended."""
+    if not is_number(timeout) or timeout <= 0:
+        return None, "perf_timeout_s must be a positive number of seconds"
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        previous = signal.signal(signal.SIGTERM, terminated)
+        process = None
+        try:
+            process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+            process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None, f"timed out after {timeout:g}s (perf_timeout_s)"
+        finally:
+            if process:
+                kill_group(process)
+            signal.signal(signal.SIGTERM, previous)
+        texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
+    return subprocess.CompletedProcess(command, process.returncode, *texts), ""
+
+
 def gate(stack: dict, root) -> bool:
     """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
     if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
@@ -77,7 +126,10 @@ def gate(stack: dict, root) -> bool:
     if not command:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
-    out = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S))
+    if out is None:
+        print(f"FAIL perf: {command}\n{why}")
+        return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
@@ -95,10 +147,13 @@ def stamp(label: str, where: Path) -> list:
     return [sha, st.tree_hash(str(where))] if label == "head" else [sha]
 
 
-def measure(root: Path, label: str, where: Path, command: str) -> int:
+def measure(root: Path, label: str, where: Path, command: str, timeout: object) -> int:
     target = stored(root, label)
     target.unlink(missing_ok=True)
-    out = subprocess.run(command, shell=True, cwd=where, capture_output=True, text=True)
+    out, why = bounded(command, where, timeout)
+    if out is None:
+        print(f"not measured ({label}): {why}")
+        return 1
     rows = metrics(out.stdout)
     if out.returncode or not rows:
         print(f"not measured ({label}): exit {out.returncode}, {len(rows)} metric row(s)")
@@ -159,17 +214,24 @@ def impact(root: Path) -> str:
     return f"User-visible impact: CWV and bundle: {measured} | SEO tags changed: {', '.join(seo_changes(root, base, files)) or 'none'}"
 
 
-def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
+def stack_config(root: Path) -> dict:
+    """stack.json, or empty when unusable: an explicit command is still measured, under the default timeout."""
+    try:
+        config = json.loads((root / ".sdlc" / "stack.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
+def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str, object] | None:
     head, words = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     command = words[0] if len(words) == 1 else shlex.join(words)  # one word is a whole shell command
     if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
         return None
-    stack = root / ".sdlc" / "stack.json"
-    try:
-        command = command or json.loads(stack.read_text()).get("commands", {}).get("perf")
-    except (OSError, ValueError):
-        return None
-    return (head[0], Path(head[2]) if len(head) == 3 else root, command) if command else None
+    config = stack_config(root)
+    command = command or (config.get("commands") or {}).get("perf")
+    where = Path(head[2]) if len(head) == 3 else root
+    return (head[0], where, command, config.get("perf_timeout_s", TIMEOUT_S)) if command else None
 
 
 def main(argv: list[str]) -> int:

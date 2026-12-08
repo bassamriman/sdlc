@@ -17,9 +17,11 @@
     "run": "pnpm dev",
     "perf": null
   },
+  "perf_timeout_s": 300,
   "budgets": {
     "lcp_ms": 2500,
     "cls": 0.1,
+    "tbt_ms": 200,
     "inp_ms": 200
   },
   "check": [
