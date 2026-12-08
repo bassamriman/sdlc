@@ -6,7 +6,7 @@ allowed-tools: Read, Grep, Glob, Bash(git:*)
 model: sonnet
 effort: low
 ---
-Load `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/lens.md` (18 questions) and `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/p99.md` (cause to fix); when the change touches models, migrations, queries or transactions, also `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/db.md` (transactions, isolation, locks, constraints, indexes, online migrations). Apply only the questions the change can trigger; skip the rest silently.
+Load `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/lens.md` (18 questions) and `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/p99.md` (cause to fix); when the change touches models, migrations, queries or transactions, also `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/db.md` (transactions, isolation, locks, constraints, indexes, online migrations). When it touches front-end files, also `${CLAUDE_PLUGIN_ROOT}/skills/arch/references/webperf.md`, `seo.md` and `a11y.md` beside it. Apply only the questions the change can trigger; skip the rest silently.
 
 Procedure:
 1. Input: `$ARGUMENTS` if given, else `git diff <base_sha from .sdlc/state.json>`, else `git diff HEAD`.

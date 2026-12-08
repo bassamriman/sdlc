@@ -11,6 +11,7 @@ effort: low
 3. **Start** in the background from this clone, never from another one; wait for health (poll each URL with `curl -s -o /dev/null -w "%{http_code}" -m 3` until 2xx or 3xx, at most 2 minutes); on failure show the last 30 log lines and the cause.
 4. Report: one line per service with its URL and status; the command to stop it.
 5. `--smoke`: open the UI URL in Chrome (`open -a "Google Chrome" <url>`, or the Chrome tools when present: load the page, read console errors), and GET each API page the repo documents (README endpoint table, `/api/docs`, `/openapi.json`) reporting the status code and time; never send a write request.
+   When front-end files changed (`scripts/frontend.py`), also measure Core Web Vitals of the changed pages against the base: `${CLAUDE_PLUGIN_ROOT}/skills/run/references/smoke-perf.md`.
 6. `--stop`: stop only what this clone started (its compose project or the process it launched).
 
-Output, max 10 lines: services with URLs and status, blockers cleared or remaining, smoke results, stop command.
+Output, max 10 lines: services with URLs and status, blockers cleared or remaining, smoke results with the CWV delta lines (or why not measured), stop command.

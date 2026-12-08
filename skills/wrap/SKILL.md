@@ -14,10 +14,11 @@ effort: low
 6. In a fleet session, run `/sdlc:why` once over the whole branch here (written to `.sdlc/why.md`), since slices skipped it.
 7. Last, after the final commit (fixes included): `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" reviewed`, so the `review=require` gate lets `gh pr create` through for this HEAD; any later commit needs a fresh `/sdlc:review`.
 
-Output, hard cap 10 lines:
+Output, hard cap 11 lines:
 - What changed and why, in two sentences; if a brief-mode diagram exists, say which of its pitfalls you fixed and which you left, and why.
 - Two trade-offs you chose and what you gave up.
 - What you deliberately did not do.
+- `User-visible impact:` the line `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/perf.py" impact` prints, verbatim; for numbers, `/sdlc:run --smoke` first.
 - Next steps, max 3.
 - Commit message for whatever is still uncommitted, in the record format (`${CLAUDE_PLUGIN_ROOT}/skills/check/references/record.md`): subject under 72 characters, then Assumptions, Design and Pitfalls fixed or deferred. If every slice is already committed, say so instead.
 Next: commit, step 7, then `/sdlc:pr open` when a PR is wanted, then `/sdlc:save`.

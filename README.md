@@ -41,15 +41,15 @@ Session-only: `claude --plugin-dir "$(pwd)"`, then `/reload-plugins` after edits
 | | `why [file\|range]` | line-by-line rationale, guesses marked, 2 quiz questions | 12 |
 | | `check` | evidence gate: test, typecheck, lint; unblocks commit | script output |
 | | `debug <error>` | reproduce, one hypothesis at a time, regression test | 10 min under a timebox |
-| | `wrap` | gate, review, simplify, 60-second summary, commit message | 10 |
-| review | `review [range] [--lenses standards,arch,p99,db,tests,security] [--broad] [--no-refute] [--no-sweep] [--full]` | fan-out: one reviewer agent per lens (standards, arch, p99, db, tests, security), big diffs split by directory, findings merged, focused on the diff and what it calls unless `--broad`, every finding refuted by an independent agent unless `--no-refute` | 15 |
+| | `wrap` | gate, review, simplify, 60-second summary with the user-visible impact line, commit message | 11 |
+| review | `review [range] [--lenses standards,arch,p99,db,tests,security,webperf,cls,seo,a11y] [--broad] [--no-refute] [--no-sweep] [--full]` | fan-out: one reviewer agent per lens (standards, arch, p99, db, tests, security; webperf, cls, seo and a11y when front-end files changed), big diffs split by directory, findings merged, focused on the diff and what it calls unless `--broad`, every finding refuted by an independent agent unless `--no-refute` | 15 |
 | | `standards [file\|range]` | 24-rule coding standard, judgement rules only, confidence 80+ | 10 |
 | | `arch [design\|file\|range]` | 18-question architecture lens + p99 checklist + 16-question database lens (transactions, isolation, locks, constraints, indexes, online migrations) | 12 |
 | | `diagram <er\|sequence\|flow\|state\|modules> <subject\|path> [--keep] [--show]` | Mermaid er/sequence/flow/state/modules of the current code, hazards (N+1, app-side filtering, missing transaction, missing index, ...) marked in place with a verified/inferred pitfalls table; under a timebox, brief mode (two diagrams, three ranked pitfalls, three summary lines); `--show` renders locally in Chrome | file |
 | ship | `pr open [--ready] \| address \| view [files\|checks\|commits] \| done` | draft PR with a concise body and a diagram per kind of change; triage and answer review comments and red checks; view in Chrome; after merge: back to the base, clear the PR and timebox | 10 |
 | | `rebase` | preflight, semantic-conflict preview, `--onto`, recheck, `--force-with-lease` | 8 |
 | resume | `save` / `load` | `.sdlc/context.md` snapshot; session hook digests it on start | 40 / 8 |
-| tooling | `run [--smoke] [--stop]` | boot the app from this clone: the repo's own command, blockers (ports, tools, env) first, health-checked URLs; `--smoke` opens the UI and GETs the documented API pages | 10 |
+| tooling | `run [--smoke] [--stop]` | boot the app from this clone: the repo's own command, blockers (ports, tools, env) first, health-checked URLs; `--smoke` opens the UI and GETs the documented API pages, and for front-end changes reports Core Web Vitals against the base | 10 |
 | | `ide [file[:line]] [--print]` | PyCharm, IDEA, GoLand, RustRover, WebStorm, VS Code, Cursor by stack | 1 |
 | self-improvement | `telemetry on\|off\|status` · `feedback <text> [about]` · `reflect [focus]` | opt-in local log; reflect proposes plugin changes, never edits | 12 |
 | multi-agent | `fleet init <fleet.json> \| status \| run \| launch <agent>` | one isolated named session per agent, waves from the dependency graph | 12 |

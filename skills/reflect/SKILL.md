@@ -15,6 +15,7 @@ Pattern to mechanic:
 - a skill repeated within two minutes: it fails or under-delivers; propose the fix.
 - a frequent A > B sequence: propose chaining B into A's `Next:`.
 - a scan rule firing far more than the others: suspect noise; propose a precision change, with examples to collect.
+- `hook_latency`: hooks run on every tool call. A hook `over_budget` or `regressed` is a proposal near the top, with its p95 and count; never propose skipping a check to get faster.
 - `unused` lists skills with no use in the window: propose deleting each, or a description change if it should be found.
 
 Output, hard cap 12 lines: ranked proposals, each `evidence (counts) - change (file) - confidence strong|weak`. Scope to `$ARGUMENTS` when given. End by asking which proposal to draft; draft only on a yes, as a diff for review, never applied.

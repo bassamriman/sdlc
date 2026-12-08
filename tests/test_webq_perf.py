@@ -1,0 +1,203 @@
+"""The perf step of check: runs only for front-end changes, and a budget with no measurement is red."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_DATA_DIR": tempfile.mkdtemp()}
+BUDGETS = {"lcp_ms": 2500, "cls": 0.1}
+GOOD = "echo '{\"lcp_ms\": 1200, \"cls\": 0.02}'"
+
+
+class PerfRepo(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.git("init", "-q", "-b", "main"), self.git("config", "user.email", "t@t.t"), self.git("config", "user.name", "t")
+        (self.dir / "a.txt").write_text("a\n")
+        self.git("add", "."), self.git("commit", "-qm", "init")
+        (self.dir / ".git" / "info" / "exclude").write_text(".sdlc/\n")
+        (self.dir / ".sdlc").mkdir()
+        self.script("state.py", "base")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True, text=True).stdout
+
+    def script(self, name: str, *args: str):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], cwd=self.dir, capture_output=True, text=True, env=ENV)
+
+    def stack(self, perf: str | None, budgets: object = None) -> None:
+        stack = {"pack": "t", "commands": {"test": "echo ok", "perf": perf}, "check": ["test"]}
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps(stack if budgets is None else {**stack, "budgets": budgets}))
+
+    def touch(self, name: str, body: str = "x\n") -> None:
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+
+    def check(self, perf: str | None, budgets: object = None, changed: str = "page.html"):
+        self.stack(perf, budgets)
+        self.touch(changed)
+        return self.script("check.py")
+
+
+class PerfCheckTests(PerfRepo):
+    def test_perf_does_not_run_when_no_front_end_file_changed(self) -> None:
+        out = self.check("exit 1", changed="service.py")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertNotIn("perf", out.stdout)
+
+    def test_a_failing_perf_command_blocks_like_a_red_test(self) -> None:
+        out = self.check("exit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("FAIL perf", out.stdout)
+        self.assertNotIn("GREEN", out.stdout)
+
+    def test_a_missing_perf_tool_is_a_failure(self) -> None:
+        self.assertEqual(self.check("no-such-lighthouse").returncode, 1)
+
+    def test_a_front_end_change_already_committed_on_the_branch_still_runs_perf(self) -> None:
+        self.touch("page.html")
+        self.git("add", "."), self.git("commit", "-qm", "page")
+        self.stack("exit 1")
+        self.assertEqual(self.script("check.py").returncode, 1)
+
+    def test_perf_runs_when_the_base_is_unknown(self) -> None:
+        self.script("state.py", "unset", "base_sha")
+        self.assertEqual(self.check("exit 1", changed="service.py").returncode, 1)
+
+    def test_metrics_within_budget_are_green(self) -> None:
+        out = self.check(GOOD, BUDGETS)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("PASS perf", out.stdout)
+
+    def test_the_worst_reported_route_is_held_to_the_budget(self) -> None:
+        out = self.check(GOOD + "; echo '{\"route\": \"/slow\", \"lcp_ms\": 4000, \"cls\": 0}'", BUDGETS)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("lcp_ms 4000 over budget 2500", out.stdout)
+
+    def test_a_budgeted_metric_nobody_reported_is_red(self) -> None:
+        out = self.check("echo '{\"lcp_ms\": 900}'", BUDGETS)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("cls not reported", out.stdout)
+
+    def test_malformed_budgets_are_red(self) -> None:
+        for budgets in ({"lcp_ms": "fast"}, ["lcp_ms"]):
+            self.assertEqual(self.check(GOOD, budgets).returncode, 1, budgets)
+
+    def test_no_perf_command_says_skip_and_stays_green(self) -> None:
+        out = self.check(None, BUDGETS)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("SKIP perf", out.stdout)
+
+
+class DeltaTests(PerfRepo):
+    def measure(self, label: str, command: str, *extra: str):
+        return self.script("perf.py", "measure", label, *extra, "--", command)
+
+    def base_clone(self) -> Path:
+        clone = Path(tempfile.mkdtemp()) / "base"
+        subprocess.run(["git", "clone", "-q", str(self.dir), str(clone)], check=True, capture_output=True)
+        return clone
+
+    def test_delta_reports_each_route_metric_against_the_base(self) -> None:
+        self.assertEqual(self.measure("base", "echo '{\"route\": \"/\", \"lcp_ms\": 2000, \"cls\": 0.05}'", "--dir", str(self.base_clone())).returncode, 0)
+        self.touch("page.html")
+        self.measure("head", "echo '{\"route\": \"/\", \"lcp_ms\": 2300, \"cls\": 0.01}'")
+        out = self.script("perf.py", "delta").stdout
+        self.assertIn("/ lcp_ms 2000 -> 2300 (+300)", out)
+        self.assertIn("/ cls 0.05 -> 0.01 (-0.04)", out)
+
+    def test_a_lighthouse_report_is_read_as_metrics(self) -> None:
+        report = {"requestedUrl": "http://localhost:3000/about", "audits": {
+            "largest-contentful-paint": {"numericValue": 1800.4}, "cumulative-layout-shift": {"numericValue": 0.02},
+            "total-blocking-time": {"numericValue": 90}}}
+        self.touch(".sdlc/report.json", json.dumps(report, indent=2))
+        self.measure("head", "cat .sdlc/report.json")
+        self.assertIn("/about lcp_ms 1800 (no base)", self.script("perf.py", "delta").stdout)
+
+    def test_numbers_measured_before_a_later_edit_are_not_reported(self) -> None:
+        self.touch("page.html")
+        self.assertEqual(self.measure("head", GOOD).returncode, 0)
+        self.assertIn("lcp_ms 1200", self.script("perf.py", "delta").stdout)
+        self.touch("page.html", "changed again\n")
+        self.assertIn("not measured", self.script("perf.py", "delta").stdout)
+
+    def test_a_failed_measurement_leaves_no_old_numbers_behind(self) -> None:
+        self.assertEqual(self.measure("head", GOOD).returncode, 0)
+        self.assertIn("lcp_ms 1200", self.script("perf.py", "delta").stdout)
+        self.assertEqual(self.measure("head", "exit 3").returncode, 1)
+        self.assertIn("not measured", self.script("perf.py", "delta").stdout)
+
+
+    def test_repeated_runs_of_a_route_report_the_worst_value_as_the_gate_does(self) -> None:
+        self.measure("head", "echo '{\"lcp_ms\": 3000}'; echo '{\"lcp_ms\": 900}'")
+        self.assertIn("/ lcp_ms 3000", self.script("perf.py", "delta").stdout)
+
+    def test_separate_arguments_keep_their_quoting(self) -> None:
+        out = self.script("perf.py", "measure", "head", "--", "printf", "%s\n", '{"lcp_ms": 5, "route": "/a?x=1&y=2"}')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("/a?x=1&y=2 lcp_ms 5", self.script("perf.py", "delta").stdout)
+
+
+class ImpactTests(PerfRepo):
+    def impact(self) -> str:
+        out = self.script("perf.py", "impact")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip()
+
+    def test_a_back_end_diff_has_no_user_visible_impact(self) -> None:
+        self.touch("service.py")
+        self.assertEqual(self.impact(), "User-visible impact: none (no front-end files changed)")
+
+    def test_changed_seo_tags_are_named_and_unmeasured_numbers_say_so(self) -> None:
+        self.touch("page.html", '<title>New</title>\n<link rel="canonical" href="/x">\n<p>body</p>\n')
+        line = self.impact()
+        self.assertIn("CWV and bundle: not measured", line)
+        self.assertIn("SEO tags changed: canonical, title", line)
+
+    def test_a_removed_tag_in_a_committed_change_counts(self) -> None:
+        self.touch("page.html", '<meta name="robots" content="noindex">\n')
+        self.git("add", "."), self.git("commit", "-qm", "page")
+        self.script("state.py", "set", "base_sha", self.git("rev-parse", "HEAD").strip())
+        self.touch("page.html", "<p>gone</p>\n")
+        self.assertIn("robots", self.impact())
+
+    def test_measured_deltas_are_on_the_line(self) -> None:
+        self.touch("page.html", "<p>x</p>\n")
+        self.script("perf.py", "measure", "head", "--", "echo '{\"lcp_ms\": 900, \"js_kb\": 140}'")
+        line = self.impact()
+        self.assertIn("/ js_kb 140 (no base); / lcp_ms 900 (no base)", line)
+        self.assertIn("SEO tags changed: none", line)
+        self.assertEqual(len(line.splitlines()), 1)
+
+    def test_an_unknown_base_says_unknown(self) -> None:
+        self.script("state.py", "unset", "base_sha")
+        self.assertTrue(self.impact().startswith("User-visible impact: unknown"))
+
+    def test_an_untracked_binary_or_broken_link_does_not_crash_the_line(self) -> None:
+        (self.dir / "hero.png").write_bytes(b"<title>" * 10)
+        (self.dir / "gone.html").symlink_to(self.dir / "nowhere")
+        self.assertIn("SEO tags changed: none", self.impact())
+
+    def test_wrap_and_pr_ask_for_the_line(self) -> None:
+        for skill in ("wrap", "pr"):
+            self.assertIn("perf.py\" impact", (ROOT / "skills" / skill / "SKILL.md").read_text(), skill)
+
+
+class PackTests(unittest.TestCase):
+    def test_front_end_packs_declare_perf_and_budgets(self) -> None:
+        for name in ("typescript", "python-django-react"):
+            pack = json.loads((ROOT / "stacks" / f"{name}.json").read_text())
+            self.assertIn("perf", pack["commands"], name)
+            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "inp_ms": 200}, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

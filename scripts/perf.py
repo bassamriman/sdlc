@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""The measured side of delivered experience: the stack's perf command and the budgets it is held to."""
+from __future__ import annotations
+
+import json
+import math
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import frontend
+import state as st
+
+LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
+USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
+BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
+SEO_TAGS = {
+    "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
+    "h1": r"<h1\b", "structured data": r"application/ld\+json", "robots": r"noindex|nofollow|name=.robots\b",
+    "social cards": r"og:|twitter:", "page metadata": r"\b(generateMetadata|export const metadata)\b",
+}
+
+
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def objects(text: str) -> list[dict]:
+    """Every JSON object that starts a line, whether it fits on that line or is a pretty-printed report."""
+    decoder, found, end = json.JSONDecoder(), [], 0
+    for start in (m.start() for m in re.finditer(r"^\{", text, re.M)):
+        if start >= end:
+            try:
+                value, end = decoder.raw_decode(text, start)
+            except ValueError:
+                continue
+            found.append(value)
+    return found
+
+
+def from_lighthouse(report: dict) -> dict:
+    audits = report["audits"]
+    values = {name: audits.get(audit, {}).get("numericValue") for audit, name in LIGHTHOUSE.items()}
+    route = urlsplit(str(report.get("requestedUrl", ""))).path or "/"
+    return {"route": route, **{k: round(v, 3 if k == "cls" else 0) for k, v in values.items() if is_number(v)}}
+
+
+def metrics(text: str) -> list[dict]:
+    """Rows such as {"route": "/", "lcp_ms": 1800, "cls": 0.02}; a Lighthouse JSON report becomes one row."""
+    return [from_lighthouse(o) if isinstance(o.get("audits"), dict) else o for o in objects(text)]
+
+
+def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
+    """Why the budgets are not met. A budget nobody measured is a failure, never a pass."""
+    if not isinstance(budgets, dict) or not all(is_number(v) for v in budgets.values()):
+        return ["budgets in stack.json must be an object of metric: number"]
+    failures = []
+    for name, limit in budgets.items():
+        reported = [row[name] for row in rows if name in row]
+        if not reported:
+            failures.append(f"{name} not reported: print it as a JSON line, or remove the budget")
+        elif not all(is_number(v) for v in reported):
+            failures.append(f"{name} reported as something other than a number")
+        elif max(reported) > limit:
+            failures.append(f"{name} {max(reported)} over budget {limit}")
+    return failures
+
+
+def gate(stack: dict, root) -> bool:
+    """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
+    if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
+        return True
+    command = stack.get("commands", {}).get("perf")
+    if not command:
+        print("SKIP perf: front-end files changed and stack.json has no perf command")
+        return True
+    out = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+    failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
+    print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
+    if failures:
+        print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))
+    return not failures
+
+
+def stored(root: Path, label: str) -> Path:
+    return root / ".sdlc" / "perf" / f"{label}.json"
+
+
+def stamp(label: str, where: Path) -> list:
+    """What the numbers describe: head is the exact tree they were taken from, base is a commit."""
+    sha = st.head_sha(str(where))
+    return [sha, st.tree_hash(str(where))] if label == "head" else [sha]
+
+
+def measure(root: Path, label: str, where: Path, command: str) -> int:
+    target = stored(root, label)
+    target.unlink(missing_ok=True)
+    out = subprocess.run(command, shell=True, cwd=where, capture_output=True, text=True)
+    rows = metrics(out.stdout)
+    if out.returncode or not rows:
+        print(f"not measured ({label}): exit {out.returncode}, {len(rows)} metric row(s)")
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"stamp": stamp(label, where), "rows": rows}))
+    print(f"measured {label}: {len(rows)} row(s)")
+    return 0
+
+
+def numbers(root: Path, label: str, expected: list) -> dict:
+    """{(route, metric): value} from a measurement that still describes `expected`; empty when stale or absent."""
+    try:
+        saved = json.loads(stored(root, label).read_text())
+    except (OSError, ValueError):
+        return {}
+    if saved.get("stamp") != expected:
+        return {}
+    values = [((str(r.get("route", "/")), k), v) for r in saved["rows"] for k, v in r.items() if is_number(v)]
+    return dict(sorted(values))  # the last of each key wins, which is its worst value, as the budgets judge it
+
+
+def deltas(root: Path) -> list[str]:
+    head = numbers(root, "head", stamp("head", root))
+    base = numbers(root, "base", [st.load(str(root)).get("base_sha")])
+    lines = []
+    for (route, name), value in sorted(head.items()):
+        before = base.get((route, name))
+        change = f"{value:g} (no base)" if before is None else f"{before:g} -> {value:g} ({round(value - before, 3):+g})"
+        lines.append(f"{route} {name} {change}")
+    return lines
+
+
+def changed_lines(root: Path, base: str, files: list[str]) -> str:
+    """Added and removed lines of those files against the base; an untracked file counts whole."""
+    diff = st.git(root, "diff", "--unified=0", "--no-color", base, "--", *files).splitlines()
+    lines = [line[1:] for line in diff if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+    untracked = set(st.git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *files).split("\0")) - {""}
+    readable = [root / name for name in sorted(untracked) if not BINARY.search(name)]
+    return "\n".join(lines + [f.read_text(errors="ignore") for f in readable if f.is_file() and not f.is_symlink()])
+
+
+def seo_changes(root: Path, base: str, files: list[str]) -> list[str]:
+    text = changed_lines(root, base, files)
+    tags = [name for name, pattern in SEO_TAGS.items() if re.search(pattern, text, re.I)]
+    return sorted(tags + [Path(f).name for f in files if re.search(r"(robots\.txt|sitemap[^/]*)$", Path(f).name)])
+
+
+def impact(root: Path) -> str:
+    """The one line wrap and the PR body carry."""
+    base = st.load(str(root)).get("base_sha")
+    files = frontend.changed(root, base)
+    if files == []:
+        return "User-visible impact: none (no front-end files changed)"
+    if files is None:
+        return "User-visible impact: unknown (no comparable base; run /sdlc:init)"
+    measured = "; ".join(deltas(root)[:8]) or "not measured"
+    return f"User-visible impact: CWV and bundle: {measured} | SEO tags changed: {', '.join(seo_changes(root, base, files)) or 'none'}"
+
+
+def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
+    head, words = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    command = words[0] if len(words) == 1 else shlex.join(words)  # one word is a whole shell command
+    if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
+        return None
+    stack = root / ".sdlc" / "stack.json"
+    try:
+        command = command or json.loads(stack.read_text()).get("commands", {}).get("perf")
+    except (OSError, ValueError):
+        return None
+    return (head[0], Path(head[2]) if len(head) == 3 else root, command) if command else None
+
+
+def main(argv: list[str]) -> int:
+    root = st.root()
+    if argv == ["delta"]:
+        print("\n".join(deltas(root)) or "not measured: run perf.py measure head on this tree")
+        return 0
+    if argv == ["impact"]:
+        print(impact(root))
+        return 0
+    parsed = parse_measure(root, argv[1:]) if argv[:1] == ["measure"] else None
+    if not parsed:
+        print(USAGE, file=sys.stderr)
+        return 2
+    return measure(root, *parsed)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

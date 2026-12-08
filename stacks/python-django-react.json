@@ -24,7 +24,13 @@
     "fe_types": "pnpm --dir frontend exec tsc -b",
     "fe_lint": "pnpm --dir frontend run lint",
     "fe_build": "pnpm --dir frontend run build",
-    "up": "docker compose up --build"
+    "up": "docker compose up --build",
+    "perf": null
+  },
+  "budgets": {
+    "lcp_ms": 2500,
+    "cls": 0.1,
+    "inp_ms": 200
   },
   "check": [
     "test",

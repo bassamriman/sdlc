@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -11,6 +12,7 @@ from pathlib import Path
 import record
 
 TAIL, TOP, REPEAT_SECONDS = 5000, 15, 120
+HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
 
 
 def read(log: str) -> list[dict]:
@@ -80,7 +82,25 @@ def repeats(rows: list[dict]) -> Counter:
     return Counter(b["skill"] for a, b in zip(skills, skills[1:]) if a["skill"] == b["skill"] and seconds_between(a, b) < REPEAT_SECONDS)
 
 
-def summary(rows: list[dict], feedback: list[dict]) -> dict:
+def p95(values: list[float]) -> float:
+    return sorted(values)[math.ceil(0.95 * len(values)) - 1]
+
+
+def timing(rows: list[dict]) -> dict:
+    """One hook's latest plugin version against its budget and against the version before it."""
+    versions = list(dict.fromkeys(str(r.get("v")) for r in rows))
+    current, previous = ([r["ms"] for r in rows if str(r.get("v")) == v] for v in (versions[-1], versions[-2] if len(versions) > 1 else None))
+    now, before = p95(current), p95(previous) if previous else None
+    return {"count": len(current), "p95_ms": now, "over_budget": now > HOOK_BUDGET_MS, "previous_p95_ms": before,
+            "regressed": before is not None and now > before * REGRESSION}
+
+
+def hook_latency(rows: tuple | list) -> dict:
+    timed = [r for r in rows if r["kind"] == "hook" and isinstance(r.get("hook"), str) and isinstance(r.get("ms"), (int, float))]
+    return {"budget_ms": HOOK_BUDGET_MS, "hooks": {name: timing([r for r in timed if r["hook"] == name]) for name in sorted({r["hook"] for r in timed})}}
+
+
+def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = ()) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
         "skills": Counter(skill_names(rows)).most_common(),
@@ -91,16 +111,17 @@ def summary(rows: list[dict], feedback: list[dict]) -> dict:
         "commands": Counter(r["sig"] for r in rows if r["kind"] == "cmd").most_common(TOP),
         "intents_without_skill": unresolved_intents(rows),
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
+        "hook_latency": hook_latency(hooks),
         "feedback": [{"ts": f["ts"], "about": f.get("about"), "text": f["text"]} for f in feedback[-TOP:]],
     }
 
 
 def main() -> int:
-    rows, feedback = read("usage"), read("feedback")
-    if not rows and not feedback:
+    rows, feedback, hooks = read("usage"), read("feedback"), read("hooks")
+    if not rows and not feedback and not hooks:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while"}))
         return 0
-    print(json.dumps(summary(rows, feedback), indent=2))
+    print(json.dumps(summary(rows, feedback, hooks), indent=2))
     return 0
 
 
