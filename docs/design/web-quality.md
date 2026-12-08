@@ -43,7 +43,8 @@ sequenceDiagram
 | Pitfall | Where | Status |
 |---|---|---|
 | a base that cannot be compared would read as "no front-end change" and skip the layer | scripts/frontend.py changed() | fixed, verified |
-| a server-side `routes/*.ts` counts as front-end | scripts/frontend.py FRONT_END | deferred: a false positive costs one extra lens, a false negative ships unchecked |
+| plain components, dependency and bundler changes skipped perf; a failed git listing read as no change (review) | scripts/frontend.py | fixed, verified |
+| a server-side `src/*.ts` or `routes/*.ts` counts as front-end | scripts/frontend.py FRONT_END | deferred: a false positive costs one extra lens, a false negative ships unchecked |
 | a budget nobody measured would pass silently | scripts/perf.py budget_failures() | fixed, verified |
 | NaN or a string value compares as under budget | scripts/perf.py budget_failures() | fixed, verified |
 | a perf command can hang the check; no other step has a timeout either | scripts/perf.py gate() | deferred |

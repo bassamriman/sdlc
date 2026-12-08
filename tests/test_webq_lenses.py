@@ -20,11 +20,12 @@ class FrontEndFileTests(unittest.TestCase):
     def test_markup_style_components_templates_assets_and_routes_are_front_end(self) -> None:
         for path in ("index.html", "a/site.scss", "src/App.tsx", "x/Card.vue", "x/Card.svelte", "mail/base.jinja",
                      "app/templates/mail.txt", "public/hero.webp", "fonts/inter.woff2", "src/routes/index.ts",
-                     "app/blog/page.js", "pages/about.mdx", "public/robots.txt", "sitemap.xml", "src/head.ts", "next.config.js"):
+                     "app/blog/page.js", "pages/about.mdx", "public/robots.txt", "sitemap.xml", "src/head.ts", "next.config.js",
+                     "src/components/Button.js", "src/App.ts", "package.json", "pnpm-lock.yaml", "tailwind.config.cjs", "webpack.config.js"):
             self.assertTrue(frontend.is_front_end(path), path)
 
     def test_back_end_files_are_not(self) -> None:
-        for path in ("scripts/check.py", "api/routes/users.py", "go/main.go", "README.md", "package.json", "db/0001.sql", "src/service.ts"):
+        for path in ("scripts/check.py", "api/routes/users.py", "go/main.go", "README.md", "db/0001.sql", "src/main.py"):
             self.assertFalse(frontend.is_front_end(path), path)
 
 
@@ -44,6 +45,10 @@ class ChangedSinceTests(unittest.TestCase):
         self.git("add", "."), self.git("commit", "-qm", "css")
         (self.dir / "new page.html").write_text("x\n")
         self.assertEqual(frontend.changed(self.dir, self.base), ["a.css", "new page.html"])
+
+    def test_a_git_listing_that_fails_is_unknown_not_no_change(self) -> None:
+        (self.dir / ".git" / "index").write_bytes(b"broken")
+        self.assertIsNone(frontend.changed(self.dir, self.base))
 
     def test_unknown_base_is_reported_as_unknown_not_as_no_change(self) -> None:
         self.assertIsNone(frontend.changed(self.dir, "0" * 40))

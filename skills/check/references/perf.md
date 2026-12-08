@@ -6,7 +6,7 @@ files (`scripts/frontend.py`) differ from the recorded base, or when the base is
 - A non-zero exit is red. A tool that is not installed is red too.
 - With `"budgets"`, the command also prints one JSON object per line and route, on stdout:
   `{"route": "/", "lcp_ms": 1800, "cls": 0.02, "js_kb": 142}`
-  The worst value per metric is held to its budget. A budget with no reported value is red.
+  Every budget is a ceiling (never a score where higher is better): the worst value per metric is held to it. A budget with no reported value is red.
 - Without `"budgets"`, the exit code is the whole verdict: use this for tools that assert their own budgets.
 
 Pick what the repo already has; install nothing without a yes.

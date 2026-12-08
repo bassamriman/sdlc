@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +17,9 @@ FRONT_END = re.compile(
     r"|(^|/)app/(.+/)?(page|layout|route)\.[jt]s$"
     r"|(^|/)(head|meta|robots|sitemap)\.[cm]?[jt]s$"
     r"|(^|/)(robots\.txt|sitemap[^/]*\.xml)$"
-    r"|(^|/)(next|nuxt|vite|astro|svelte)\.config\.[cm]?[jt]s$",
+    r"|(^|/)(src|components|client|web|frontend|ui|assets)/.+\.[cm]?[jt]s$"
+    r"|(^|/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$"
+    r"|(^|/)(next|nuxt|vite|astro|svelte|webpack|rollup|esbuild|tailwind|postcss|babel)\.config\.[cm]?[jt]s$",
     re.IGNORECASE,
 )
 
@@ -29,7 +32,11 @@ def changed(root: Path, base: str | None) -> list[str] | None:
     """Front-end files differing from base, untracked ones included; None when base cannot be compared, which is not "none"."""
     if not base or not st.git(root, "rev-parse", "--verify", "-q", f"{base}^{{commit}}"):
         return None
-    listed = st.git(root, "diff", "--name-only", "--no-renames", "-z", base, "--") + st.git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    listings = (("diff", "--name-only", "--no-renames", "-z", base, "--"), ("ls-files", "--others", "--exclude-standard", "-z"))
+    runs = [subprocess.run(["git", *args], cwd=root, capture_output=True, text=True) for args in listings]
+    if any(r.returncode for r in runs):
+        return None
+    listed = "".join(r.stdout for r in runs)
     return sorted({p for p in listed.split("\0") if p and not p.startswith(".sdlc/") and is_front_end(p)})
 
 

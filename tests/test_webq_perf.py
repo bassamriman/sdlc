@@ -124,14 +124,26 @@ class DeltaTests(PerfRepo):
 
     def test_numbers_measured_before_a_later_edit_are_not_reported(self) -> None:
         self.touch("page.html")
-        self.measure("head", GOOD)
+        self.assertEqual(self.measure("head", GOOD).returncode, 0)
+        self.assertIn("lcp_ms 1200", self.script("perf.py", "delta").stdout)
         self.touch("page.html", "changed again\n")
         self.assertIn("not measured", self.script("perf.py", "delta").stdout)
 
     def test_a_failed_measurement_leaves_no_old_numbers_behind(self) -> None:
-        self.measure("head", GOOD)
+        self.assertEqual(self.measure("head", GOOD).returncode, 0)
+        self.assertIn("lcp_ms 1200", self.script("perf.py", "delta").stdout)
         self.assertEqual(self.measure("head", "exit 3").returncode, 1)
         self.assertIn("not measured", self.script("perf.py", "delta").stdout)
+
+
+    def test_repeated_runs_of_a_route_report_the_worst_value_as_the_gate_does(self) -> None:
+        self.measure("head", "echo '{\"lcp_ms\": 3000}'; echo '{\"lcp_ms\": 900}'")
+        self.assertIn("/ lcp_ms 3000", self.script("perf.py", "delta").stdout)
+
+    def test_separate_arguments_keep_their_quoting(self) -> None:
+        out = self.script("perf.py", "measure", "head", "--", "printf", "%s\n", '{"lcp_ms": 5, "route": "/a?x=1&y=2"}')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("/a?x=1&y=2 lcp_ms 5", self.script("perf.py", "delta").stdout)
 
 
 class ImpactTests(PerfRepo):
@@ -164,6 +176,15 @@ class ImpactTests(PerfRepo):
         self.assertIn("/ js_kb 140 (no base); / lcp_ms 900 (no base)", line)
         self.assertIn("SEO tags changed: none", line)
         self.assertEqual(len(line.splitlines()), 1)
+
+    def test_an_unknown_base_says_unknown(self) -> None:
+        self.script("state.py", "unset", "base_sha")
+        self.assertTrue(self.impact().startswith("User-visible impact: unknown"))
+
+    def test_an_untracked_binary_or_broken_link_does_not_crash_the_line(self) -> None:
+        (self.dir / "hero.png").write_bytes(b"<title>" * 10)
+        (self.dir / "gone.html").symlink_to(self.dir / "nowhere")
+        self.assertIn("SEO tags changed: none", self.impact())
 
     def test_wrap_and_pr_ask_for_the_line(self) -> None:
         for skill in ("wrap", "pr"):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ import state as st
 
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
+BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
     "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
     "h1": r"<h1\b", "structured data": r"application/ld\+json", "robots": r"noindex|nofollow|name=.robots\b",
@@ -115,7 +117,8 @@ def numbers(root: Path, label: str, expected: list) -> dict:
         return {}
     if saved.get("stamp") != expected:
         return {}
-    return {(str(r.get("route", "/")), k): v for r in saved["rows"] for k, v in r.items() if is_number(v)}
+    values = [((str(r.get("route", "/")), k), v) for r in saved["rows"] for k, v in r.items() if is_number(v)]
+    return dict(sorted(values))  # the last of each key wins, which is its worst value, as the budgets judge it
 
 
 def deltas(root: Path) -> list[str]:
@@ -134,7 +137,8 @@ def changed_lines(root: Path, base: str, files: list[str]) -> str:
     diff = st.git(root, "diff", "--unified=0", "--no-color", base, "--", *files).splitlines()
     lines = [line[1:] for line in diff if line[:1] in "+-" and not line.startswith(("+++", "---"))]
     untracked = set(st.git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *files).split("\0")) - {""}
-    return "\n".join(lines + [(root / name).read_text(errors="ignore") for name in sorted(untracked)])
+    readable = [root / name for name in sorted(untracked) if not BINARY.search(name)]
+    return "\n".join(lines + [f.read_text(errors="ignore") for f in readable if f.is_file() and not f.is_symlink()])
 
 
 def seo_changes(root: Path, base: str, files: list[str]) -> list[str]:
@@ -156,11 +160,15 @@ def impact(root: Path) -> str:
 
 
 def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
-    head, command = (argv[:argv.index("--")], " ".join(argv[argv.index("--") + 1:])) if "--" in argv else (argv, "")
+    head, words = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
+    command = words[0] if len(words) == 1 else shlex.join(words)  # one word is a whole shell command
     if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
         return None
     stack = root / ".sdlc" / "stack.json"
-    command = command or (json.loads(stack.read_text()).get("commands", {}).get("perf") if stack.exists() else "")
+    try:
+        command = command or json.loads(stack.read_text()).get("commands", {}).get("perf")
+    except (OSError, ValueError):
+        return None
     return (head[0], Path(head[2]) if len(head) == 3 else root, command) if command else None
 
 
