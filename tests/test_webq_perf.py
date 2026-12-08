@@ -97,6 +97,43 @@ class PerfCheckTests(PerfRepo):
         self.assertIn("SKIP perf", out.stdout)
 
 
+class DeltaTests(PerfRepo):
+    def measure(self, label: str, command: str, *extra: str):
+        return self.script("perf.py", "measure", label, *extra, "--", command)
+
+    def base_clone(self) -> Path:
+        clone = Path(tempfile.mkdtemp()) / "base"
+        subprocess.run(["git", "clone", "-q", str(self.dir), str(clone)], check=True, capture_output=True)
+        return clone
+
+    def test_delta_reports_each_route_metric_against_the_base(self) -> None:
+        self.assertEqual(self.measure("base", "echo '{\"route\": \"/\", \"lcp_ms\": 2000, \"cls\": 0.05}'", "--dir", str(self.base_clone())).returncode, 0)
+        self.touch("page.html")
+        self.measure("head", "echo '{\"route\": \"/\", \"lcp_ms\": 2300, \"cls\": 0.01}'")
+        out = self.script("perf.py", "delta").stdout
+        self.assertIn("/ lcp_ms 2000 -> 2300 (+300)", out)
+        self.assertIn("/ cls 0.05 -> 0.01 (-0.04)", out)
+
+    def test_a_lighthouse_report_is_read_as_metrics(self) -> None:
+        report = {"requestedUrl": "http://localhost:3000/about", "audits": {
+            "largest-contentful-paint": {"numericValue": 1800.4}, "cumulative-layout-shift": {"numericValue": 0.02},
+            "total-blocking-time": {"numericValue": 90}}}
+        self.touch(".sdlc/report.json", json.dumps(report, indent=2))
+        self.measure("head", "cat .sdlc/report.json")
+        self.assertIn("/about lcp_ms 1800 (no base)", self.script("perf.py", "delta").stdout)
+
+    def test_numbers_measured_before_a_later_edit_are_not_reported(self) -> None:
+        self.touch("page.html")
+        self.measure("head", GOOD)
+        self.touch("page.html", "changed again\n")
+        self.assertIn("not measured", self.script("perf.py", "delta").stdout)
+
+    def test_a_failed_measurement_leaves_no_old_numbers_behind(self) -> None:
+        self.measure("head", GOOD)
+        self.assertEqual(self.measure("head", "exit 3").returncode, 1)
+        self.assertIn("not measured", self.script("perf.py", "delta").stdout)
+
+
 class PackTests(unittest.TestCase):
     def test_front_end_packs_declare_perf_and_budgets(self) -> None:
         for name in ("typescript", "python-django-react"):

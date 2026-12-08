@@ -4,27 +4,46 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import frontend
 import state as st
+
+LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
+USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta"
 
 
 def is_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def objects(text: str) -> list[dict]:
+    """Every JSON object that starts a line, whether it fits on that line or is a pretty-printed report."""
+    decoder, found, end = json.JSONDecoder(), [], 0
+    for start in (m.start() for m in re.finditer(r"^\{", text, re.M)):
+        if start >= end:
+            try:
+                value, end = decoder.raw_decode(text, start)
+            except ValueError:
+                continue
+            found.append(value)
+    return found
+
+
+def from_lighthouse(report: dict) -> dict:
+    audits = report["audits"]
+    values = {name: audits.get(audit, {}).get("numericValue") for audit, name in LIGHTHOUSE.items()}
+    route = urlsplit(str(report.get("requestedUrl", ""))).path or "/"
+    return {"route": route, **{k: round(v, 3 if k == "cls" else 0) for k, v in values.items() if is_number(v)}}
+
+
 def metrics(text: str) -> list[dict]:
-    """One row per output line holding a JSON object, such as {"route": "/", "lcp_ms": 1800, "cls": 0.02}."""
-    rows = []
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
+    """Rows such as {"route": "/", "lcp_ms": 1800, "cls": 0.02}; a Lighthouse JSON report becomes one row."""
+    return [from_lighthouse(o) if isinstance(o.get("audits"), dict) else o for o in objects(text)]
 
 
 def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
@@ -57,3 +76,74 @@ def gate(stack: dict, root) -> bool:
     if failures:
         print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))
     return not failures
+
+
+def stored(root: Path, label: str) -> Path:
+    return root / ".sdlc" / "perf" / f"{label}.json"
+
+
+def stamp(label: str, where: Path) -> list:
+    """What the numbers describe: head is the exact tree they were taken from, base is a commit."""
+    sha = st.head_sha(str(where))
+    return [sha, st.tree_hash(str(where))] if label == "head" else [sha]
+
+
+def measure(root: Path, label: str, where: Path, command: str) -> int:
+    target = stored(root, label)
+    target.unlink(missing_ok=True)
+    out = subprocess.run(command, shell=True, cwd=where, capture_output=True, text=True)
+    rows = metrics(out.stdout)
+    if out.returncode or not rows:
+        print(f"not measured ({label}): exit {out.returncode}, {len(rows)} metric row(s)")
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps({"stamp": stamp(label, where), "rows": rows}))
+    print(f"measured {label}: {len(rows)} row(s)")
+    return 0
+
+
+def numbers(root: Path, label: str, expected: list) -> dict:
+    """{(route, metric): value} from a measurement that still describes `expected`; empty when stale or absent."""
+    try:
+        saved = json.loads(stored(root, label).read_text())
+    except (OSError, ValueError):
+        return {}
+    if saved.get("stamp") != expected:
+        return {}
+    return {(str(r.get("route", "/")), k): v for r in saved["rows"] for k, v in r.items() if is_number(v)}
+
+
+def deltas(root: Path) -> list[str]:
+    head = numbers(root, "head", stamp("head", root))
+    base = numbers(root, "base", [st.load(str(root)).get("base_sha")])
+    lines = []
+    for (route, name), value in sorted(head.items()):
+        before = base.get((route, name))
+        change = f"{value:g} (no base)" if before is None else f"{before:g} -> {value:g} ({round(value - before, 3):+g})"
+        lines.append(f"{route} {name} {change}")
+    return lines
+
+
+def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
+    head, command = (argv[:argv.index("--")], " ".join(argv[argv.index("--") + 1:])) if "--" in argv else (argv, "")
+    if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
+        return None
+    stack = root / ".sdlc" / "stack.json"
+    command = command or (json.loads(stack.read_text()).get("commands", {}).get("perf") if stack.exists() else "")
+    return (head[0], Path(head[2]) if len(head) == 3 else root, command) if command else None
+
+
+def main(argv: list[str]) -> int:
+    root = st.root()
+    if argv == ["delta"]:
+        print("\n".join(deltas(root)) or "not measured: run perf.py measure head on this tree")
+        return 0
+    parsed = parse_measure(root, argv[1:]) if argv[:1] == ["measure"] else None
+    if not parsed:
+        print(USAGE, file=sys.stderr)
+        return 2
+    return measure(root, *parsed)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

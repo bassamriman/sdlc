@@ -22,6 +22,15 @@ sequenceDiagram
   end
 ```
 
+```mermaid
+sequenceDiagram
+  run--smoke->>perf.py: measure base --dir <base worktree>
+  run--smoke->>perf.py: measure head
+  perf.py->>.sdlc/perf: rows + stamp (commit; head also tree hash)
+  run--smoke->>perf.py: delta
+  perf.py-->>run--smoke: route metric base -> head, or "not measured"
+```
+
 | Pitfall | Where | Status |
 |---|---|---|
 | a base that cannot be compared would read as "no front-end change" and skip the layer | scripts/frontend.py changed() | fixed, verified |
@@ -29,3 +38,5 @@ sequenceDiagram
 | a budget nobody measured would pass silently | scripts/perf.py budget_failures() | fixed, verified |
 | NaN or a string value compares as under budget | scripts/perf.py budget_failures() | fixed, verified |
 | a perf command can hang the check; no other step has a timeout either | scripts/perf.py gate() | deferred |
+| numbers from an earlier tree or a failed run reported as current | scripts/perf.py numbers(), measure() | fixed, verified |
+| lab numbers vary run to run, so a small delta may be noise | skills/run/references/smoke-perf.md | deferred: the reference says to say so |
