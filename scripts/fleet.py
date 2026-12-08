@@ -229,17 +229,31 @@ def session_cwd(root: Path, name: str, sid: str) -> Path:
     return repo_dir(root, agent) if agent else root / bus.ORCHESTRATOR
 
 
+def session_flags(root: Path, name: str, fleet: dict) -> str:
+    """The options a session is launched with: its fleet name, the plugin, the shared resources, model, effort and mode."""
+    agent = next((a for a in fleet["agents"] if a["name"] == name), None)
+    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
+    return f" --name {shlex.quote(session_name(root, name))}{plugin}{shared_flag(root)}{model_flags(fleet, agent)}"
+
+
+def lacks_job_record(listing: list[dict], sid: str) -> bool:
+    """The session was removed from the agent view (its conversation remains). An empty listing proves nothing: claude may have failed."""
+    return bool(listing) and row_of(listing, sid) is None
+
+
 def wake_command(root: Path, name: str, text: str) -> str | None:
     """Re-enter the agent's own session in the background with a new prompt, from its own (trusted) directory."""
-    sid = session_id(root, name)
+    listing = listed_sessions()
+    sid = session_id(root, name, listing)
     if not sid:
         return None
     fleet = load_fleet(root)
     agent = next((a for a in fleet["agents"] if a["name"] == name), None)
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in (agent_env(root, agent, fleet) if agent else {}).items())  # pinned settings back this up
     prefix = f"{env} " if env else ""
-    # a background session keeps its own saved options (name, plugin dir, model, mode); passing any flag on resume starts a copy
-    return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg {shlex.quote(text)}"
+    # a listed session keeps its saved options and any flag forks a copy; one without a job record has none saved, and resumes under its own id with them
+    flags = session_flags(root, name, fleet) if lacks_job_record(listing, sid) else ""
+    return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
 def wake_now(root: Path, name: str, text: str) -> bool:
@@ -342,10 +356,8 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
               f"before deciding anything, and ask the orchestrator over the bus to change it. Run /sdlc:save before you stop.")
-    session = shlex.quote(f"sdlc/{epic}/{name}")
-    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())
-    return f"cd {shlex.quote(str(repo))} && {env} claude --bg --name {session}{plugin}{shared_flag(root)}{model_flags(fleet, agent)} {shlex.quote(prompt)}"
+    return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
 
 
 def agent_env(root: Path, agent: dict, fleet: dict) -> dict:
@@ -362,13 +374,11 @@ def orchestrator_command(root: Path, fleet: dict) -> str:
     env = {**{k: str(v) for k, v in fleet.get("env", {}).items()}, "SDLC_AGENT_WORKSPACE": str(workspace), "SDLC_FLEET_ROOT": str(root),
            "SDLC_EPIC": fleet["name"], "SDLC_AGENT_NAME": bus.ORCHESTRATOR, "SDLC_GATES": gates.encode(fleet)}
     pin_settings(workspace, env, shared_dir(root))  # a wake via --resume does not re-pass inline env; the folder's own settings must carry it
-    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
     prompt = (f"You are the orchestrator of epic {fleet['name']} at {root}. You own {shared_dir(root)}, the epic's resources (design, spec, "
               f"contracts, decisions): read it to split the epic, keep it current. Run /sdlc:orchestrate and keep going until every agent is done "
               f"or you are blocked on a human; /sdlc:save before you stop.")
     pairs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
-    session = shlex.quote(f"sdlc/{fleet['name']}/orchestrator")
-    return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg --name {session}{plugin}{shared_flag(root)}{model_flags(fleet)} {shlex.quote(prompt)}"
+    return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg{session_flags(root, bus.ORCHESTRATOR, fleet)} {shlex.quote(prompt)}"
 
 
 def clone(root: Path, agent: dict, base: str) -> str:
@@ -971,6 +981,58 @@ def relaunch(root: Path, name: str) -> int:
     return code
 
 
+RENAMED = "Fleet: your session was restarted to restore its name. /sdlc:load, rerun anything that was cut off, then continue your brief."
+
+
+def unrenamable(listing: list[dict], row: dict | None, wanted: str) -> tuple[str, int] | None:
+    """Why this session is not renamed now, with the exit code; None when it can be."""
+    if not listing:
+        return "cannot list sessions (claude agents); nothing was changed", 1
+    if row is None or row.get("name") == wanted:
+        return f"{wanted}: nothing to rename (a session without a job record gets its name back on its next wake)", 0
+    if row.get("status") == "busy":
+        return f"{wanted} is busy as {row.get('name')!r}; rename it once it is idle or stopped", 1
+    return None
+
+
+def rename_run(root: Path, name: str, sid: str, row: dict) -> int:
+    """Stop, drop the job record, wake; the wake restores the name when the record is gone."""
+    if alive(row) and not stop_and_wait(root, name):
+        print(f"{name}: its process did not stop; nothing was removed")
+        return 1
+    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    after = listed_sessions()
+    if not after:  # a bare wake here would lose the name for good; the next wake that can list restores it
+        print(f"{name}: removal unconfirmed, claude could not be listed; not woken. When `claude agents` works: fleet.py wake {name} --run")
+        return 1
+    refused = row_of(after, sid) is not None
+    outcome = {"not_renamed": name, "reason": "claude rm refused: the session is still listed"} if refused else {"renamed": name}
+    woken = wake_now(root, name, RENAMED)  # a refused removal wakes bare, so the agent is never left stopped
+    print(json.dumps({**outcome, "woken": woken}, indent=2))
+    return 0 if woken and not refused else 1
+
+
+def rename(root: Path, args: list[str]) -> int:
+    """`rename <agent|orchestrator> [--run]`: give a retitled session its fleet name back. Nothing renames a session in place, so
+    this drops its job record (`claude rm`: the conversation stays, the job's temp folder goes) and wakes it with its launch flags."""
+    name = bus.ORCHESTRATOR if args[:1] == [bus.ORCHESTRATOR] else known_agent(root, args)
+    if name is None:
+        return 2
+    if name in held(root):
+        return refuse_held(name)
+    listing = listed_sessions()
+    sid, wanted = session_id(root, name, listing), session_name(root, name)
+    row = row_of(listing, sid)
+    blocked = unrenamable(listing, row, wanted)
+    if blocked:
+        print(blocked[0])
+        return blocked[1]
+    if "--run" in args:
+        return rename_run(root, name, sid, row)
+    print(json.dumps({"would_rename": name, "from": row.get("name"), "to": wanted, "deletes": "the session's job folder and its tmp files; the conversation is kept"}, indent=2))
+    return 0
+
+
 def reset(root: Path, args: list[str]) -> int:
     """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
@@ -999,6 +1061,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return resume(root, args)
     if cmd == "reset":
         return reset(root, args)
+    if cmd == "rename":
+        return rename(root, args)
     if cmd == "retire":
         return retire(root, args)
     if cmd == "ide":
