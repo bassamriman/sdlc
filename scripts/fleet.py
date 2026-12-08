@@ -4,6 +4,7 @@ each workspace's saved context; status is computed, never messaged. CLI: init <f
 launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import re
@@ -485,17 +486,33 @@ def held(root: Path) -> set[str]:
     return set(_load(held_file(root), []))
 
 
-def pause(root: Path, args: list[str], *, hold: bool) -> int:
-    """`pause <agent>` / `resume <agent>`. A busy session is not killed: it is told on the bus and its stop gate lets it end."""
+def known_agent(root: Path, args: list[str]) -> str | None:
+    """The agent named first in args, or None after saying which names exist."""
     names = [a["name"] for a in load_fleet(root)["agents"]]
-    name = args[0] if args else ""
-    if name not in names:
-        print(f"unknown agent {name!r}; one of {names}")
+    if args and args[0] in names:
+        return args[0]
+    print(f"unknown agent {args[0] if args else ''!r}; one of {names}")
+    return None
+
+
+def pause(root: Path, args: list[str]) -> int:
+    """`pause <agent>`. A busy session is not killed: it is told on the bus and its stop gate lets it end."""
+    name = known_agent(root, args)
+    if name is None:
         return 2
-    _store(held_file(root), sorted(held(root) | {name} if hold else held(root) - {name}))
-    if hold and session_state(root, name) == "busy":
+    _store(held_file(root), sorted(held(root) | {name}))
+    if session_state(root, name) == "busy":
         bus.send((root, bus.ORCHESTRATOR), name, "you are paused: finish the step in hand, /sdlc:save and end your turn.")
-    print(f"{name} is paused" if hold else f"{name} is resumed; the next orchestrate --run may wake or launch it")
+    print(f"{name} is paused")
+    return 0
+
+
+def resume(root: Path, args: list[str]) -> int:
+    name = known_agent(root, args)
+    if name is None:
+        return 2
+    _store(held_file(root), sorted(held(root) - {name}))
+    print(f"{name} is resumed; the next orchestrate --run may wake or launch it")
     return 0
 
 
@@ -635,7 +652,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
-        start_watch(root)  # only `up` started it before, so a dead watcher stayed dead
+        start_watch(root)  # every step replaces a dead watcher
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
     return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current) if run else [], **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
@@ -695,13 +712,22 @@ def watch_signature(root: Path) -> str:
     return f"{base_sha(root, load_fleet(root))}|{statuses}|unread={bus.unread_count(root, bus.ORCHESTRATOR)}"
 
 
+def watch_step(root: Path) -> dict:
+    """One orchestrate step; a failing one is logged, and the orchestrator is still woken to look."""
+    try:
+        return orchestrate(root, run=True)
+    except Exception:
+        log_watch_error(root)
+        return {}
+
+
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
     last = last or now
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
-        step = orchestrate(root, run=True) if now != last else {}
+        step = watch_step(root) if now != last else {}
         woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
         if step.get("epic_done"):
             return now, False, True
@@ -713,7 +739,7 @@ def log_watch_error(root: Path) -> None:
     log = root / bus.ORCHESTRATOR / "watch.log"
     log.parent.mkdir(exist_ok=True)
     with log.open("a") as f:
-        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {traceback.format_exc()}")
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {traceback.format_exc()}")
 
 
 def watch(root: Path) -> int:
@@ -959,8 +985,10 @@ def reset(root: Path, args: list[str]) -> int:
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:
     if cmd == "watch":
         return watch(root)
-    if cmd in ("pause", "resume"):
-        return pause(root, args, hold=cmd == "pause")
+    if cmd == "pause":
+        return pause(root, args)
+    if cmd == "resume":
+        return resume(root, args)
     if cmd == "reset":
         return reset(root, args)
     if cmd == "retire":

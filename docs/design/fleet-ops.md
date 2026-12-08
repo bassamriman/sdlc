@@ -22,6 +22,7 @@ sequenceDiagram
 | Pitfall | Where | State |
 |---|---|---|
 | one bad read or hung command killed the watcher for good | `watch` | fixed, verified by test |
+| a step that keeps failing was retried every minute and never woke the orchestrator | `watch_step` | fixed, verified by test |
 | a guarded loop would outlive a deleted fleet root | `watch` | fixed, verified by test |
 | a recycled pid reads as a live watcher | `watcher_alive` | deferred: same check as before, rare, inferred |
 | two `orchestrate --run` at once can start two watchers | `start_watch` | deferred: only the orchestrator and the watcher call it, inferred |
@@ -42,6 +43,7 @@ sequenceDiagram
 | Pitfall | Where | State |
 |---|---|---|
 | second-resolution timestamps lost a message sent in the same second as the last one read | `bus.send`, `bus.inbox` | fixed, verified by test |
+| a concurrent reader could see a truncated cursor and replay history | `bus.inbox` | fixed: swapped in with `os.replace`, verified by test |
 | a subagent's Bash call would consume the agent's messages | `bus.deliver` | fixed on `agent_id`, verified by test; the field name is from the hook input contract, inferred |
 | a Bash command that fails does not fire PostToolUse | hooks.json | deferred: the next successful command delivers, inferred |
 | two senders appending in one microsecond window can still pass the cursor | `bus.inbox` | deferred: needs per-sender cursors, inferred |

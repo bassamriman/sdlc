@@ -6,6 +6,7 @@ import fcntl
 import io
 import json
 import os
+import select
 import shlex
 import subprocess
 import sys
@@ -43,13 +44,22 @@ class Watcher(unittest.TestCase):
                 raise value
             return value
 
-        with unittest.mock.patch.object(fleet, "watch_signature", side_effect=signature), unittest.mock.patch.object(fleet, "orchestrate", return_value={}), \
-                unittest.mock.patch.object(fleet, "wake_now", return_value=True):
+        with unittest.mock.patch.object(fleet, "watch_signature", side_effect=signature), unittest.mock.patch.object(fleet, "orchestrate", return_value={}) as step, \
+                unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
             watch_ticks(root, 3)
-        self.assertEqual(len(calls), 4)
+        self.assertEqual((len(calls), step.call_count, wake.call_count), (4, 1, 1))
         log = (root / bus.ORCHESTRATOR / "watch.log").read_text()
         self.assertIn("boom at start", log)
         self.assertIn("boom later", log)
+
+    def test_a_failing_step_still_wakes_the_orchestrator_and_is_not_repeated(self) -> None:
+        root = make_root()
+        with unittest.mock.patch.object(fleet, "watch_signature", side_effect=["a|x|unread=0", "b|x|unread=0", "b|x|unread=0"]), \
+                unittest.mock.patch.object(fleet, "orchestrate", side_effect=RuntimeError("gh down")) as step, \
+                unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+            watch_ticks(root, 2)
+        self.assertEqual((step.call_count, wake.call_count), (1, 1))
+        self.assertIn("gh down", (root / bus.ORCHESTRATOR / "watch.log").read_text())
 
     def test_the_watcher_ends_when_the_fleet_is_gone(self) -> None:
         root = make_root()
@@ -112,6 +122,16 @@ class BusyAgentInbox(unittest.TestCase):
         bus.send((root, bus.ORCHESTRATOR), "api", "two")
         self.assertEqual([r["text"] for r in bus.inbox(root, "api")], ["two"])
 
+    def test_the_read_cursor_is_replaced_whole_never_truncated(self) -> None:
+        root = make_root()
+        bus.send((root, bus.ORCHESTRATOR), "api", "one")
+        bus.inbox(root, "api")
+        before = (root / "api" / "inbox.cursor").read_text()
+        bus.send((root, bus.ORCHESTRATOR), "api", "two")
+        with unittest.mock.patch.object(bus.os, "replace", side_effect=OSError("crash mid-write")), self.assertRaises(OSError):
+            bus.inbox(root, "api")
+        self.assertEqual((root / "api" / "inbox.cursor").read_text(), before)
+
     def test_the_hook_runs_after_bash(self) -> None:
         post = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
         self.assertTrue(any(e["matcher"] == "Bash" and any(h["command"].endswith('bus.py" deliver') for h in e["hooks"]) for e in post))
@@ -158,6 +178,7 @@ class Pause(unittest.TestCase):
         with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
             self.assertTrue(fleet.status_report(root)["agents"][0]["held"])
             self.assertEqual(fleet.waves(root)["held"], ["api"])
+            self.assertIn("(paused)", fleet.agents_table(root))
             self.assertEqual(quiet_main(root, "resume", "api")[0], 0)
             self.assertFalse(fleet.status_report(root)["agents"][0]["held"])
             self.assertEqual(fleet.waves(root)["held"], [])
@@ -236,6 +257,7 @@ class CheckSlots(unittest.TestCase):
             with (root / ".sdlc" / "slots" / "0.lock").open("w") as taken:
                 fcntl.flock(taken, fcntl.LOCK_EX)
                 proc = self.check(repo, env)
+                self.assertTrue(select.select([proc.stdout], [], [], 30)[0], "no WAIT line: fail rather than hang")
                 self.assertIn("WAIT", proc.stdout.readline())
                 with self.assertRaises(subprocess.TimeoutExpired):
                     proc.wait(timeout=1.5)

@@ -91,6 +91,17 @@ def try_lock(path: Path):
         return None
 
 
+def acquire_slot(folder: Path, limit: int):
+    """The first free slot's locked file, waiting for one when all are busy."""
+    waiting = False
+    while not (handle := next(filter(None, (try_lock(folder / f"{i}.lock") for i in range(limit))), None)):
+        if not waiting:
+            print(f"WAIT: all {limit} check slot(s) of the fleet are busy", flush=True)
+            waiting = True
+        time.sleep(1)
+    return handle
+
+
 @contextlib.contextmanager
 def check_slot():
     """Hold one of the fleet's check slots while the gate runs, so many agents do not run heavy tests at once. The lock
@@ -102,13 +113,7 @@ def check_slot():
         return
     folder = Path(root) / ".sdlc" / "slots"
     folder.mkdir(parents=True, exist_ok=True)
-    waiting = False
-    while not (handle := next(filter(None, (try_lock(folder / f"{i}.lock") for i in range(limit))), None)):
-        if not waiting:
-            print(f"WAIT: all {limit} check slot(s) of the fleet are busy", flush=True)
-            waiting = True
-        time.sleep(1)
-    with handle:
+    with acquire_slot(folder, limit):
         os.environ[HELD] = "1"
         yield
 

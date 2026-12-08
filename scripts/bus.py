@@ -57,7 +57,9 @@ def inbox(root: Path, me: str, *, unread_only: bool = True) -> list[dict]:
     mine = [r for r in all_messages(root) if r["from"] != me and r["to"] in (me, "all") and (not unread_only or r["ts"] > since)]
     if mine and unread_only:
         cursor.parent.mkdir(parents=True, exist_ok=True)
-        cursor.write_text(mine[-1]["ts"])
+        tmp = cursor.with_name(f"inbox.cursor.{os.getpid()}")  # hooks read it concurrently: swap it in whole
+        tmp.write_text(mine[-1]["ts"])
+        os.replace(tmp, cursor)
     return mine
 
 
