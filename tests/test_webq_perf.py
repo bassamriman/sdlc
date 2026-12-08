@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -95,6 +96,53 @@ class PerfCheckTests(PerfRepo):
         out = self.check(None, BUDGETS)
         self.assertEqual(out.returncode, 0, out.stdout)
         self.assertIn("SKIP perf", out.stdout)
+
+
+class PerfTimeoutTests(PerfRepo):
+    SLOW = "sleep 20; echo done"  # the sleep is the shell's child, so killing only the shell would leave it running
+
+    def timed(self, timeout: object, command: str):
+        self.stack(command)
+        path = self.dir / ".sdlc" / "stack.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "perf_timeout_s": timeout}))
+        self.touch("page.html")
+        began = time.monotonic()
+        return self.script("check.py"), time.monotonic() - began
+
+    def test_a_perf_command_over_its_timeout_is_red_and_says_so(self) -> None:
+        out, seconds = self.timed(1, self.SLOW)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("timed out after 1s (perf_timeout_s)", out.stdout)
+        self.assertNotIn("GREEN", out.stdout)
+        self.assertLess(seconds, 10)
+
+    def test_the_timeout_kills_the_commands_children(self) -> None:
+        self.timed(1, "(sleep 3; touch .sdlc/survived) & wait")
+        time.sleep(3)
+        self.assertFalse((self.dir / ".sdlc" / "survived").exists())
+
+    def test_a_child_left_in_the_background_does_not_hold_the_check(self) -> None:
+        out, seconds = self.timed(15, "sleep 8 & echo ok")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertLess(seconds, 6)
+
+    def test_a_timeout_that_is_not_a_positive_number_is_red(self) -> None:
+        for value in (0, -1, "300", True, None):
+            out, _ = self.timed(value, "echo ok")
+            self.assertEqual(out.returncode, 1, value)
+            self.assertIn("perf_timeout_s must be a positive number", out.stdout)
+
+    def test_measure_is_bounded_too(self) -> None:
+        self.stack(self.SLOW)
+        path = self.dir / ".sdlc" / "stack.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "perf_timeout_s": 1}))
+        out = self.script("perf.py", "measure", "head")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("timed out after 1s", out.stdout)
+
+    def test_front_end_packs_declare_the_default_timeout(self) -> None:
+        for name in ("typescript", "python-django-react"):
+            self.assertEqual(json.loads((ROOT / "stacks" / f"{name}.json").read_text()).get("perf_timeout_s"), 300, name)
 
 
 class DeltaTests(PerfRepo):

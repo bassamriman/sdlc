@@ -2,12 +2,16 @@
 """The measured side of delivered experience: the stack's perf command and the budgets it is held to."""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
+import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -16,6 +20,7 @@ import state as st
 
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
+TIMEOUT_S = 300
 BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
     "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
@@ -69,6 +74,32 @@ def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     return failures
 
 
+def terminated(signum, frame) -> None:
+    sys.exit(128 + signum)
+
+
+def bounded(command: str, cwd, timeout: object) -> tuple[subprocess.CompletedProcess | None, str]:
+    """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
+    hang the caller; the command leads its own process group, which is killed on timeout or when we are stopped."""
+    if not is_number(timeout) or timeout <= 0:
+        return None, "perf_timeout_s must be a positive number of seconds"
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        previous = signal.signal(signal.SIGTERM, terminated)
+        process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+        try:
+            process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return None, f"timed out after {timeout:g}s (perf_timeout_s)"
+        finally:
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            signal.signal(signal.SIGTERM, previous)
+        texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
+    return subprocess.CompletedProcess(command, process.returncode, *texts), ""
+
+
 def gate(stack: dict, root) -> bool:
     """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
     if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
@@ -77,7 +108,10 @@ def gate(stack: dict, root) -> bool:
     if not command:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
-    out = subprocess.run(command, shell=True, cwd=root, capture_output=True, text=True)
+    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S))
+    if out is None:
+        print(f"FAIL perf: {command}\n{why}")
+        return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
@@ -95,10 +129,13 @@ def stamp(label: str, where: Path) -> list:
     return [sha, st.tree_hash(str(where))] if label == "head" else [sha]
 
 
-def measure(root: Path, label: str, where: Path, command: str) -> int:
+def measure(root: Path, label: str, where: Path, command: str, timeout: object) -> int:
     target = stored(root, label)
     target.unlink(missing_ok=True)
-    out = subprocess.run(command, shell=True, cwd=where, capture_output=True, text=True)
+    out, why = bounded(command, where, timeout)
+    if out is None:
+        print(f"not measured ({label}): {why}")
+        return 1
     rows = metrics(out.stdout)
     if out.returncode or not rows:
         print(f"not measured ({label}): exit {out.returncode}, {len(rows)} metric row(s)")
@@ -159,17 +196,19 @@ def impact(root: Path) -> str:
     return f"User-visible impact: CWV and bundle: {measured} | SEO tags changed: {', '.join(seo_changes(root, base, files)) or 'none'}"
 
 
-def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
+def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str, object] | None:
     head, words = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     command = words[0] if len(words) == 1 else shlex.join(words)  # one word is a whole shell command
     if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
         return None
     stack = root / ".sdlc" / "stack.json"
     try:
-        command = command or json.loads(stack.read_text()).get("commands", {}).get("perf")
+        config = json.loads(stack.read_text()) if stack.exists() or not command else {}
     except (OSError, ValueError):
         return None
-    return (head[0], Path(head[2]) if len(head) == 3 else root, command) if command else None
+    command = command or config.get("commands", {}).get("perf")
+    where = Path(head[2]) if len(head) == 3 else root
+    return (head[0], where, command, config.get("perf_timeout_s", TIMEOUT_S)) if command else None
 
 
 def main(argv: list[str]) -> int:

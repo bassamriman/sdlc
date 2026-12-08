@@ -4,6 +4,8 @@
 files (`scripts/frontend.py`) differ from the recorded base, or when the base is unknown.
 
 - A non-zero exit is red. A tool that is not installed is red too.
+- `"perf_timeout_s"` (default 300) bounds the command: over it, the command and its children are killed and the step is
+  red. A value that is not a positive number is red too. Give the shell that runs `check` at least that long.
 - With `"budgets"`, the command also prints one JSON object per line and route, on stdout:
   `{"route": "/", "lcp_ms": 1800, "cls": 0.02, "js_kb": 142}`
   Every budget is a ceiling (never a score where higher is better): the worst value per metric is held to it. A budget with no reported value is red.
