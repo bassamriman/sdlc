@@ -178,3 +178,36 @@ class Pause(unittest.TestCase):
         with unittest.mock.patch.object(fleet, "session_state", return_value="stopped"):
             quiet_main(root, "pause", "api")
         self.assertEqual(stop(), "")
+
+
+class AgentsTable(unittest.TestCase):
+    """A session can lose its fleet name, so the table finds each by its recorded id and shows the title it has now."""
+
+    def renamed(self):
+        root = make_root()
+        (root / bus.ORCHESTRATOR).mkdir()
+        (root / bus.ORCHESTRATOR / "sessions.json").write_text(json.dumps({"api": "abcdef123456"}))
+        sdlc = clone_dir(root)
+        (sdlc / "context.md").write_text("**Status**: blocked\n**PR**: https://github.com/o/api/pull/7\n")
+        return root, [{"sessionId": "abcdef123456", "name": "fix the payment form", "status": "busy"}]
+
+    def test_one_row_per_session_with_status_state_title_and_pr(self) -> None:
+        root, rows = self.renamed()
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows) as listing:
+            code, out = quiet_main(root, "agents")
+        self.assertEqual((code, listing.call_count), (0, 1))
+        header, api, orchestrator = out.splitlines()
+        self.assertEqual(header.split(), ["AGENT", "STATUS", "SESSION", "TITLE", "PR"])
+        for cell in ("api", "blocked", "busy", "fix the payment form", "https://github.com/o/api/pull/7"):
+            self.assertIn(cell, api)
+        self.assertEqual(orchestrator.split(), ["orchestrator", "-", "absent", "-", "-"])
+
+    def test_view_prints_the_table_before_the_agent_view_command(self) -> None:
+        root, rows = self.renamed()
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows):
+            _, out = quiet_main(root, "view")
+        self.assertIn("fix the payment form", out)
+        self.assertEqual(out.splitlines()[-1], f"claude agents --cwd {root}")
+
+    def test_the_sessions_skill_uses_the_table(self) -> None:
+        self.assertIn('fleet.py" agents', (ROOT / "skills" / "sessions" / "SKILL.md").read_text())

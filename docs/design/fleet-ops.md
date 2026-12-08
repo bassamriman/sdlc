@@ -65,3 +65,20 @@ stateDiagram-v2
 | a wake path that forgets the hold | `wake_now` refuses held names, the one place every wake passes | fixed, verified by test |
 | a busy agent keeps going until it reads the message | `pause` | deferred: killing a session can lose work |
 | a hand-edited, unparsable held.json reads as nobody held | `held` | deferred: written atomically, same rule as retired.json, inferred |
+
+## API: `fleet.py agents` (item 24)
+
+Prints `AGENT STATUS SESSION TITLE PR`, one line per agent plus the orchestrator; `view` prints it before `claude agents --cwd <root>`.
+
+```mermaid
+flowchart LR
+  L[claude agents --json, listed once] --> R[agent_row]
+  I[orchestrator/sessions.json] --> R
+  C[context.md and state.json] --> R
+  R --> T[table]
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| one `claude agents` call per cell made a slow table | `agents_table` | fixed: one listing, verified by test |
+| a retitled session with an empty id cache reads as absent | `session_id` | deferred: nothing can rename a session; the id is cached on the first lookup by name, inferred |

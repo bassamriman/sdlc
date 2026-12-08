@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
 from __future__ import annotations
 
 import json
@@ -157,11 +157,12 @@ def session_name(root: Path, name: str) -> str:
     return f"sdlc/{load_fleet(root)['name']}/{name}"
 
 
-def session_id(root: Path, name: str) -> str | None:
+def session_id(root: Path, name: str, listing: list[dict] | None = None) -> str | None:
     """The real session id, found by session name (claude --bg assigns ids itself) and cached in orchestrator/sessions.json."""
     path = sessions_file(root)
     ids = _load(path, {})
-    rows = [r for r in listed_sessions() if r.get("name") == session_name(root, name) and r.get("sessionId")]
+    listing = listed_sessions() if listing is None else listing
+    rows = [r for r in listing if r.get("name") == session_name(root, name) and r.get("sessionId")]
     if not rows:
         return ids.get(name)  # the cache only stands in when claude cannot be listed
     newest = max(rows, key=lambda r: r.get("startedAt", 0))["sessionId"]  # a relaunch supersedes an older session of the same name
@@ -191,8 +192,12 @@ def session_row(root: Path, name: str) -> dict | None:
 def session_state(root: Path, name: str) -> str:
     """busy | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
     row = session_row(root, name)
+    return row_state(row, None if row else session_id(root, name))
+
+
+def row_state(row: dict | None, sid: str | None) -> str:
     if row is None:
-        return "stopped" if session_id(root, name) else "absent"  # agent view may drop a finished session; its conversation still resumes
+        return "stopped" if sid else "absent"  # agent view may drop a finished session; its conversation still resumes
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
         return "busy"
     return "idle" if alive(row) else "stopped"
@@ -813,8 +818,26 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
     return table.get(cmd, lambda: status_report(root))()
 
 
+def agent_row(root: Path, name: str, status: dict, listing: list[dict]) -> list[str]:
+    """One table line: the session is found by its recorded id, so a retitled one still reads as its agent."""
+    sid = session_id(root, name, listing)
+    row = next((r for r in listing if sid and r.get("sessionId") == sid), None)
+    label = status.get("status", "-") + (" (paused)" if name in held(root) else "")
+    return [name, label, row_state(row, sid), ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
+
+
+def agents_table(root: Path) -> str:
+    listing = listed_sessions()
+    rows = [["AGENT", "STATUS", "SESSION", "TITLE", "PR"]]
+    rows += [agent_row(root, a["name"], read_status(root, a), listing) for a in load_fleet(root)["agents"]]
+    rows.append(agent_row(root, bus.ORCHESTRATOR, {}, listing))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(cell.ljust(w) for cell, w in zip(r, widths)).rstrip() for r in rows)
+
+
 def view(root: Path, *, run: bool) -> int:
-    """The agent view filtered to this fleet's sessions; prints the command, or opens it with --run."""
+    """The fleet's table, then the agent view filtered to its sessions (whose titles may not name them): prints the command, or opens it with --run."""
+    print(agents_table(root), flush=True)
     command = ["claude", "agents", "--cwd", str(root)]
     if not run:
         print(" ".join(shlex.quote(c) for c in command))
@@ -944,6 +967,9 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return retire(root, args)
     if cmd == "ide":
         return ide(root, args)
+    if cmd == "agents":
+        print(agents_table(root))
+        return 0
     if cmd == "view":
         return view(root, run="--run" in args)
     if cmd == "launch":
