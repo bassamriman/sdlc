@@ -82,3 +82,24 @@ flowchart LR
 |---|---|---|
 | one `claude agents` call per cell made a slow table | `agents_table` | fixed: one listing, verified by test |
 | a retitled session with an empty id cache reads as absent | `session_id` | deferred: nothing can rename a session; the id is cached on the first lookup by name, inferred |
+
+## Flow: fleet-wide check slots (item 25)
+
+```mermaid
+sequenceDiagram
+  participant A as agent: check.py
+  participant S as root/.sdlc/slots/0..N-1.lock
+  A->>S: flock one slot, non-blocking
+  alt all busy
+    A->>A: print WAIT, retry every second
+  end
+  A->>A: run test, typecheck, lint
+  A->>S: close releases (also when the process dies)
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a check run by the gate's own tests would wait on its parent forever | `check_slot` | fixed: `SDLC_CHECK_SLOT_HELD` is inherited, verified by test |
+| a mistyped `check_slots` silently meaning unlimited | `slot_limit` | fixed: means 1, verified by test |
+| a waiting check can pass the Bash tool's timeout | check skill | deferred: documented, no queue |
+| waiters are not served in order | `check_slot` | deferred: fairness is out of scope |

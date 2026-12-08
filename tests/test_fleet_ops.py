@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import unittest
@@ -211,3 +213,53 @@ class AgentsTable(unittest.TestCase):
 
     def test_the_sessions_skill_uses_the_table(self) -> None:
         self.assertIn('fleet.py" agents', (ROOT / "skills" / "sessions" / "SKILL.md").read_text())
+
+
+class CheckSlots(unittest.TestCase):
+    def repo(self, slots, command: str = "true"):
+        root = make_root()
+        spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
+        (root / ".sdlc" / "fleet.json").write_text(json.dumps(spec if slots is None else {**spec, "check_slots": slots}))
+        sdlc = clone_dir(root)
+        subprocess.run(["git", "init", "-q", str(sdlc.parent)], check=True)
+        (sdlc / "stack.json").write_text(json.dumps({"commands": {"test": command}, "check": ["test"]}))
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
+        return root, sdlc.parent, {**env, "SDLC_FLEET_ROOT": str(root)}
+
+    def check(self, repo, env):
+        return subprocess.Popen([sys.executable, str(ROOT / "scripts" / "check.py")], cwd=repo, env=env, stdout=subprocess.PIPE, text=True)
+
+    def test_a_check_waits_while_every_slot_is_taken(self) -> None:
+        for slots in (1, "two"):  # a value that is not a positive number tightens to one
+            root, repo, env = self.repo(slots)
+            (root / ".sdlc" / "slots").mkdir()
+            with (root / ".sdlc" / "slots" / "0.lock").open("w") as taken:
+                fcntl.flock(taken, fcntl.LOCK_EX)
+                proc = self.check(repo, env)
+                self.assertIn("WAIT", proc.stdout.readline())
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=1.5)
+                fcntl.flock(taken, fcntl.LOCK_UN)
+                out, _ = proc.communicate(timeout=30)
+            self.assertIn("GREEN", out)
+
+    def test_a_second_free_slot_runs_at_once(self) -> None:
+        root, repo, env = self.repo(2)
+        (root / ".sdlc" / "slots").mkdir()
+        with (root / ".sdlc" / "slots" / "0.lock").open("w") as taken:
+            fcntl.flock(taken, fcntl.LOCK_EX)
+            out, _ = self.check(repo, env).communicate(timeout=30)
+        self.assertNotIn("WAIT", out)
+        self.assertIn("GREEN", out)
+
+    def test_unlimited_by_default(self) -> None:
+        root, repo, env = self.repo(None)
+        out, _ = self.check(repo, env).communicate(timeout=30)
+        self.assertIn("GREEN", out)
+        self.assertFalse((root / ".sdlc" / "slots").exists())
+
+    def test_a_check_inside_the_gate_does_not_wait_for_its_own_slot(self) -> None:
+        nested = f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'scripts' / 'check.py'))}"
+        _, repo, env = self.repo(1, command=f"if [ -z \"$NESTED\" ]; then NESTED=1 {nested}; fi")
+        out, _ = self.check(repo, env).communicate(timeout=30)
+        self.assertIn("GREEN", out)
