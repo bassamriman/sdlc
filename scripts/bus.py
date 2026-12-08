@@ -149,4 +149,7 @@ def sent(root: Path, me: str, argv: list[str]) -> dict:
     return {"sent": record}
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    import hooktime
+
+    argv = sys.argv[1:]
+    sys.exit(hooktime.timed("nudge", lambda: main(argv)) if argv == ["nudge"] else main(argv))

@@ -31,6 +31,15 @@ sequenceDiagram
   perf.py-->>run--smoke: route metric base -> head, or "not measured"
 ```
 
+```mermaid
+sequenceDiagram
+  host->>hook: guard / isolate / nudge
+  hook->>hooktime.py: timed(name, main)
+  hooktime.py-->>host: main's exit code and output, untouched
+  hooktime.py->>hooks.jsonl: ms, only with telemetry on; errors swallowed
+  reflect.py->>hooks.jsonl: p95 per hook, latest version vs previous, 50 ms budget
+```
+
 | Pitfall | Where | Status |
 |---|---|---|
 | a base that cannot be compared would read as "no front-end change" and skip the layer | scripts/frontend.py changed() | fixed, verified |
@@ -41,3 +50,7 @@ sequenceDiagram
 | numbers from an earlier tree or a failed run reported as current | scripts/perf.py numbers(), measure() | fixed, verified |
 | lab numbers vary run to run, so a small delta may be noise | skills/run/references/smoke-perf.md | deferred: the reference says to say so |
 | SEO tag detection reads changed lines, so a tag built from variables is missed | scripts/perf.py seo_changes() | deferred: the seo lens reads the code |
+| a logging error would turn a gate's answer into a crash | scripts/hooktime.py timed() | fixed, verified |
+| timing rows on every Bash call would push other records out of reflect's window | scripts/hooktime.py: own hooks.jsonl | fixed, verified |
+| startup is measured as CPU time, so a cold disk is under-counted | scripts/hooktime.py timed() | deferred: no cheap process start time on macOS |
+| hooks.jsonl grows without rotation, like usage.jsonl | scripts/record.py append() | deferred |
