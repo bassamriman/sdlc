@@ -1,0 +1,109 @@
+"""The perf step of check: runs only for front-end changes, and a budget with no measurement is red."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS = ROOT / "scripts"
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_DATA_DIR": tempfile.mkdtemp()}
+BUDGETS = {"lcp_ms": 2500, "cls": 0.1}
+GOOD = "echo '{\"lcp_ms\": 1200, \"cls\": 0.02}'"
+
+
+class PerfRepo(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.git("init", "-q", "-b", "main"), self.git("config", "user.email", "t@t.t"), self.git("config", "user.name", "t")
+        (self.dir / "a.txt").write_text("a\n")
+        self.git("add", "."), self.git("commit", "-qm", "init")
+        (self.dir / ".git" / "info" / "exclude").write_text(".sdlc/\n")
+        (self.dir / ".sdlc").mkdir()
+        self.script("state.py", "base")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True, text=True).stdout
+
+    def script(self, name: str, *args: str):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], cwd=self.dir, capture_output=True, text=True, env=ENV)
+
+    def stack(self, perf: str | None, budgets: object = None) -> None:
+        stack = {"pack": "t", "commands": {"test": "echo ok", "perf": perf}, "check": ["test"]}
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps(stack if budgets is None else {**stack, "budgets": budgets}))
+
+    def touch(self, name: str, body: str = "x\n") -> None:
+        path = self.dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+
+    def check(self, perf: str | None, budgets: object = None, changed: str = "page.html"):
+        self.stack(perf, budgets)
+        self.touch(changed)
+        return self.script("check.py")
+
+
+class PerfCheckTests(PerfRepo):
+    def test_perf_does_not_run_when_no_front_end_file_changed(self) -> None:
+        out = self.check("exit 1", changed="service.py")
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertNotIn("perf", out.stdout)
+
+    def test_a_failing_perf_command_blocks_like_a_red_test(self) -> None:
+        out = self.check("exit 1")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("FAIL perf", out.stdout)
+        self.assertNotIn("GREEN", out.stdout)
+
+    def test_a_missing_perf_tool_is_a_failure(self) -> None:
+        self.assertEqual(self.check("no-such-lighthouse").returncode, 1)
+
+    def test_a_front_end_change_already_committed_on_the_branch_still_runs_perf(self) -> None:
+        self.touch("page.html")
+        self.git("add", "."), self.git("commit", "-qm", "page")
+        self.stack("exit 1")
+        self.assertEqual(self.script("check.py").returncode, 1)
+
+    def test_perf_runs_when_the_base_is_unknown(self) -> None:
+        self.script("state.py", "unset", "base_sha")
+        self.assertEqual(self.check("exit 1", changed="service.py").returncode, 1)
+
+    def test_metrics_within_budget_are_green(self) -> None:
+        out = self.check(GOOD, BUDGETS)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("PASS perf", out.stdout)
+
+    def test_the_worst_reported_route_is_held_to_the_budget(self) -> None:
+        out = self.check(GOOD + "; echo '{\"route\": \"/slow\", \"lcp_ms\": 4000, \"cls\": 0}'", BUDGETS)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("lcp_ms 4000 over budget 2500", out.stdout)
+
+    def test_a_budgeted_metric_nobody_reported_is_red(self) -> None:
+        out = self.check("echo '{\"lcp_ms\": 900}'", BUDGETS)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("cls not reported", out.stdout)
+
+    def test_malformed_budgets_are_red(self) -> None:
+        for budgets in ({"lcp_ms": "fast"}, ["lcp_ms"]):
+            self.assertEqual(self.check(GOOD, budgets).returncode, 1, budgets)
+
+    def test_no_perf_command_says_skip_and_stays_green(self) -> None:
+        out = self.check(None, BUDGETS)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertIn("SKIP perf", out.stdout)
+
+
+class PackTests(unittest.TestCase):
+    def test_front_end_packs_declare_perf_and_budgets(self) -> None:
+        for name in ("typescript", "python-django-react"):
+            pack = json.loads((ROOT / "stacks" / f"{name}.json").read_text())
+            self.assertIn("perf", pack["commands"], name)
+            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "inp_ms": 200}, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

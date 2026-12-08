@@ -14,7 +14,13 @@
     "typecheck": "pnpm exec tsc --noEmit",
     "lint": "pnpm run lint",
     "format": "pnpm exec prettier --write .",
-    "run": "pnpm dev"
+    "run": "pnpm dev",
+    "perf": null
+  },
+  "budgets": {
+    "lcp_ms": 2500,
+    "cls": 0.1,
+    "inp_ms": 200
   },
   "check": [
     "test",

@@ -12,6 +12,7 @@ Rules:
 - On FAIL: show the failing command and the relevant lines, fix the cause, rerun. Never weaken a test or silence a check to get green. If the cause is unclear after one look, `/sdlc:debug`.
 - `MISSING` means a lint or format tool is not installed: the gate passes, but fix `.sdlc/stack.json` now with the runner form it suggests (`uvx ruff check .`, `npx eslint .`) and rerun. A missing test or typecheck tool is a FAIL.
 - `WAIT` means the fleet's check slots are all busy; it runs when one frees, so give the call a long timeout and never kill and bypass it.
+- `perf` runs after the others when front-end files differ from the base: a failing command or a missed budget is red like a test. Setting it up: `${CLAUDE_PLUGIN_ROOT}/skills/check/references/perf.md`. Never raise or delete a budget to get green without the human's yes.
 - `SKIP` means the pack has no command for that step; say so. `RED: nothing ran` means stack.json is empty: fill it.
 
 Next: commit (`git commit`), or `/sdlc:wrap` when the task is done.

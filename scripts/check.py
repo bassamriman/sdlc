@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 import fleet
+import perf
 import state as st
 
 
@@ -126,7 +127,7 @@ def main() -> int:
         print(stack)
         return 2
     with check_slot():
-        green = run_checks(stack, root)
+        green = run_checks(stack, root) and perf.gate(stack, root)
     if not green:
         return 1
     st.main(["state.py", "mark-checked"])
