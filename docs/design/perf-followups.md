@@ -14,6 +14,7 @@ sequenceDiagram
       bounded-->>caller: no result: red, "timed out after Ns"
     else
       shell-->>bounded: exit code
+      bounded->>shell: SIGKILL what is left of the group
       bounded-->>caller: output, judged as before
     end
   end
@@ -45,3 +46,4 @@ flowchart TD
 | a run reporting no responsiveness number must not pass by dropping both budgets | scripts/perf.py applicable() | fixed, verified |
 | an existing inp_ms-only stack.json is now green in a lab run whose TBT is at most 200 | scripts/perf.py applicable() | deferred: the intended change |
 | a script that prints a lab number as inp_ms is taken for field data | skills/check/references/perf.md | deferred: the source is not visible in a row; the reference forbids it |
+| a server left in the background after a normal exit keeps its port (review) | scripts/perf.py kill_group() | fixed, verified |

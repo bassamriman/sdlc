@@ -90,23 +90,29 @@ def terminated(signum, frame) -> None:
     sys.exit(128 + signum)
 
 
+def kill_group(process: subprocess.Popen) -> None:
+    """Also after a normal exit: a server the command left in the background would hold its port into the next run."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):  # macOS says EPERM for a group of zombies
+        os.killpg(process.pid, signal.SIGKILL)
+    process.wait()
+
+
 def bounded(command: str, cwd, timeout: object) -> tuple[subprocess.CompletedProcess | None, str]:
     """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
-    hang the caller; the command leads its own process group, which is killed on timeout or when we are stopped."""
+    hang the caller; the command leads its own process group, which is killed once it is over, however it ended."""
     if not is_number(timeout) or timeout <= 0:
         return None, "perf_timeout_s must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         previous = signal.signal(signal.SIGTERM, terminated)
-        process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+        process = None
         try:
+            process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
             process.wait(timeout)
         except subprocess.TimeoutExpired:
             return None, f"timed out after {timeout:g}s (perf_timeout_s)"
         finally:
-            if process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
+            if process:
+                kill_group(process)
             signal.signal(signal.SIGTERM, previous)
         texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
     return subprocess.CompletedProcess(command, process.returncode, *texts), ""
@@ -208,17 +214,22 @@ def impact(root: Path) -> str:
     return f"User-visible impact: CWV and bundle: {measured} | SEO tags changed: {', '.join(seo_changes(root, base, files)) or 'none'}"
 
 
+def stack_config(root: Path) -> dict:
+    """stack.json, or empty when unusable: an explicit command is still measured, under the default timeout."""
+    try:
+        config = json.loads((root / ".sdlc" / "stack.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) else {}
+
+
 def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str, object] | None:
     head, words = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     command = words[0] if len(words) == 1 else shlex.join(words)  # one word is a whole shell command
     if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
         return None
-    stack = root / ".sdlc" / "stack.json"
-    try:
-        config = json.loads(stack.read_text()) if stack.exists() or not command else {}
-    except (OSError, ValueError):
-        return None
-    command = command or config.get("commands", {}).get("perf")
+    config = stack_config(root)
+    command = command or (config.get("commands") or {}).get("perf")
     where = Path(head[2]) if len(head) == 3 else root
     return (head[0], where, command, config.get("perf_timeout_s", TIMEOUT_S)) if command else None
 

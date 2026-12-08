@@ -117,14 +117,17 @@ class PerfTimeoutTests(PerfRepo):
         self.assertLess(seconds, 10)
 
     def test_the_timeout_kills_the_commands_children(self) -> None:
-        self.timed(1, "(sleep 3; touch .sdlc/survived) & wait")
-        time.sleep(3)
+        out, _ = self.timed(1, "(sleep 5; touch .sdlc/survived) & wait")
+        self.assertIn("timed out", out.stdout)
+        time.sleep(6)
         self.assertFalse((self.dir / ".sdlc" / "survived").exists())
 
     def test_a_child_left_in_the_background_does_not_hold_the_check(self) -> None:
-        out, seconds = self.timed(15, "sleep 8 & echo ok")
+        out, seconds = self.timed(15, "(sleep 8; touch .sdlc/survived) & echo ok")
         self.assertEqual(out.returncode, 0, out.stdout)
         self.assertLess(seconds, 6)
+        time.sleep(9)
+        self.assertFalse((self.dir / ".sdlc" / "survived").exists(), "a server left running would hold its port")
 
     def test_a_timeout_that_is_not_a_positive_number_is_red(self) -> None:
         for value in (0, -1, "300", True, None):
@@ -139,6 +142,12 @@ class PerfTimeoutTests(PerfRepo):
         out = self.script("perf.py", "measure", "head")
         self.assertEqual(out.returncode, 1)
         self.assertIn("timed out after 1s", out.stdout)
+
+    def test_an_explicit_command_is_measured_beside_an_unreadable_stack(self) -> None:
+        for body in ("{not json", "[]", '{"commands": null}'):
+            (self.dir / ".sdlc" / "stack.json").write_text(body)
+            out = self.script("perf.py", "measure", "head", "--", GOOD)
+            self.assertEqual(out.returncode, 0, body + out.stdout + out.stderr)
 
     def test_front_end_packs_declare_the_default_timeout(self) -> None:
         for name in ("typescript", "python-django-react"):
