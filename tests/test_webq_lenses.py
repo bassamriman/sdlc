@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import frontend  # noqa: E402
 
 REVIEW = (ROOT / "skills" / "review" / "SKILL.md").read_text()
-LENSES = {"webperf": "webperf.md", "cls": "webperf.md"}
+LENSES = {"webperf": "webperf.md", "cls": "webperf.md", "seo": "seo.md"}
 
 
 class FrontEndFileTests(unittest.TestCase):
