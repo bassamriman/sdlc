@@ -54,5 +54,67 @@ class WakeFlags(unittest.TestCase):
             self.assertIn("--bg --name sdlc/epic/orchestrator", fleet.wake_command(root, bus.ORCHESTRATOR, "go"))
 
 
+def rename(root, rows_by_call, *args):
+    """Run `fleet.py rename`, with the session list changing between calls; returns (exit code, output, claude calls, wake calls)."""
+    calls = []
+
+    def ran(cmd, *a, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    left = list(rows_by_call)
+    out = io.StringIO()
+    with unittest.mock.patch.object(fleet, "listed_sessions", side_effect=lambda: left.pop(0) if len(left) > 1 else left[0]), \
+            unittest.mock.patch.object(fleet.subprocess, "run", side_effect=ran), \
+            unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake, contextlib.redirect_stdout(out):
+        code = fleet.main(["rename", *args])
+    return code, out.getvalue(), calls, wake
+
+
+class Rename(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = known_root()
+        patch = unittest.mock.patch.dict(fleet.os.environ, {"SDLC_FLEET_ROOT": str(self.root)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_retitled_stopped_session_loses_its_job_record_and_is_woken(self) -> None:
+        retitled = [OTHER, {"sessionId": SID, "name": "fix the payment form"}]
+        code, _, calls, wake = rename(self.root, [retitled, [OTHER]], "api", "--run")
+        self.assertEqual(code, 0)
+        self.assertEqual(calls, [["claude", "rm", SID[:8]]])
+        wake.assert_called_once()
+
+    def test_without_run_it_only_prints_the_plan(self) -> None:
+        code, out, calls, wake = rename(self.root, [[OTHER, {"sessionId": SID, "name": "fix the payment form"}]], "api")
+        self.assertEqual((code, calls), (0, []))
+        self.assertIn("fix the payment form", out)
+        wake.assert_not_called()
+
+    def test_a_busy_session_is_never_touched(self) -> None:
+        code, out, calls, wake = rename(self.root, [[{"sessionId": SID, "name": "fix the payment form", "status": "busy"}]], "api", "--run")
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("busy", out)
+        wake.assert_not_called()
+
+    def test_a_session_that_has_its_name_is_left_alone(self) -> None:
+        code, _, calls, wake = rename(self.root, [[{"sessionId": SID, "name": "sdlc/epic/api"}]], "api", "--run")
+        self.assertEqual((code, calls), (0, []))
+        wake.assert_not_called()
+
+    def test_a_refused_removal_still_wakes_the_session_and_reports_failure(self) -> None:
+        retitled = [OTHER, {"sessionId": SID, "name": "fix the payment form"}]
+        code, out, _, wake = rename(self.root, [retitled], "api", "--run")
+        self.assertEqual(code, 1)
+        self.assertIn("still listed", out)
+        wake.assert_called_once()
+
+    def test_a_held_agent_is_refused(self) -> None:
+        (self.root / bus.ORCHESTRATOR / "held.json").write_text(json.dumps(["api"]))
+        code, _, calls, wake = rename(self.root, [[OTHER, {"sessionId": SID, "name": "x"}]], "api", "--run")
+        self.assertEqual((code, calls), (2, []))
+        wake.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

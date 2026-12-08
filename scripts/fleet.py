@@ -981,6 +981,39 @@ def relaunch(root: Path, name: str) -> int:
     return code
 
 
+RENAMED = "Fleet: your session was restarted to restore its name. /sdlc:load, rerun anything that was cut off, then continue your brief."
+
+
+def rename(root: Path, args: list[str]) -> int:
+    """`rename <agent|orchestrator> [--run]`: give a retitled session its fleet name back. Nothing renames a session in place, so
+    this drops its job record (`claude rm`: the conversation stays, the job's temp folder goes) and wakes it with its launch flags."""
+    name = bus.ORCHESTRATOR if args[:1] == [bus.ORCHESTRATOR] else known_agent(root, args)
+    if name is None:
+        return 2
+    if name in held(root):
+        return refuse_held(name)
+    listing = listed_sessions()
+    sid, wanted = session_id(root, name, listing), session_name(root, name)
+    row = row_of(listing, sid)
+    if row is None or row.get("name") == wanted:
+        print(f"{name}: nothing to rename (a session without a job record gets its name back on its next wake)")
+        return 0
+    if row.get("status") == "busy":
+        print(f"{name} is busy as {row.get('name')!r}; rename it once it is idle or stopped")
+        return 1
+    if "--run" not in args:
+        print(json.dumps({"would_rename": name, "from": row.get("name"), "to": wanted, "deletes": "the session's job folder and its tmp files; the conversation is kept"}, indent=2))
+        return 0
+    if alive(row) and not stop_and_wait(root, name):
+        print(f"{name}: its process did not stop; nothing was removed")
+        return 1
+    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    removed = lacks_job_record(listed_sessions(), sid)
+    woken = wake_now(root, name, RENAMED)  # with flags when the record is gone, bare when the removal was refused: never left stopped
+    print(json.dumps({"renamed": name, "to": wanted, "woken": woken} if removed else {"not_renamed": name, "reason": "claude rm refused: the session is still listed", "woken": woken}, indent=2))
+    return 0 if removed and woken else 1
+
+
 def reset(root: Path, args: list[str]) -> int:
     """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
@@ -1009,6 +1042,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return resume(root, args)
     if cmd == "reset":
         return reset(root, args)
+    if cmd == "rename":
+        return rename(root, args)
     if cmd == "retire":
         return retire(root, args)
     if cmd == "ide":

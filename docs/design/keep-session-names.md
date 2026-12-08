@@ -58,3 +58,5 @@ sequenceDiagram
 | flags on a listed session fork a copy | `wake_command` | kept bare; `wake_now` already discards a copy; verified by probe |
 | `claude rm` deletes the job folder, including `$CLAUDE_JOB_DIR/tmp` | `rename` | deferred: rename is explicit, never part of a routine wake; documented |
 | a session busy under a model title cannot be renamed | Claude Code | upstream limit: no rename command exists; `fleet.py agents` maps it by id meanwhile |
+| a refused `claude rm` would leave the agent stopped and unnamed | `rename` in `scripts/fleet.py` | fixed: it is woken bare and the command exits 1; verified by test |
+| a held agent must not be restarted by a rename | `rename` | fixed: refused like wake and reset; verified by test |
