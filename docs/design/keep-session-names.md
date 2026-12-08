@@ -46,7 +46,9 @@ sequenceDiagram
     F-->>H: refused or nothing to do, session untouched
   else retitled and not busy
     F->>C: stop <id> (when idle), then rm <id>
-    alt record gone
+    alt listing fails after rm
+      F-->>H: "removal unconfirmed", not woken, exit 1
+    else record gone
       F->>C: wake with launch flags -> same id, name restored
     else rm refused, still listed
       F->>C: bare wake, exit 1 "still listed"
@@ -62,3 +64,7 @@ sequenceDiagram
 | a session busy under a model title cannot be renamed | Claude Code | upstream limit: no rename command exists; `fleet.py agents` maps it by id meanwhile |
 | a refused `claude rm` would leave the agent stopped and unnamed | `rename` in `scripts/fleet.py` | fixed: it is woken bare and the command exits 1; verified by test |
 | a held agent must not be restarted by a rename | `rename` | fixed: refused like wake and reset; verified by test |
+| a listing that fails just after `claude rm` woke the session bare and reported a refusal | `rename_run` in `scripts/fleet.py` | fixed: not woken, "removal unconfirmed", exit 1; verified by test |
+| a failed listing read as "nothing to rename", exit 0 | `unrenamable` | fixed: its own message, exit 1; verified by test |
+| no lock between fleet.py processes: a wake could land between the stop and the rm of a rename | `rename_run` | deferred: seconds-wide window; the conversation is kept either way |
+| the wake lists sessions again; a failure in that instant would resume bare | `wake_command` | deferred: needs a second listing failure right after a successful one; `rename` can be run again |

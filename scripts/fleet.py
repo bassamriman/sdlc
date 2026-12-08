@@ -984,6 +984,34 @@ def relaunch(root: Path, name: str) -> int:
 RENAMED = "Fleet: your session was restarted to restore its name. /sdlc:load, rerun anything that was cut off, then continue your brief."
 
 
+def unrenamable(listing: list[dict], row: dict | None, wanted: str) -> tuple[str, int] | None:
+    """Why this session is not renamed now, with the exit code; None when it can be."""
+    if not listing:
+        return "cannot list sessions (claude agents); nothing was changed", 1
+    if row is None or row.get("name") == wanted:
+        return f"{wanted}: nothing to rename (a session without a job record gets its name back on its next wake)", 0
+    if row.get("status") == "busy":
+        return f"{wanted} is busy as {row.get('name')!r}; rename it once it is idle or stopped", 1
+    return None
+
+
+def rename_run(root: Path, name: str, sid: str, row: dict) -> int:
+    """Stop, drop the job record, wake; the wake restores the name when the record is gone."""
+    if alive(row) and not stop_and_wait(root, name):
+        print(f"{name}: its process did not stop; nothing was removed")
+        return 1
+    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    after = listed_sessions()
+    if not after:  # a bare wake here would lose the name for good; the next wake that can list restores it
+        print(f"{name}: removal unconfirmed, claude could not be listed; not woken. When `claude agents` works: fleet.py wake {name} --run")
+        return 1
+    refused = row_of(after, sid) is not None
+    outcome = {"not_renamed": name, "reason": "claude rm refused: the session is still listed"} if refused else {"renamed": name}
+    woken = wake_now(root, name, RENAMED)  # a refused removal wakes bare, so the agent is never left stopped
+    print(json.dumps({**outcome, "woken": woken}, indent=2))
+    return 0 if woken and not refused else 1
+
+
 def rename(root: Path, args: list[str]) -> int:
     """`rename <agent|orchestrator> [--run]`: give a retitled session its fleet name back. Nothing renames a session in place, so
     this drops its job record (`claude rm`: the conversation stays, the job's temp folder goes) and wakes it with its launch flags."""
@@ -995,23 +1023,14 @@ def rename(root: Path, args: list[str]) -> int:
     listing = listed_sessions()
     sid, wanted = session_id(root, name, listing), session_name(root, name)
     row = row_of(listing, sid)
-    if row is None or row.get("name") == wanted:
-        print(f"{name}: nothing to rename (a session without a job record gets its name back on its next wake)")
-        return 0
-    if row.get("status") == "busy":
-        print(f"{name} is busy as {row.get('name')!r}; rename it once it is idle or stopped")
-        return 1
-    if "--run" not in args:
-        print(json.dumps({"would_rename": name, "from": row.get("name"), "to": wanted, "deletes": "the session's job folder and its tmp files; the conversation is kept"}, indent=2))
-        return 0
-    if alive(row) and not stop_and_wait(root, name):
-        print(f"{name}: its process did not stop; nothing was removed")
-        return 1
-    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
-    removed = lacks_job_record(listed_sessions(), sid)
-    woken = wake_now(root, name, RENAMED)  # with flags when the record is gone, bare when the removal was refused: never left stopped
-    print(json.dumps({"renamed": name, "to": wanted, "woken": woken} if removed else {"not_renamed": name, "reason": "claude rm refused: the session is still listed", "woken": woken}, indent=2))
-    return 0 if removed and woken else 1
+    blocked = unrenamable(listing, row, wanted)
+    if blocked:
+        print(blocked[0])
+        return blocked[1]
+    if "--run" in args:
+        return rename_run(root, name, sid, row)
+    print(json.dumps({"would_rename": name, "from": row.get("name"), "to": wanted, "deletes": "the session's job folder and its tmp files; the conversation is kept"}, indent=2))
+    return 0
 
 
 def reset(root: Path, args: list[str]) -> int:

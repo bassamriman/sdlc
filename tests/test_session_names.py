@@ -85,6 +85,30 @@ class Rename(unittest.TestCase):
         self.assertEqual(calls, [["claude", "rm", SID[:8]]])
         wake.assert_called_once()
 
+    def test_sessions_that_cannot_be_listed_are_an_error_not_nothing_to_do(self) -> None:
+        code, out, calls, wake = rename(self.root, [[]], "api", "--run")
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("cannot list sessions", out)
+        wake.assert_not_called()
+
+    def test_a_listing_that_fails_after_the_removal_does_not_wake_the_session_bare(self) -> None:
+        code, out, _, wake = rename(self.root, [[OTHER, {"sessionId": SID, "name": "x"}], []], "api", "--run")
+        self.assertEqual(code, 1)
+        self.assertIn("unconfirmed", out)
+        wake.assert_not_called()
+
+    def test_a_process_that_does_not_stop_keeps_its_job_record(self) -> None:
+        with unittest.mock.patch.object(fleet, "alive", return_value=True), unittest.mock.patch.object(fleet, "stop_and_wait", return_value=False):
+            code, _, calls, wake = rename(self.root, [[{"sessionId": SID, "name": "x", "pid": 1}]], "api", "--run")
+        self.assertEqual((code, calls), (1, []))
+        wake.assert_not_called()
+
+    def test_an_unknown_agent_is_refused_and_the_orchestrator_is_accepted(self) -> None:
+        self.assertEqual(rename(self.root, [[OTHER]], "nobody", "--run")[0], 2)
+        (self.root / bus.ORCHESTRATOR / "sessions.json").write_text(json.dumps({bus.ORCHESTRATOR: SID}))
+        _, out, _, _ = rename(self.root, [[{"sessionId": SID, "name": "x"}]], bus.ORCHESTRATOR)
+        self.assertIn("sdlc/epic/orchestrator", out)
+
     def test_without_run_it_only_prints_the_plan(self) -> None:
         code, out, calls, wake = rename(self.root, [[OTHER, {"sessionId": SID, "name": "fix the payment form"}]], "api")
         self.assertEqual((code, calls), (0, []))
