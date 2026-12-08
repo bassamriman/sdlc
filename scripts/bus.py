@@ -28,7 +28,7 @@ def send(who: tuple[Path, str], to: str, text: str) -> dict:
     root, me = who
     path = outbox(root, me)
     path.parent.mkdir(parents=True, exist_ok=True)
-    record = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "from": me, "to": to, "text": text}
+    record = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"), "from": me, "to": to, "text": text}
     with path.open("a") as f:
         f.write(json.dumps(record) + "\n")
     return record
@@ -67,16 +67,32 @@ def unread_count(root: Path, me: str) -> int:
     return sum(1 for r in all_messages(root) if r["from"] != me and r["to"] in (me, "all") and r["ts"] > since)
 
 
-def nudge() -> int:
-    """UserPromptSubmit hook: one line when unread messages wait; silent outside a fleet session or when there are none."""
+def unread_lines() -> list[str]:
+    """My unread messages as lines, newest ten; reading marks them read, so the agent never has to call inbox itself.
+    Empty outside a fleet session."""
     if not os.environ.get("SDLC_FLEET_ROOT"):
-        return 0
-    root, me = identity()
-    rows = inbox(root, me, unread_only=True)  # reading marks them read, so the agent never has to call inbox itself
-    for r in rows[-10:]:
-        print(f"[fleet bus] {r['from']} -> {r['to']}: {r['text']}")
+        return []
+    rows = inbox(*identity(), unread_only=True)
+    lines = [f"[fleet bus] {r['from']} -> {r['to']}: {r['text']}" for r in rows[-10:]]
     if len(rows) > 10:
-        print(f"[fleet bus] {len(rows) - 10} older unread message(s): bus.py inbox --all")
+        lines.append(f"[fleet bus] {len(rows) - 10} older unread message(s): bus.py inbox --all")
+    return lines
+
+
+def nudge() -> int:
+    """UserPromptSubmit hook: print the unread messages; silent when there are none."""
+    for line in unread_lines():
+        print(line)
+    return 0
+
+
+def deliver() -> int:
+    """PostToolUse(Bash) hook: a busy agent gets no new prompt, so hand it the unread messages mid-turn. A subagent's tool
+    call (it carries agent_id) leaves them for the agent itself."""
+    event = {} if sys.stdin.isatty() else json.load(sys.stdin)
+    lines = [] if event.get("agent_id") else unread_lines()
+    if lines:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n".join(lines)}}))
     return 0
 
 
@@ -86,8 +102,9 @@ def show(rows: list[dict]) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if argv and argv[0] == "nudge":
-        return nudge()
+    hooks = {"nudge": nudge, "deliver": deliver}
+    if argv and argv[0] in hooks:
+        return hooks[argv[0]]()
     root, me = identity()
     cmd = argv[0] if argv else "inbox"
     commands = {
