@@ -17,7 +17,7 @@ A Claude Code plugin for the software development lifecycle: a single-agent loop
 ## Review lenses
 - standards: 24 rules tagged H (hook, all languages), HP (hook, Python), L (stack linter, fragments shipped), J (judgement); each with a one-line why.
 - arch: 18 questions, each marked D (answerable from the diff) or S (needs system context), each with a one-line why; p99 cause-to-fix list; a 16-question database lens (transactions, isolation anomalies, locks, constraints, indexes, query shape, online and reversible migrations, backfills, retries, idempotent writes, types, replicas, connections, plans). The lens is for daily review; a timebox only narrows it to the D questions the change touches.
-- delivered experience (only when front-end files changed, as `scripts/frontend.py` defines them): web performance, layout stability and SEO.
+- delivered experience (only when front-end files changed, as `scripts/frontend.py` defines them): web performance, layout stability, SEO and accessibility.
 
 ## Fleet and orchestration
 One clone and one named background session per agent; waves from start and merge edges; status derived from each agent's saved context and reported by hooks; a file bus (outbox per session) with native doorbells; deterministic wakes (`claude stop`, wait for the process, `--resume --bg` with name and plugin re-applied); an orchestrator session with its own workspace; per-epic gates, env, model and effort; a diagram of the diff per commit when required.

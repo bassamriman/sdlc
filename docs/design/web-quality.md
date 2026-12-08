@@ -4,8 +4,8 @@
 flowchart LR
   diff --> fe{frontend.py: front-end files?}
   fe -- no --> code[code + system lenses]
-  fe -- yes or unknown base --> exp[+ webperf, cls, seo]
-  exp --> ref[arch/references/webperf.md, seo.md]
+  fe -- yes or unknown base --> exp[+ webperf, cls, seo, a11y]
+  exp --> ref[arch/references/webperf.md, seo.md, a11y.md]
 ```
 
 | Pitfall | Where | Status |
