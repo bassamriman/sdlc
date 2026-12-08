@@ -356,7 +356,7 @@ class FleetTests(unittest.TestCase):
         self.assertIn("push and open the draft PR", command)
         self.assertNotIn("--plugin-dir", command)
         self.assertIn("--model sonnet --effort low --permission-mode auto", command, "speed by default")
-        self.assertEqual(run("fleet.py", "view", cwd=self.root).stdout.strip(), f"claude agents --cwd {self.root}")
+        self.assertEqual(run("fleet.py", "view", cwd=self.root, env={"PATH": "/usr/bin:/bin"}).stdout.splitlines()[-1], f"claude agents --cwd {self.root}")
         self.assertEqual(run("fleet.py", "ide", "nobody", cwd=self.root).returncode, 2)
         self.assertEqual(run("fleet.py", "retire", "nobody", cwd=self.root).returncode, 2)
         self.assertIn("not done", run("fleet.py", "retire", "contracts", cwd=self.root).stdout)

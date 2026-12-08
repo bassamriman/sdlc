@@ -2,12 +2,17 @@
 """Run the stack's check sequence in order, stop at the first failure, record a green tree."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import fleet
 import state as st
 
 
@@ -62,6 +67,55 @@ def run_checks(stack: dict, root) -> bool:
     return ran > 0
 
 
+HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check they run does not wait on its parent's slot
+
+
+def slot_limit(fleet_root: Path) -> int | None:
+    """fleet.json "check_slots": None (unlimited) when unset; a value that is not a positive number tightens to one."""
+    value = fleet._load(fleet_root / ".sdlc" / "fleet.json", {}).get("check_slots")
+    if value is None:
+        return None
+    return value if type(value) is int and value > 0 else 1
+
+
+def try_lock(path: Path):
+    """The open, exclusively locked file, or None when another check holds it."""
+    handle = path.open("a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return handle
+    except BlockingIOError:
+        handle.close()
+        return None
+
+
+def acquire_slot(folder: Path, limit: int):
+    """The first free slot's locked file, waiting for one when all are busy."""
+    waiting = False
+    while not (handle := next(filter(None, (try_lock(folder / f"{i}.lock") for i in range(limit))), None)):
+        if not waiting:
+            print(f"WAIT: all {limit} check slot(s) of the fleet are busy", flush=True)
+            waiting = True
+        time.sleep(1)
+    return handle
+
+
+@contextlib.contextmanager
+def check_slot():
+    """Hold one of the fleet's check slots while the gate runs, so many agents do not run heavy tests at once. The lock
+    goes with the process, so a killed check frees its slot."""
+    root = os.environ.get("SDLC_FLEET_ROOT")
+    limit = slot_limit(Path(root)) if root and not os.environ.get(HELD) else None
+    if limit is None:
+        yield
+        return
+    folder = Path(root) / ".sdlc" / "slots"
+    folder.mkdir(parents=True, exist_ok=True)
+    with acquire_slot(folder, limit):
+        os.environ[HELD] = "1"
+        yield
+
+
 RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "references" / "record.md"  # the commit gate refuses a message without it
 
 
@@ -71,7 +125,9 @@ def main() -> int:
     if isinstance(stack, str):
         print(stack)
         return 2
-    if not run_checks(stack, root):
+    with check_slot():
+        green = run_checks(stack, root)
+    if not green:
         return 1
     st.main(["state.py", "mark-checked"])
     print("GREEN: tree recorded, commit is unblocked")

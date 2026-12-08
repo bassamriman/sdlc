@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stop hook for fleet agents: keep going while the plan has work left. A turn may end when the saved status is not
 in-progress (blocked, pr-open, done), or when no commit landed since the last nudge (stuck, so never loop). Inert
-outside a fleet and for the orchestrator."""
+outside a fleet and for the orchestrator. A paused agent may always end its turn."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+import fleet
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -45,11 +47,16 @@ def should_continue(repo: Path) -> bool:
     return True
 
 
+def paused() -> bool:
+    root = os.environ.get("SDLC_FLEET_ROOT")
+    return bool(root) and os.environ.get("SDLC_AGENT_NAME") in fleet.held(Path(root))
+
+
 def main() -> int:
     if not sys.stdin.isatty():
         json.load(sys.stdin)
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
-    if not workspace or os.environ.get("SDLC_AGENT_NAME") == "orchestrator":
+    if not workspace or os.environ.get("SDLC_AGENT_NAME") == "orchestrator" or paused():
         return 0
     if should_continue(clone(Path(workspace))):
         print(json.dumps({"decision": "block", "reason": NUDGE}))
