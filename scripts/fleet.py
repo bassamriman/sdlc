@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 import uuid
 from pathlib import Path
 
@@ -596,6 +597,8 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     started = launch_new(root, current["ready"], run=run)
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
+    if run and not finished:
+        start_watch(root)  # only `up` started it before, so a dead watcher stayed dead
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
     return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current) if run else [], **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
@@ -619,7 +622,7 @@ def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
     titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
     ids = _load(sessions_file(root), {})
-    return {"epic": fleet["name"], "agents": [{**read_status(root, a), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+    return {"epic": fleet["name"], "watcher": "alive" if watcher_alive(root) else "dead", "agents": [{**read_status(root, a), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
 
 
 def session_label(agent: str, sid: str | None, titles: dict) -> dict:
@@ -655,31 +658,63 @@ def watch_signature(root: Path) -> str:
     return f"{base_sha(root, load_fleet(root))}|{statuses}|unread={bus.unread_count(root, bus.ORCHESTRATOR)}"
 
 
+def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
+    """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
+    now = watch_signature(root)
+    last = last or now
+    unread = bus.unread_count(root, bus.ORCHESTRATOR)
+    if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
+        step = orchestrate(root, run=True) if now != last else {}
+        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
+        if step.get("epic_done"):
+            return now, False, True
+        owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read
+    return now, owed, False
+
+
+def log_watch_error(root: Path) -> None:
+    log = root / bus.ORCHESTRATOR / "watch.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {traceback.format_exc()}")
+
+
 def watch(root: Path) -> int:
-    """Background poller started by `up`: when a merge or status change happens that no hook saw (a PR merged on GitHub),
-    run one orchestrate step, which wakes whoever is waiting, and wake the orchestrator. Exits when the epic is done."""
-    last, owed = watch_signature(root), False
+    """Background poller started by `up` and `orchestrate`: when a merge or status change happens that no hook saw (a PR merged on
+    GitHub), run one orchestrate step, which wakes whoever is waiting, and wake the orchestrator. A failed poll is logged to
+    orchestrator/watch.log and retried; exits when the epic is done or the fleet is gone."""
+    try:
+        last = watch_signature(root)
+    except Exception:  # the watcher must outlive any one bad read
+        log_watch_error(root)
+        last = None
+    owed = False
     while True:
         time.sleep(WATCH_INTERVAL)
-        now = watch_signature(root)
-        unread = bus.unread_count(root, bus.ORCHESTRATOR)
-        if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
-            step = orchestrate(root, run=True) if now != last else {}
-            woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
-            if step.get("epic_done"):
-                return 0
-            owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read
-        last = now
+        if not (root / ".sdlc" / "fleet.json").exists():
+            return 0
+        try:
+            last, owed, done = watch_tick(root, last, owed)
+        except Exception:
+            log_watch_error(root)
+            continue
+        if done:
+            return 0
+
+
+def watcher_alive(root: Path) -> bool:
+    try:
+        os.kill(int((root / bus.ORCHESTRATOR / "watch.pid").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def start_watch(root: Path) -> None:
     """One watcher per fleet, recorded by pid; a dead pid is replaced."""
-    pid_file = root / bus.ORCHESTRATOR / "watch.pid"
-    try:
-        os.kill(int(pid_file.read_text()), 0)
+    if watcher_alive(root):
         return
-    except (OSError, ValueError):
-        pass
+    pid_file = root / bus.ORCHESTRATOR / "watch.pid"
     pid_file.parent.mkdir(exist_ok=True)
     proc = subprocess.Popen([sys.executable, __file__, "watch"], cwd=root, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
