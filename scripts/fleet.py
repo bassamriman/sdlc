@@ -229,17 +229,31 @@ def session_cwd(root: Path, name: str, sid: str) -> Path:
     return repo_dir(root, agent) if agent else root / bus.ORCHESTRATOR
 
 
+def session_flags(root: Path, name: str, fleet: dict) -> str:
+    """The options a session is launched with: its fleet name, the plugin, the shared resources, model, effort and mode."""
+    agent = next((a for a in fleet["agents"] if a["name"] == name), None)
+    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
+    return f" --name {shlex.quote(session_name(root, name))}{plugin}{shared_flag(root)}{model_flags(fleet, agent)}"
+
+
+def lacks_job_record(listing: list[dict], sid: str) -> bool:
+    """The session was removed from the agent view (its conversation remains). An empty listing proves nothing: claude may have failed."""
+    return bool(listing) and row_of(listing, sid) is None
+
+
 def wake_command(root: Path, name: str, text: str) -> str | None:
     """Re-enter the agent's own session in the background with a new prompt, from its own (trusted) directory."""
-    sid = session_id(root, name)
+    listing = listed_sessions()
+    sid = session_id(root, name, listing)
     if not sid:
         return None
     fleet = load_fleet(root)
     agent = next((a for a in fleet["agents"] if a["name"] == name), None)
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in (agent_env(root, agent, fleet) if agent else {}).items())  # pinned settings back this up
     prefix = f"{env} " if env else ""
-    # a background session keeps its own saved options (name, plugin dir, model, mode); passing any flag on resume starts a copy
-    return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg {shlex.quote(text)}"
+    # a listed session keeps its saved options and any flag forks a copy; one without a job record has none saved, and resumes under its own id with them
+    flags = session_flags(root, name, fleet) if lacks_job_record(listing, sid) else ""
+    return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
 def wake_now(root: Path, name: str, text: str) -> bool:
@@ -342,10 +356,8 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
               f"before deciding anything, and ask the orchestrator over the bus to change it. Run /sdlc:save before you stop.")
-    session = shlex.quote(f"sdlc/{epic}/{name}")
-    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())
-    return f"cd {shlex.quote(str(repo))} && {env} claude --bg --name {session}{plugin}{shared_flag(root)}{model_flags(fleet, agent)} {shlex.quote(prompt)}"
+    return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
 
 
 def agent_env(root: Path, agent: dict, fleet: dict) -> dict:
@@ -362,13 +374,11 @@ def orchestrator_command(root: Path, fleet: dict) -> str:
     env = {**{k: str(v) for k, v in fleet.get("env", {}).items()}, "SDLC_AGENT_WORKSPACE": str(workspace), "SDLC_FLEET_ROOT": str(root),
            "SDLC_EPIC": fleet["name"], "SDLC_AGENT_NAME": bus.ORCHESTRATOR, "SDLC_GATES": gates.encode(fleet)}
     pin_settings(workspace, env, shared_dir(root))  # a wake via --resume does not re-pass inline env; the folder's own settings must carry it
-    plugin = f" --plugin-dir {shlex.quote(fleet['plugin_dir'])}" if fleet.get("plugin_dir") else ""
     prompt = (f"You are the orchestrator of epic {fleet['name']} at {root}. You own {shared_dir(root)}, the epic's resources (design, spec, "
               f"contracts, decisions): read it to split the epic, keep it current. Run /sdlc:orchestrate and keep going until every agent is done "
               f"or you are blocked on a human; /sdlc:save before you stop.")
     pairs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
-    session = shlex.quote(f"sdlc/{fleet['name']}/orchestrator")
-    return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg --name {session}{plugin}{shared_flag(root)}{model_flags(fleet)} {shlex.quote(prompt)}"
+    return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg{session_flags(root, bus.ORCHESTRATOR, fleet)} {shlex.quote(prompt)}"
 
 
 def clone(root: Path, agent: dict, base: str) -> str:
