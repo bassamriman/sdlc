@@ -145,6 +145,47 @@ class PerfTimeoutTests(PerfRepo):
             self.assertEqual(json.loads((ROOT / "stacks" / f"{name}.json").read_text()).get("perf_timeout_s"), 300, name)
 
 
+class ResponsivenessTests(PerfRepo):
+    BOTH = {"tbt_ms": 200, "inp_ms": 200}
+
+    def judged(self, row: dict, budgets: dict):
+        return self.check(f"echo '{json.dumps(row)}'", budgets)
+
+    def test_a_lab_run_is_judged_by_tbt_and_needs_no_inp(self) -> None:
+        self.assertEqual(self.judged({"tbt_ms": 90}, self.BOTH).returncode, 0)
+        out = self.judged({"tbt_ms": 350}, self.BOTH)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("tbt_ms 350 over budget 200", out.stdout)
+
+    def test_field_data_is_judged_by_inp_and_needs_no_tbt(self) -> None:
+        self.assertEqual(self.judged({"inp_ms": 150}, self.BOTH).returncode, 0)
+        self.assertIn("inp_ms 450 over budget 200", self.judged({"inp_ms": 450}, self.BOTH).stdout)
+
+    def test_both_sources_are_both_held(self) -> None:
+        self.assertIn("inp_ms 450 over budget 200", self.judged({"tbt_ms": 10, "inp_ms": 450}, self.BOTH).stdout)
+
+    def test_an_inp_only_budget_holds_a_lab_run_to_the_default_tbt(self) -> None:
+        self.assertEqual(self.judged({"tbt_ms": 90}, {"inp_ms": 100}).returncode, 0)
+        self.assertIn("tbt_ms 201 over budget 200", self.judged({"tbt_ms": 201}, {"inp_ms": 500}).stdout)
+
+    def test_a_tbt_only_budget_holds_field_data_to_the_default_inp(self) -> None:
+        self.assertIn("inp_ms 201 over budget 200", self.judged({"inp_ms": 201}, {"tbt_ms": 500}).stdout)
+
+    def test_no_responsiveness_number_at_all_is_red(self) -> None:
+        for budgets in (self.BOTH, {"inp_ms": 200}, {"tbt_ms": 200}):
+            out = self.judged({"lcp_ms": 900}, budgets)
+            self.assertEqual(out.returncode, 1, budgets)
+            self.assertIn("responsiveness not reported", out.stdout)
+
+    def test_a_responsiveness_value_that_is_not_a_number_is_red(self) -> None:
+        out = self.judged({"tbt_ms": 10, "inp_ms": "n/a"}, self.BOTH)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("inp_ms reported as something other than a number", out.stdout)
+
+    def test_responsiveness_is_not_judged_when_not_budgeted(self) -> None:
+        self.assertEqual(self.judged({"lcp_ms": 900, "tbt_ms": 9000}, {"lcp_ms": 2500}).returncode, 0)
+
+
 class DeltaTests(PerfRepo):
     def measure(self, label: str, command: str, *extra: str):
         return self.script("perf.py", "measure", label, *extra, "--", command)
@@ -244,7 +285,7 @@ class PackTests(unittest.TestCase):
         for name in ("typescript", "python-django-react"):
             pack = json.loads((ROOT / "stacks" / f"{name}.json").read_text())
             self.assertIn("perf", pack["commands"], name)
-            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "inp_ms": 200}, name)
+            self.assertEqual(pack["budgets"], {"lcp_ms": 2500, "cls": 0.1, "tbt_ms": 200, "inp_ms": 200}, name)
 
 
 if __name__ == "__main__":

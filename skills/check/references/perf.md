@@ -19,5 +19,8 @@ Pick what the repo already has; install nothing without a yes.
 | unlighthouse | `pnpm exec unlighthouse-ci --budget 75` | its config (leave `budgets` out) |
 | bundle size report | `pnpm build && node scripts/route-size.mjs` | `budgets.js_kb`, printed by the script |
 
-Starting values: `lcp_ms` 2500, `cls` 0.1, `inp_ms` 200, `js_kb` per route from today's size plus a small margin.
-A lab run cannot measure INP: drop `inp_ms` from `budgets` there, or report a field value.
+Starting values: `lcp_ms` 2500, `cls` 0.1, `tbt_ms` 200, `inp_ms` 200, `js_kb` per route from today's size plus a small margin.
+
+Responsiveness: a lab run (Lighthouse) cannot measure INP, so it is judged by total blocking time, `tbt_ms`; `inp_ms` is
+for field data only. Budgeting either one holds whichever the run reports (the unnamed one at 200); reporting neither is red.
+Never print a lab number as `inp_ms`.

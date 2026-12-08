@@ -21,6 +21,7 @@ import state as st
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
 TIMEOUT_S = 300
+RESPONSIVENESS = {"tbt_ms": 200, "inp_ms": 200}  # lab runs report the first, field data the second
 BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
     "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
@@ -58,12 +59,23 @@ def metrics(text: str) -> list[dict]:
     return [from_lighthouse(o) if isinstance(o.get("audits"), dict) else o for o in objects(text)]
 
 
+def applicable(budgets: dict, rows: list[dict]) -> tuple[dict, list[str]]:
+    """The ceilings this run is held to. Budgeting either responsiveness metric budgets whichever one the run reports,
+    at its default when stack.json names only the other."""
+    if not RESPONSIVENESS.keys() & budgets.keys():
+        return budgets, []
+    reported = {name: budgets.get(name, default) for name, default in RESPONSIVENESS.items() if any(name in r for r in rows)}
+    others = {name: limit for name, limit in budgets.items() if name not in RESPONSIVENESS}
+    missing = [] if reported else ["responsiveness not reported: print tbt_ms (lab) or inp_ms (field), or remove the budget"]
+    return {**others, **reported}, missing
+
+
 def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     """Why the budgets are not met. A budget nobody measured is a failure, never a pass."""
     if not isinstance(budgets, dict) or not all(is_number(v) for v in budgets.values()):
         return ["budgets in stack.json must be an object of metric: number"]
-    failures = []
-    for name, limit in budgets.items():
+    limits, failures = applicable(budgets, rows)
+    for name, limit in limits.items():
         reported = [row[name] for row in rows if name in row]
         if not reported:
             failures.append(f"{name} not reported: print it as a JSON line, or remove the budget")
