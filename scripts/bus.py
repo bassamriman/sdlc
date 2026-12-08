@@ -152,4 +152,4 @@ if __name__ == "__main__":
     import hooktime
 
     argv = sys.argv[1:]
-    sys.exit(hooktime.timed("nudge", lambda: main(argv)) if argv == ["nudge"] else main(argv))
+    sys.exit(hooktime.timed(argv[0], lambda: main(argv)) if argv in (["nudge"], ["deliver"]) else main(argv))

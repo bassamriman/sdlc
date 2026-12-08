@@ -34,7 +34,8 @@ class HookTimingTests(unittest.TestCase):
         self.script("guard.py", stdin=self.event("ls"))
         self.script("isolate.py", stdin=self.event("ls"))
         self.script("bus.py", "nudge")
-        self.assertEqual([r["hook"] for r in self.timed()], ["guard", "isolate", "nudge"])
+        self.script("bus.py", "deliver", stdin="{}")
+        self.assertEqual([r["hook"] for r in self.timed()], ["guard", "isolate", "nudge", "deliver"])
         self.assertTrue(all(r["ms"] > 0 for r in self.timed()))
 
     def test_nothing_is_written_when_telemetry_is_off(self) -> None:

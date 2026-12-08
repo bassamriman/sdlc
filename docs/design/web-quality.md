@@ -33,7 +33,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-  host->>hook: guard / isolate / nudge
+  host->>hook: guard / isolate / nudge / deliver
   hook->>hooktime.py: timed(name, main)
   hooktime.py-->>host: main's exit code and output, untouched
   hooktime.py->>hooks.jsonl: ms, only with telemetry on; errors swallowed
