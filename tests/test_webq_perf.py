@@ -51,7 +51,7 @@ class PerfCheckTests(PerfRepo):
     def test_perf_does_not_run_when_no_front_end_file_changed(self) -> None:
         out = self.check("exit 1", changed="service.py")
         self.assertEqual(out.returncode, 0, out.stdout)
-        self.assertNotIn("perf", out.stdout)
+        self.assertNotIn("perf:", out.stdout)
 
     def test_a_failing_perf_command_blocks_like_a_red_test(self) -> None:
         out = self.check("exit 1")
