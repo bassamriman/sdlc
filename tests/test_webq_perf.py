@@ -134,6 +134,42 @@ class DeltaTests(PerfRepo):
         self.assertIn("not measured", self.script("perf.py", "delta").stdout)
 
 
+class ImpactTests(PerfRepo):
+    def impact(self) -> str:
+        out = self.script("perf.py", "impact")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return out.stdout.strip()
+
+    def test_a_back_end_diff_has_no_user_visible_impact(self) -> None:
+        self.touch("service.py")
+        self.assertEqual(self.impact(), "User-visible impact: none (no front-end files changed)")
+
+    def test_changed_seo_tags_are_named_and_unmeasured_numbers_say_so(self) -> None:
+        self.touch("page.html", '<title>New</title>\n<link rel="canonical" href="/x">\n<p>body</p>\n')
+        line = self.impact()
+        self.assertIn("CWV and bundle: not measured", line)
+        self.assertIn("SEO tags changed: canonical, title", line)
+
+    def test_a_removed_tag_in_a_committed_change_counts(self) -> None:
+        self.touch("page.html", '<meta name="robots" content="noindex">\n')
+        self.git("add", "."), self.git("commit", "-qm", "page")
+        self.script("state.py", "set", "base_sha", self.git("rev-parse", "HEAD").strip())
+        self.touch("page.html", "<p>gone</p>\n")
+        self.assertIn("robots", self.impact())
+
+    def test_measured_deltas_are_on_the_line(self) -> None:
+        self.touch("page.html", "<p>x</p>\n")
+        self.script("perf.py", "measure", "head", "--", "echo '{\"lcp_ms\": 900, \"js_kb\": 140}'")
+        line = self.impact()
+        self.assertIn("/ js_kb 140 (no base); / lcp_ms 900 (no base)", line)
+        self.assertIn("SEO tags changed: none", line)
+        self.assertEqual(len(line.splitlines()), 1)
+
+    def test_wrap_and_pr_ask_for_the_line(self) -> None:
+        for skill in ("wrap", "pr"):
+            self.assertIn("perf.py\" impact", (ROOT / "skills" / skill / "SKILL.md").read_text(), skill)
+
+
 class PackTests(unittest.TestCase):
     def test_front_end_packs_declare_perf_and_budgets(self) -> None:
         for name in ("typescript", "python-django-react"):

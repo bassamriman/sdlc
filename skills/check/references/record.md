@@ -30,6 +30,7 @@ lists each with `file:line`, fixed or deferred, verified or inferred.
 
 ## PR description
 
-`## Summary`, `## Assumptions`, `## Diagrams` (the diagrams from `docs/design/<branch>.md`, inline),
+A change to front-end files carries one `User-visible impact:` line under the summary (CWV delta, bundle delta, SEO tags
+changed), as `scripts/perf.py impact` prints it. Sections: `## Summary`, `## Assumptions`, `## Diagrams` (the diagrams from `docs/design/<branch>.md`, inline),
 `## Pitfalls` (two lists: fixed in this PR, deferred with the reason), `## How to test`, `## Risks and trade-offs`,
 `## Open questions`. Empty sections are omitted, except Assumptions and Pitfalls, which say "none".

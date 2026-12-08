@@ -40,3 +40,4 @@ sequenceDiagram
 | a perf command can hang the check; no other step has a timeout either | scripts/perf.py gate() | deferred |
 | numbers from an earlier tree or a failed run reported as current | scripts/perf.py numbers(), measure() | fixed, verified |
 | lab numbers vary run to run, so a small delta may be noise | skills/run/references/smoke-perf.md | deferred: the reference says to say so |
+| SEO tag detection reads changed lines, so a tag built from variables is missed | scripts/perf.py seo_changes() | deferred: the seo lens reads the code |

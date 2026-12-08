@@ -14,7 +14,12 @@ import frontend
 import state as st
 
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
-USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta"
+USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
+SEO_TAGS = {
+    "title": r"<title\b", "description": r"name=.description\b", "canonical": r"\bcanonical\b", "hreflang": r"\bhreflang\b",
+    "h1": r"<h1\b", "structured data": r"application/ld\+json", "robots": r"noindex|nofollow|name=.robots\b",
+    "social cards": r"og:|twitter:", "page metadata": r"\b(generateMetadata|export const metadata)\b",
+}
 
 
 def is_number(value: object) -> bool:
@@ -124,6 +129,32 @@ def deltas(root: Path) -> list[str]:
     return lines
 
 
+def changed_lines(root: Path, base: str, files: list[str]) -> str:
+    """Added and removed lines of those files against the base; an untracked file counts whole."""
+    diff = st.git(root, "diff", "--unified=0", "--no-color", base, "--", *files).splitlines()
+    lines = [line[1:] for line in diff if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+    untracked = set(st.git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", *files).split("\0")) - {""}
+    return "\n".join(lines + [(root / name).read_text(errors="ignore") for name in sorted(untracked)])
+
+
+def seo_changes(root: Path, base: str, files: list[str]) -> list[str]:
+    text = changed_lines(root, base, files)
+    tags = [name for name, pattern in SEO_TAGS.items() if re.search(pattern, text, re.I)]
+    return sorted(tags + [Path(f).name for f in files if re.search(r"(robots\.txt|sitemap[^/]*)$", Path(f).name)])
+
+
+def impact(root: Path) -> str:
+    """The one line wrap and the PR body carry."""
+    base = st.load(str(root)).get("base_sha")
+    files = frontend.changed(root, base)
+    if files == []:
+        return "User-visible impact: none (no front-end files changed)"
+    if files is None:
+        return "User-visible impact: unknown (no comparable base; run /sdlc:init)"
+    measured = "; ".join(deltas(root)[:8]) or "not measured"
+    return f"User-visible impact: CWV and bundle: {measured} | SEO tags changed: {', '.join(seo_changes(root, base, files)) or 'none'}"
+
+
 def parse_measure(root: Path, argv: list[str]) -> tuple[str, Path, str] | None:
     head, command = (argv[:argv.index("--")], " ".join(argv[argv.index("--") + 1:])) if "--" in argv else (argv, "")
     if not head or head[0] not in ("base", "head") or len(head) not in (1, 3) or (len(head) == 3 and head[1] != "--dir"):
@@ -137,6 +168,9 @@ def main(argv: list[str]) -> int:
     root = st.root()
     if argv == ["delta"]:
         print("\n".join(deltas(root)) or "not measured: run perf.py measure head on this tree")
+        return 0
+    if argv == ["impact"]:
+        print(impact(root))
         return 0
     parsed = parse_measure(root, argv[1:]) if argv[:1] == ["measure"] else None
     if not parsed:
