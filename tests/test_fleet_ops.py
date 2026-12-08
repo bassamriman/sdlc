@@ -1,6 +1,8 @@
 """Fleet operations: watcher, busy-agent inbox, pause, agents table, check slots. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -8,7 +10,7 @@ import sys
 import unittest
 import unittest.mock
 
-from test_fleet_slices import ROOT, bus, fleet, make_root
+from test_fleet_slices import ROOT, bus, clone_dir, fleet, make_root
 
 
 def watch_ticks(root, ticks: int) -> None:
@@ -111,3 +113,68 @@ class BusyAgentInbox(unittest.TestCase):
     def test_the_hook_runs_after_bash(self) -> None:
         post = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
         self.assertTrue(any(e["matcher"] == "Bash" and any(h["command"].endswith('bus.py" deliver') for h in e["hooks"]) for e in post))
+
+
+def quiet_main(root, *argv):
+    """fleet.main against this root with output captured: (exit code, printed text)."""
+    out = io.StringIO()
+    with unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(root)}), contextlib.redirect_stdout(out):
+        return fleet.main(list(argv)), out.getvalue()
+
+
+class Pause(unittest.TestCase):
+    def paused(self, session: str = "stopped"):
+        root = make_root()
+        with unittest.mock.patch.object(fleet, "session_state", return_value=session):
+            code, _ = quiet_main(root, "pause", "api")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((root / bus.ORCHESTRATOR / "held.json").read_text()), ["api"])
+        return root
+
+    def test_a_held_agent_is_not_woken_by_any_path(self) -> None:
+        root = self.paused()
+        running = {"running": [{"name": "api", "status": "in-progress", "cannot_land_until": []}]}
+        with unittest.mock.patch.object(fleet, "session_state", return_value="stopped"), \
+                unittest.mock.patch.object(fleet, "wake_command", return_value="true"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
+            self.assertEqual(fleet.wake_waiting(root, running, run=True), ([], []))
+            self.assertEqual(fleet.wake_waiting(root, running, run=False), ([], []))
+            self.assertFalse(fleet.wake_now(root, "api", "go"))
+            self.assertEqual(fleet.active(root), [])
+            self.assertEqual(quiet_main(root, "wake", "api", "--run")[0], 2)
+        ran.assert_not_called()
+
+    def test_a_held_agent_is_not_launched_or_reset(self) -> None:
+        root = self.paused()
+        with unittest.mock.patch.object(fleet.subprocess, "run") as ran:
+            self.assertEqual(fleet.launch_new(root, ["api"], run=True), [])
+            self.assertEqual(quiet_main(root, "launch", "api", "--run")[0], 2)
+            self.assertEqual(quiet_main(root, "reset", "api", "--run")[0], 2)
+        ran.assert_not_called()
+
+    def test_status_reports_it_and_resume_lifts_the_hold(self) -> None:
+        root = self.paused()
+        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
+            self.assertTrue(fleet.status_report(root)["agents"][0]["held"])
+            self.assertEqual(fleet.waves(root)["held"], ["api"])
+            self.assertEqual(quiet_main(root, "resume", "api")[0], 0)
+            self.assertFalse(fleet.status_report(root)["agents"][0]["held"])
+            self.assertEqual(fleet.waves(root)["held"], [])
+
+    def test_a_busy_agent_is_told_and_an_unknown_name_is_refused(self) -> None:
+        root = self.paused(session="busy")
+        self.assertIn("paused", bus.inbox(root, "api")[0]["text"])
+        self.assertEqual(quiet_main(root, "pause", "nobody")[0], 2)
+        self.assertEqual(quiet_main(root, "resume")[0], 2)
+
+    def test_the_stop_gate_lets_a_held_agent_end_its_turn(self) -> None:
+        root = make_root()
+        sdlc = clone_dir(root)
+        subprocess.run(["git", "init", "-q", str(sdlc.parent)], check=True)
+        (sdlc / "plan.md").write_text("- Slice 1: x\n")
+        env = {**os.environ, "SDLC_AGENT_WORKSPACE": str(root / "api"), "SDLC_AGENT_NAME": "api", "SDLC_FLEET_ROOT": str(root)}
+        stop = lambda: subprocess.run([sys.executable, str(ROOT / "scripts" / "stopgate.py")], input="{}", env=env, capture_output=True, text=True, check=True).stdout
+        self.assertIn("block", stop())
+        (sdlc / "nudged-at").unlink()
+        with unittest.mock.patch.object(fleet, "session_state", return_value="stopped"):
+            quiet_main(root, "pause", "api")
+        self.assertEqual(stop(), "")

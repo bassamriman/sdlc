@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
 from __future__ import annotations
 
 import json
@@ -131,7 +131,7 @@ def classify(agent: dict, status: dict) -> tuple[str, object]:
 def waves(root: Path) -> dict:
     fleet = load_fleet(root)
     status = {a["name"]: read_status(root, a) for a in fleet["agents"]}
-    out = {"epic": fleet["name"], "ready": [], "blocked": {}, "running": [], "done": []}
+    out = {"epic": fleet["name"], "ready": [], "blocked": {}, "running": [], "done": [], "held": sorted(held(root))}
     for agent in fleet["agents"]:
         bucket, payload = classify(agent, status)
         if bucket == "blocked":
@@ -234,7 +234,9 @@ def wake_command(root: Path, name: str, text: str) -> str | None:
 
 
 def wake_now(root: Path, name: str, text: str) -> bool:
-    """The reliable wake: never while busy; stop and wait for the process to die; then resume under the same id."""
+    """The reliable wake: never a held agent, never while busy; stop and wait for the process to die; then resume under the same id."""
+    if name in held(root):
+        return False
     state = session_state(root, name)
     command = wake_command(root, name, text)
     if state in ("busy", "absent") or not command:
@@ -451,6 +453,8 @@ def prepare(root: Path, agent: dict, fleet: dict) -> str:
 
 def launch(root: Path, args: list[str]) -> int:
     fleet = load_fleet(root)
+    if "--run" in args and args[0] in held(root):
+        return refuse_held(root, args[0])
     if args[0] == bus.ORCHESTRATOR:
         command = orchestrator_command(root, fleet)
     else:
@@ -467,9 +471,37 @@ def retired(root: Path) -> set[str]:
     return set(_load(retired_file(root), []))
 
 
+def held_file(root: Path) -> Path:
+    return root / bus.ORCHESTRATOR / "held.json"
+
+
+def held(root: Path) -> set[str]:
+    """Paused agents: nothing wakes, launches or resets them until `resume`."""
+    return set(_load(held_file(root), []))
+
+
+def pause(root: Path, args: list[str], *, hold: bool) -> int:
+    """`pause <agent>` / `resume <agent>`. A busy session is not killed: it is told on the bus and its stop gate lets it end."""
+    names = [a["name"] for a in load_fleet(root)["agents"]]
+    name = args[0] if args else ""
+    if name not in names:
+        print(f"unknown agent {name!r}; one of {names}")
+        return 2
+    _store(held_file(root), sorted(held(root) | {name} if hold else held(root) - {name}))
+    if hold and session_state(root, name) == "busy":
+        bus.send((root, bus.ORCHESTRATOR), name, "you are paused: finish the step in hand, /sdlc:save and end your turn.")
+    print(f"{name} is paused" if hold else f"{name} is resumed; the next orchestrate --run may wake or launch it")
+    return 0
+
+
+def refuse_held(root: Path, name: str) -> int:
+    print(f"{name} is paused; run fleet.py resume {name} first")
+    return 2
+
+
 def active(root: Path) -> list[str]:
-    """Agents a broadcast may wake: not retired and not done. Done or retired agents never come back on a broadcast."""
-    gone = retired(root) | set(waves(root)["done"])
+    """Agents a broadcast may wake: not retired, held or done."""
+    gone = retired(root) | held(root) | set(waves(root)["done"])
     return [a["name"] for a in load_fleet(root)["agents"] if a["name"] not in gone]
 
 
@@ -499,7 +531,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     launched = set(_load(path, []))
     by_name = {a["name"]: a for a in fleet["agents"]}
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
-    started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root)]
+    started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root) | held(root)]
     ran = []
     for name in started:
         command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
@@ -552,7 +584,7 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
 def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], list[str]]:
     """Wake idle agents with unread messages, a landed merge dependency, a landed branch, or a session that stopped mid-brief."""
     woken, stalled = [], []
-    gone = retired(root)
+    gone = retired(root) | held(root)
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
@@ -622,7 +654,7 @@ def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
     titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
     ids = _load(sessions_file(root), {})
-    return {"epic": fleet["name"], "watcher": "alive" if watcher_alive(root) else "dead", "agents": [{**read_status(root, a), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+    return {"epic": fleet["name"], "watcher": "alive" if watcher_alive(root) else "dead", "agents": [{**read_status(root, a), "held": a["name"] in held(root), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
 
 
 def session_label(agent: str, sid: str | None, titles: dict) -> dict:
@@ -761,6 +793,8 @@ def wake(root: Path, args: list[str]) -> int:
     if args and args[0] in retired(root):
         print(f"{args[0]} is retired; it is not woken")
         return 2
+    if args and args[0] in held(root):
+        return refuse_held(root, args[0])
     text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, act on them and continue your brief."
     command = wake_command(root, args[0], text)
     print(command or f"no session found named {session_name(root, args[0])}; launch it first")
@@ -892,6 +926,8 @@ def reset(root: Path, args: list[str]) -> int:
         lost = unpushed(repo_dir(root, agent)) if repo_dir(root, agent).exists() else []
         print(json.dumps({"would_reset": agent["name"], "backup_branch_for": lost, "relaunch_on": agent["branch"]}, indent=2))
         return 0
+    if agent["name"] in held(root):
+        return refuse_held(root, agent["name"])
     kept = reset_run(root, agent, fleet)
     print(json.dumps({"reset": agent["name"], "work_kept_on": kept}, indent=2))
     return relaunch(root, agent["name"])
@@ -900,6 +936,8 @@ def reset(root: Path, args: list[str]) -> int:
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:
     if cmd == "watch":
         return watch(root)
+    if cmd in ("pause", "resume"):
+        return pause(root, args, hold=cmd == "pause")
     if cmd == "reset":
         return reset(root, args)
     if cmd == "retire":
