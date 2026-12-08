@@ -14,6 +14,7 @@ import unittest
 import unittest.mock
 
 from test_fleet_slices import ROOT, bus, clone_dir, fleet, make_root
+from test_scripts import HERMETIC
 
 
 def watch_ticks(root, ticks: int) -> None:
@@ -96,7 +97,7 @@ class BusyAgentInbox(unittest.TestCase):
     """A busy agent gets no prompt, so a PostToolUse hook on Bash hands it the unread messages."""
 
     def hook(self, root, event: dict) -> str:
-        env = {**os.environ, "SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_NAME": "api"}
+        env = {**HERMETIC, "SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_NAME": "api"}
         return subprocess.run([sys.executable, str(ROOT / "scripts" / "bus.py"), "deliver"], input=json.dumps(event), env=env,
                               capture_output=True, text=True, check=True).stdout
 
@@ -194,7 +195,7 @@ class Pause(unittest.TestCase):
         sdlc = clone_dir(root)
         subprocess.run(["git", "init", "-q", str(sdlc.parent)], check=True)
         (sdlc / "plan.md").write_text("- Slice 1: x\n")
-        env = {**os.environ, "SDLC_AGENT_WORKSPACE": str(root / "api"), "SDLC_AGENT_NAME": "api", "SDLC_FLEET_ROOT": str(root)}
+        env = {**HERMETIC, "SDLC_AGENT_WORKSPACE": str(root / "api"), "SDLC_AGENT_NAME": "api", "SDLC_FLEET_ROOT": str(root)}
         stop = lambda: subprocess.run([sys.executable, str(ROOT / "scripts" / "stopgate.py")], input="{}", env=env, capture_output=True, text=True, check=True).stdout
         self.assertIn("block", stop())
         (sdlc / "nudged-at").unlink()
@@ -244,8 +245,7 @@ class CheckSlots(unittest.TestCase):
         sdlc = clone_dir(root)
         subprocess.run(["git", "init", "-q", str(sdlc.parent)], check=True)
         (sdlc / "stack.json").write_text(json.dumps({"commands": {"test": command}, "check": ["test"]}))
-        env = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
-        return root, sdlc.parent, {**env, "SDLC_FLEET_ROOT": str(root)}
+        return root, sdlc.parent, {**HERMETIC, "SDLC_FLEET_ROOT": str(root)}
 
     def check(self, repo, env):
         return subprocess.Popen([sys.executable, str(ROOT / "scripts" / "check.py")], cwd=repo, env=env, stdout=subprocess.PIPE, text=True)

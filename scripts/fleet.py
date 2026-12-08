@@ -163,7 +163,8 @@ def session_id(root: Path, name: str, listing: list[dict] | None = None) -> str 
     path = sessions_file(root)
     ids = _load(path, {})
     listing = listed_sessions() if listing is None else listing
-    rows = [r for r in listing if r.get("name") == session_name(root, name) and r.get("sessionId")]
+    wanted = session_name(root, name)
+    rows = [r for r in listing if r.get("name") == wanted and r.get("sessionId")]
     if not rows:
         return ids.get(name)  # the cache only stands in when claude cannot be listed
     newest = max(rows, key=lambda r: r.get("startedAt", 0))["sessionId"]  # a relaunch supersedes an older session of the same name
@@ -185,18 +186,20 @@ def alive(row: dict) -> bool:
         return False
 
 
+def row_of(listing: list[dict], sid: str | None) -> dict | None:
+    return next((r for r in listing if sid and r.get("sessionId") == sid), None)
+
+
 def session_row(root: Path, name: str) -> dict | None:
-    sid = session_id(root, name)
-    return next((r for r in listed_sessions() if sid and r.get("sessionId") == sid), None)
+    listing = listed_sessions()
+    return row_of(listing, session_id(root, name, listing))
 
 
-def session_state(root: Path, name: str) -> str:
+def session_state(root: Path, name: str, listing: list[dict] | None = None) -> str:
     """busy | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
-    row = session_row(root, name)
-    return row_state(row, None if row else session_id(root, name))
-
-
-def row_state(row: dict | None, sid: str | None) -> str:
+    listing = listed_sessions() if listing is None else listing
+    sid = session_id(root, name, listing)
+    row = row_of(listing, sid)
     if row is None:
         return "stopped" if sid else "absent"  # agent view may drop a finished session; its conversation still resumes
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
@@ -460,7 +463,7 @@ def prepare(root: Path, agent: dict, fleet: dict) -> str:
 def launch(root: Path, args: list[str]) -> int:
     fleet = load_fleet(root)
     if "--run" in args and args[0] in held(root):
-        return refuse_held(root, args[0])
+        return refuse_held(args[0])
     if args[0] == bus.ORCHESTRATOR:
         command = orchestrator_command(root, fleet)
     else:
@@ -484,6 +487,11 @@ def held_file(root: Path) -> Path:
 def held(root: Path) -> set[str]:
     """Paused agents: nothing wakes, launches or resets them until `resume`."""
     return set(_load(held_file(root), []))
+
+
+def parked(root: Path) -> set[str]:
+    """Agents no orchestrate step or broadcast may start or wake: retired or paused."""
+    return retired(root) | held(root)
 
 
 def known_agent(root: Path, args: list[str]) -> str | None:
@@ -516,14 +524,14 @@ def resume(root: Path, args: list[str]) -> int:
     return 0
 
 
-def refuse_held(root: Path, name: str) -> int:
+def refuse_held(name: str) -> int:
     print(f"{name} is paused; run fleet.py resume {name} first")
     return 2
 
 
 def active(root: Path) -> list[str]:
     """Agents a broadcast may wake: not retired, held or done."""
-    gone = retired(root) | held(root) | set(waves(root)["done"])
+    gone = parked(root) | set(waves(root)["done"])
     return [a["name"] for a in load_fleet(root)["agents"] if a["name"] not in gone]
 
 
@@ -552,8 +560,9 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
     by_name = {a["name"]: a for a in fleet["agents"]}
+    skip = parked(root)
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
-    started = [name for name in ready if (name not in launched or name in lost) and name not in retired(root) | held(root)]
+    started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
     for name in started:
         command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
@@ -606,7 +615,7 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
 def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], list[str]]:
     """Wake idle agents with unread messages, a landed merge dependency, a landed branch, or a session that stopped mid-brief."""
     woken, stalled = [], []
-    gone = retired(root) | held(root)
+    gone = parked(root)
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
@@ -825,7 +834,7 @@ def wake(root: Path, args: list[str]) -> int:
         print(f"{args[0]} is retired; it is not woken")
         return 2
     if args and args[0] in held(root):
-        return refuse_held(root, args[0])
+        return refuse_held(args[0])
     text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, act on them and continue your brief."
     command = wake_command(root, args[0], text)
     print(command or f"no session found named {session_name(root, args[0])}; launch it first")
@@ -846,10 +855,9 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
 
 def agent_row(root: Path, name: str, status: dict, listing: list[dict]) -> list[str]:
     """One table line: the session is found by its recorded id, so a retitled one still reads as its agent."""
-    sid = session_id(root, name, listing)
-    row = next((r for r in listing if sid and r.get("sessionId") == sid), None)
+    row = row_of(listing, session_id(root, name, listing))
     label = status.get("status", "-") + (" (paused)" if name in held(root) else "")
-    return [name, label, row_state(row, sid), ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
+    return [name, label, session_state(root, name, listing), ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
 
 
 def agents_table(root: Path) -> str:
@@ -913,10 +921,10 @@ def retire_run(root: Path, plan: dict) -> None:
 def retire(root: Path, args: list[str]) -> int:
     """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session and drop it from the agent view; the
     clone stays unless --delete-clone, which refuses while anything is unpushed; the fleet.json record stays for dependents."""
-    agent = next((a for a in load_fleet(root)["agents"] if args and a["name"] == args[0]), None)
-    if agent is None:
-        print(f"unknown agent; one of {[a['name'] for a in load_fleet(root)['agents']]}")
+    name = known_agent(root, args)
+    if name is None:
         return 2
+    agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
     status = read_status(root, agent)["status"]
     if status != "done" and "--force" not in args:
         print(f"{agent['name']} is {status}, not done; pass --force to retire it anyway")
@@ -966,17 +974,17 @@ def relaunch(root: Path, name: str) -> int:
 def reset(root: Path, args: list[str]) -> int:
     """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
-    fleet = load_fleet(root)
-    agent = next((a for a in fleet["agents"] if args and a["name"] == args[0]), None)
-    if agent is None:
-        print(f"unknown agent; one of {[a['name'] for a in fleet['agents']]}")
+    name = known_agent(root, args)
+    if name is None:
         return 2
+    fleet = load_fleet(root)
+    agent = next(a for a in fleet["agents"] if a["name"] == name)
     if "--run" not in args:
         lost = unpushed(repo_dir(root, agent)) if repo_dir(root, agent).exists() else []
         print(json.dumps({"would_reset": agent["name"], "backup_branch_for": lost, "relaunch_on": agent["branch"]}, indent=2))
         return 0
     if agent["name"] in held(root):
-        return refuse_held(root, agent["name"])
+        return refuse_held(agent["name"])
     kept = reset_run(root, agent, fleet)
     print(json.dumps({"reset": agent["name"], "work_kept_on": kept}, indent=2))
     return relaunch(root, agent["name"])

@@ -105,3 +105,11 @@ sequenceDiagram
 | a mistyped `check_slots` silently meaning unlimited | `slot_limit` | fixed: means 1, verified by test |
 | a waiting check can pass the Bash tool's timeout | check skill | deferred: documented, no queue |
 | waiters are not served in order | `check_slot` | deferred: fairness is out of scope |
+
+## Deferred after review
+
+| Pitfall | Where | State |
+|---|---|---|
+| `bus.py deliver` re-reads every outbox after each command, so cost grows with message history | `bus.inbox` | deferred: a per-sender cursor is its own change; outside a fleet the hook starts no Python |
+| `orchestrate` and `start_watch` take no lock against a concurrent run | `launch_new`, `start_watch` | deferred: predates this branch |
+| `status` reads cached session ids, `agents` looks them up live, so the two can differ | `status_report`, `agents_table` | deferred: merging the two reports changes `status` output |

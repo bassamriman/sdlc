@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+import fleet
 import state as st
 
 
@@ -71,10 +72,7 @@ HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check th
 
 def slot_limit(fleet_root: Path) -> int | None:
     """fleet.json "check_slots": None (unlimited) when unset; a value that is not a positive number tightens to one."""
-    try:
-        value = json.loads((fleet_root / ".sdlc" / "fleet.json").read_text()).get("check_slots")
-    except (OSError, ValueError):
-        return None
+    value = fleet._load(fleet_root / ".sdlc" / "fleet.json", {}).get("check_slots")
     if value is None:
         return None
     return value if type(value) is int and value > 0 else 1
