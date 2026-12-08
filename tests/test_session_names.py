@@ -116,5 +116,18 @@ class Rename(unittest.TestCase):
         wake.assert_not_called()
 
 
+class Docs(unittest.TestCase):
+    def test_the_reference_names_the_cause_and_the_remedy(self) -> None:
+        text = (ROOT / "skills" / "fleet" / "references" / "fleet.md").read_text()
+        self.assertIn("fleet.py rename", text)
+        self.assertIn("job record", text)
+        self.assertNotIn("nothing can rename a session after launch", text)
+
+    def test_the_sessions_skill_points_at_rename_and_stays_short(self) -> None:
+        text = (ROOT / "skills" / "sessions" / "SKILL.md").read_text()
+        self.assertIn("rename <agent>", text)
+        self.assertLess(len(text.splitlines()), 30)
+
+
 if __name__ == "__main__":
     unittest.main()

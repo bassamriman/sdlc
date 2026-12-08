@@ -14,6 +14,8 @@ nothing saved: no `--name`, `--plugin-dir`, `--add-dir`, `--effort` or `--permis
 | stop, resume with `--name` (record exists) | forks a copy; the original is unchanged |
 | stop, `claude rm`, resume with `--name` | same id, name back, `nameSource: user` |
 
+The operator-facing version of this, with the upstream limit, is in `skills/fleet/references/fleet.md`.
+
 ## Flow: wake
 
 ```mermaid
