@@ -1,6 +1,7 @@
 """The feedback loop closes itself: failures, fleet prompts, resolved feedback, windows, mission metrics, version drift."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import sys
@@ -83,6 +84,47 @@ class ResolvedFeedbackTests(unittest.TestCase):
         self.assertEqual([f["kind"] for f in reflect.read("feedback")], ["feedback", "resolution"])
         self.assertEqual(self.listed(show_all=True)[0]["resolved_by"], "abc1234")
         self.assertEqual(len(self.listed(show_all=True)), 1)
+
+
+def stamp(days_ago: float) -> str:
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_ago)).isoformat(timespec="seconds")
+
+
+class WindowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = Path(tempfile.mkdtemp())
+        patch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": str(self.data)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write(self, rows: list[dict]) -> None:
+        (self.data / "usage.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_the_window_is_in_days_not_in_records(self) -> None:
+        self.write([{"kind": "cmd", "ts": stamp(d), "sig": f"c{d}"} for d in (30, 8, 2, 1, 0.1)])
+        self.assertEqual([r["sig"] for r in reflect.read("usage", days=3)], ["c2", "c1", "c0.1"])
+        self.assertEqual(len(reflect.read("usage", days=60)), 5, "a wide window is not cut at the old 5,000 record tail")
+
+    def test_the_default_window_is_a_week(self) -> None:
+        self.write([{"kind": "cmd", "ts": stamp(d), "sig": "x"} for d in (20, 3)])
+        with unittest.mock.patch.object(sys, "argv", ["reflect.py"]), unittest.mock.patch("builtins.print") as shown:
+            reflect.main()
+        self.assertEqual(json.loads(shown.call_args[0][0])["window"]["records"], 1)
+
+    def test_summary_splits_by_fleet_cwd(self) -> None:
+        rows = [{"kind": "skill", "skill": "sdlc:save", "ts": stamp(0), "cwd": "atlas", "by": "model", "ok": True},
+                {"kind": "skill", "skill": "sdlc:save", "ts": stamp(0), "cwd": "atlas", "by": "model", "ok": False},
+                {"kind": "intent", "text": "go", "ts": stamp(0), "cwd": "atlas", "by": "human"},
+                {"kind": "intent", "text": "Fleet: x", "ts": stamp(0), "cwd": "atlas", "by": "fleet"},
+                {"kind": "cmd", "sig": "git status", "ts": stamp(0), "cwd": "sdlc", "by": "model", "ok": True}]
+        fleets = reflect.summary(rows, [])["fleets"]
+        self.assertEqual(fleets["atlas"], {"records": 4, "human": 1, "fleet": 1, "model": 2, "failures": 1, "skills": [["sdlc:save", 2]]})
+        self.assertEqual(fleets["sdlc"]["records"], 1)
+
+    def test_a_fleet_filter_keeps_only_its_rows(self) -> None:
+        rows = [{"kind": "cmd", "ts": stamp(0), "cwd": "a", "sig": "x"}, {"kind": "cmd", "ts": stamp(0), "cwd": "b", "sig": "y"}]
+        self.assertEqual([r["cwd"] for r in reflect.only_fleet(rows, "b")], ["b"])
+        self.assertEqual(len(reflect.only_fleet(rows, None)), 2)
 
 
 if __name__ == "__main__":

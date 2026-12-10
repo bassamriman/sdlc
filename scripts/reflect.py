@@ -11,25 +11,41 @@ from pathlib import Path
 
 import record
 
-TAIL, TOP, REPEAT_SECONDS = 5000, 15, 120
+DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
 HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
 
 
-def read(log: str, tail: int | None = TAIL) -> list[dict]:
+def read(log: str, days: float | None = None) -> list[dict]:
+    """Rows of one log from the last `days` days (all of them when None, which is how feedback is read, an old open entry still counts)."""
     try:
         lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()
-        lines = lines[-tail:] if tail else lines
     except OSError:
         return []
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)) if days is not None else None
     rows = []
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if well_formed(row):
+        if well_formed(row) and (since is None or dt.datetime.fromisoformat(row["ts"]) >= since):
             rows.append(row)
     return rows
+
+
+def only_fleet(rows: list[dict], fleet: str | None) -> list[dict]:
+    return rows if fleet is None else [r for r in rows if r.get("cwd") == fleet]
+
+
+def by_fleet(rows: list[dict]) -> dict:
+    """One block per working folder (a fleet's clones share a project name), so a busy fleet cannot drown the others."""
+    out: dict = {}
+    for cwd in sorted({r["cwd"] for r in rows if isinstance(r.get("cwd"), str)}):
+        mine = [r for r in rows if r.get("cwd") == cwd]
+        who = Counter(r.get("by") for r in mine)
+        out[cwd] = {"records": len(mine), "human": who["human"], "fleet": who["fleet"], "model": who["model"],
+                    "failures": sum(1 for r in mine if r.get("ok") is False), "skills": [list(x) for x in Counter(skill_names(mine)).most_common(5)]}
+    return out
 
 
 def well_formed(row: object) -> bool:
@@ -121,16 +137,23 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), sh
         "intents_without_skill": unresolved_intents(rows),
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
+        "fleets": by_fleet(rows),
         "feedback": feedback_view(feedback, show_all),
     }
 
 
+def option(name: str, default: str | None) -> str | None:
+    args = sys.argv[1:]
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+
+
 def main() -> int:
-    rows, feedback, hooks = read("usage"), read("feedback", tail=None), read("hooks")
+    days, fleet = float(option("--days", str(DAYS))), option("--fleet", None)
+    rows, feedback, hooks = only_fleet(read("usage", days), fleet), read("feedback", None), read("hooks", days)
     if not rows and not feedback and not hooks:
-        print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while"}))
+        print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))
         return 0
-    print(json.dumps(summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:]), indent=2))
+    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:])}, indent=2))
     return 0
 
 

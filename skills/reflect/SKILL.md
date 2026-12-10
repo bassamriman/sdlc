@@ -6,7 +6,7 @@ allowed-tools: Bash(python3:*), Read
 model: sonnet
 effort: low
 ---
-Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reflect.py"` and reason from its JSON only; do not read the raw logs. If it says insufficient data, say so and stop. Also suggest the user runs `/skill-doctor` for the built-in context-cost view; do not duplicate it.
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reflect.py"` (last 7 days; `--days N` widens it, `--fleet <folder>` keeps one project's rows; `fleets` in the JSON splits every project) and reason from its JSON only; do not read the raw logs. If it says insufficient data, say so and stop. Also suggest the user runs `/skill-doctor` for the built-in context-cost view; do not duplicate it.
 
 Pattern to mechanic:
 - feedback entry: only open ones are listed (pass `--all` to the script to see resolved ones with their `resolved_by`); top of the list, verbatim, with the change it implies.

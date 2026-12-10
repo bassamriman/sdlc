@@ -53,3 +53,21 @@ reflect lists open entries by default and reads the whole feedback log (an open 
 |---|---|---|
 | feedback was read through the 5,000-row tail, so old open entries could drop out | scripts/reflect.py read() | fixed, verified |
 | resolving an unknown id would write an orphan row | scripts/record.py resolve() | fixed, verified |
+
+## Window and fleet split
+
+```mermaid
+flowchart LR
+  U[usage.jsonl] -->|ts within --days, default 7| W[rows]
+  W -->|--fleet cwd| F[rows of one project]
+  F --> S[summary: skills, failures, by_fleet per cwd]
+  FB[feedback.jsonl] -->|never windowed| S
+```
+
+`read(log, days=None)` windows by timestamp, not row count (5,000 rows were about two days of fleet traffic); `main` applies the 7-day default.
+"Fleet" is the row's `cwd` basename, the project a fleet works in; rows from before this branch have no agent field, only cwd.
+
+| Pitfall | Where | Status |
+|---|---|---|
+| a 5,000 row tail hid everything but the busiest fleet's last two days | scripts/reflect.py read() | fixed, verified |
+| the default window sits in main, not read(), so existing reflect tests with fixed old timestamps keep their meaning | scripts/reflect.py | by design |
