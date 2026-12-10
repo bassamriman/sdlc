@@ -104,6 +104,14 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
         return True
 
 
+RECORD_WRITE = re.compile(r"\b(checked_hash|reviewed_head|reviewed_tree)\b|state\.py\W+(reviewed|mark-checked)\b|(>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b)[^|;&]*\.sdlc/state\.json")
+
+
+def forges_record(command: str) -> bool:
+    """check.py records a green tree and the reviewer hook records a review; a command that names either record is a forgery attempt."""
+    return bool(RECORD_WRITE.search(command))
+
+
 def review_missing(command: str, cwd: str | None) -> bool:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (state.py reviewed)."""
     pr = PR_ACTION.search(command)
@@ -111,8 +119,9 @@ def review_missing(command: str, cwd: str | None) -> bool:
         return False
     if OTHER_HEAD.search(command[pr.end():]) or MOVES_HEAD.search(command):
         return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
-    reviewed, head = st.load(cwd).get("reviewed_head"), st.head_sha(cwd)
-    return not reviewed or not head or reviewed != head
+    state, head = st.load(cwd), st.head_sha(cwd)
+    reviewed = state.get("reviewed_head")
+    return not reviewed or not head or reviewed != head or state.get("reviewed_tree") != st.tree_hash(cwd)
 
 
 def fleet_gate(command: str) -> str | None:
@@ -149,11 +158,14 @@ def confirmations(command: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or not RELEVANT.search(command):
+    if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command)):
         return 0
     if commit_blocked(command, event.get("cwd")):
         print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
         return 2
+    if forges_record(command):
+        decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
+        return 0
     if review_missing(command, event.get("cwd")):
         decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
         return 0

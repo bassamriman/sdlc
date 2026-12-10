@@ -130,7 +130,7 @@ def main() -> int:
         green = run_checks(stack, root) and perf.gate(stack, root)
     if not green:
         return 1
-    st.main(["state.py", "mark-checked"])
+    st.mark_checked()
     print("GREEN: tree recorded, commit is unblocked")
     print(f"commit record template: {RECORD}")
     return 0

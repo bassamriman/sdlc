@@ -12,7 +12,7 @@ effort: low
 4. Run `/simplify` if installed, then `/sdlc:check` again if anything changed.
 5. List untested branches in the diff, max 3 lines.
 6. In a fleet session, run `/sdlc:why` once over the whole branch here (written to `.sdlc/why.md`), since slices skipped it.
-7. Last, after the final commit (fixes included): `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" reviewed`, so the `review=require` gate lets `gh pr create` through for this HEAD; any later commit needs a fresh `/sdlc:review`.
+7. The review record is written by the SubagentStop hook when a reviewer finishes, bound to HEAD and the tree; never write it yourself (guard denies it). After fixes are committed, run one reviewer over the fix commits so the `review=require` gate sees this HEAD reviewed.
 
 Output, hard cap 11 lines:
 - What changed and why, in two sentences; if a brief-mode diagram exists, say which of its pitfalls you fixed and which you left, and why.

@@ -20,6 +20,6 @@ Range: `$ARGUMENTS` if given, else `git diff <base_sha from .sdlc/state.json>`, 
 5. Sweep (unless `--no-sweep`): a finding is a pattern, not a line. For each surviving BLOCKER or MAJOR derive the search (the construct, API or name involved) and Grep the whole repo, not only the diff; sibling sites join the same finding as extra `file:line`s. Fix all sites or none, never one.
 6. Apply surviving BLOCKERs and MAJORs only when asked or when called from `/sdlc:wrap`; otherwise present the list.
 
-Last, after any fixes are committed (from `/sdlc:wrap`, wrap does this as its step 7 instead): `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" reviewed` records the reviewed HEAD; with the `review=require` gate, `gh pr create` is denied unless that record equals HEAD.
+Last: the review record is written by the SubagentStop hook (reviewrec.py) when a reviewer finishes, bound to HEAD and the tree, and never by you. After fixes are committed, run one reviewer over the fix commits; with `review=require`, `gh pr create` is denied unless the record equals HEAD and the tree.
 
 Output, max 15 lines: lens x slice matrix (agents run, findings each, refuted count), then the merged list. Next: fix, `/sdlc:check`, then `/sdlc:wrap` or `/sdlc:pr open`.

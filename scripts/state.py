@@ -140,11 +140,21 @@ TRANSITIONS = {
     "stop": lambda s, a: {k: v for k, v in s.items() if k not in TIMEBOX_KEYS},
     "phase": lambda s, a: {**s, "phase": a[0]},
     "base": lambda s, a: record_base(s),
-    "set": lambda s, a: {**s, a[0]: a[1]},
+    "set": lambda s, a: s if a[0] in RECORDS else {**s, a[0]: a[1]},
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
-    "reviewed": lambda s, a: {**s, "reviewed_head": head_sha()},
-    "mark-checked": lambda s, a: {**s, "checked_hash": tree_hash()},
 }
+
+RECORDS = ("checked_hash", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
+
+
+def mark_checked(cwd: str | None = None) -> None:
+    """Called by check.py once every command passed on this exact tree."""
+    save({**load(cwd), "checked_hash": tree_hash(cwd)}, cwd)
+
+
+def record_review(cwd: str | None = None) -> None:
+    """Called by the SubagentStop hook (reviewrec.py) when a reviewer finishes: bound to HEAD and the uncommitted tree."""
+    save({**load(cwd), "reviewed_head": head_sha(cwd), "reviewed_tree": tree_hash(cwd)}, cwd)
 
 
 def main(argv: list[str]) -> int:
