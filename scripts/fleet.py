@@ -502,6 +502,7 @@ def init(fleet_path: Path, root: Path | None = None) -> dict:
     report = {a["name"]: prepare(root, a, fleet) for a in fleet["agents"]}
     trust = [str(repo_dir(root, a)) for a in fleet["agents"] if report[a["name"]] == "cloned"] + [str(root / bus.ORCHESTRATOR), str(shared_dir(root))]  # --add-dir refuses an untrusted folder
     return {"root": str(root), "agents": report, "resources": {"path": str(shared_dir(root)), "seeded": seeded},
+            "trust_fleet": f"cd {shlex.quote(str(root))} && claude",  # one command first: Claude Code looks up the folder tree for a trusted ancestor
             "trust_once": [f"cd {shlex.quote(p)} && claude" for p in trust]}
 
 

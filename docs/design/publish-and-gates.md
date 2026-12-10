@@ -63,3 +63,6 @@ stateDiagram-v2
     PushRule --> Always: re-run with push=ask (rule removed, owner rules kept)
 ```
 Pitfall: hook denials (force-push, isolation) beat allow rules, so pre-approval never loosens them (deferred: not verified against a live Claude Code permission prompt).
+
+## Flow: trust
+`fleet init` -> prints `trust_fleet` (root) then `trust_once` (each clone, orchestrator, resources). The inheritance answer is unverified (see fleet.md "Trust once per fleet"); the fallback is the per-folder list, so nothing depends on it.

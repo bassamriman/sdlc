@@ -168,5 +168,20 @@ class AllowRules(unittest.TestCase):
         self.assertEqual(len(allow), len(set(allow)))
 
 
+class TrustOnce(unittest.TestCase):
+    def test_init_prints_one_trust_command_for_the_fleet_root_and_keeps_the_per_clone_fallback(self) -> None:
+        import fleet
+        from test_fleet_slices import make_root
+        root = make_root()
+        with unittest.mock.patch.object(fleet, "prepare", return_value="cloned"):
+            out = fleet.init(root / ".sdlc" / "fleet.json", root)
+        self.assertEqual(out["trust_fleet"], f"cd {root} && claude")
+        self.assertIn(f"cd {root / 'api' / 'api'} && claude", out["trust_once"])
+
+    def test_the_trust_answer_is_documented(self) -> None:
+        text = (Path(__file__).resolve().parent.parent / "skills" / "fleet" / "references" / "fleet.md").read_text()
+        self.assertIn("Trust once per fleet", text)
+
+
 if __name__ == "__main__":
     unittest.main()
