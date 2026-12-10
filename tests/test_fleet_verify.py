@@ -38,18 +38,21 @@ class LaunchKeepsOpenSessions(unittest.TestCase):
 class DoneWithOpenFollowUp(unittest.TestCase):
     """12-05: an epic read done while an agent's follow-up PR was open."""
 
-    def status(self, *, merged: bool, pr: str | None = PR) -> str:
+    def status(self, *, merged: bool, pr: str | None = PR, closed: bool = False) -> str:
         root = make_root()
         d = clone_dir(root)
         (d / "context.md").write_text("**Status**: done\n")
         if pr:
             (d / "state.json").write_text(json.dumps({"pr_url": pr}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=merged):
+        with unittest.mock.patch.object(fleet, "pr_is_open", return_value=not merged and not closed):
             return fleet.read_status(root, agent)["status"]
 
     def test_done_with_an_unmerged_follow_up_pr_is_pr_open(self) -> None:
         self.assertEqual(self.status(merged=False), "pr-open")
+
+    def test_done_with_a_closed_unmerged_pr_stays_done(self) -> None:
+        self.assertEqual(self.status(merged=False, closed=True), "done")
 
     def test_done_with_its_pr_merged_stays_done(self) -> None:
         self.assertEqual(self.status(merged=True), "done")

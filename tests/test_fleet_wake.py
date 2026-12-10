@@ -70,12 +70,21 @@ class StuckBusy(unittest.TestCase):
             self.assertFalse(fleet.wake_now(root, "api", "go"))
         ran.assert_not_called()
 
-    def test_broadcast_wake_reaches_a_stuck_session(self) -> None:
+    def test_broadcast_wake_leaves_a_stuck_session_alone(self) -> None:
         root = make_root()
         with unittest.mock.patch.object(fleet, "session_state", return_value="stuck"), \
                 unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake, \
                 unittest.mock.patch.object(fleet, "active", return_value=["api"]):
-            self.assertEqual(fleet.wake_active(root, run=True), {"woken": ["api"]})
+            self.assertEqual(fleet.wake_active(root, run=True), {"woken": []})
+        wake.assert_not_called()
+
+    def test_a_targeted_wake_with_a_reason_reaches_a_stuck_session(self) -> None:
+        root = make_root()
+        current = {"running": [{"name": "api", "status": "pr-open", "cannot_land_until": []}]}
+        with unittest.mock.patch.object(fleet, "session_state", return_value="stuck"), \
+                unittest.mock.patch.object(fleet, "wake_reasons", return_value=["x"]), \
+                unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+            self.assertEqual(fleet.wake_waiting(root, current, run=True), (["api"], []))
         wake.assert_called_once()
 
 

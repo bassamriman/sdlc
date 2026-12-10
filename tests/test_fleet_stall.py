@@ -45,6 +45,17 @@ class StallAlarm(unittest.TestCase):
     def test_a_session_without_a_job_record_is_not_a_stall(self) -> None:
         self.assertEqual(self.alarms(waiting_row(), None), [])
 
+    def test_an_empty_listing_tells_nobody_and_forgets_nothing(self) -> None:
+        root = make_root()
+        self.alarms(waiting_row(), 700, root=root)
+        said = self.alarms(waiting_row(), 700, root=root)  # already told
+        with unittest.mock.patch.object(fleet, "active", return_value=["api"]):
+            self.assertEqual(fleet.stall_alarms(root, []), [])
+        self.assertEqual((said, self.alarms(waiting_row(), 700, root=root)), ([], []))
+
+    def test_a_row_without_ids_has_no_quiet_time(self) -> None:
+        self.assertIsNone(fleet.quiet_seconds({"sessionId": None}))
+
     def test_the_watcher_tick_checks_for_stalls(self) -> None:
         root = make_root()
         with unittest.mock.patch.object(fleet, "stall_alarms") as alarms, \

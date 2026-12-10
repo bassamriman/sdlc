@@ -71,7 +71,7 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
     if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
-    if hooked and status == "done" and repo.exists() and not merged_on_github(repo, agent, pr):
+    if hooked and status == "done" and repo.exists() and pr_is_open(repo, pr):
         status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
@@ -103,6 +103,11 @@ def gh_out(repo: Path, *args: str) -> str:
         return subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True, timeout=20).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def pr_is_open(repo: Path, pr: str) -> bool:
+    """OPEN only: a closed or merged PR, or a gh failure, leaves the agent's saved status alone."""
+    return gh_out(repo, "pr", "view", pr, "--json", "state", "-q", ".state") == "OPEN"
 
 
 def pr_merged_by_url(repo: Path, pr: str) -> bool:
@@ -198,7 +203,8 @@ def session_row(root: Path, name: str) -> dict | None:
 
 
 STUCK_SECONDS = 600
-WAKEABLE = ("idle", "stopped", "stuck")
+WAKEABLE = ("idle", "stopped")  # broadcasts and the orchestrator nudge never cut off a long silent tool run
+RECOVERABLE = WAKEABLE + ("stuck",)  # a targeted wake may stop and resume a stuck session
 
 
 def jobs_dir() -> Path:
@@ -207,7 +213,10 @@ def jobs_dir() -> Path:
 
 def quiet_seconds(row: dict) -> float | None:
     """Seconds since the session's job record last changed; None when it has no record (then nothing proves it stuck)."""
-    record = jobs_dir() / str(row.get("id") or str(row.get("sessionId", ""))[:8])
+    key = row.get("id") or str(row.get("sessionId") or "")[:8]
+    if not key:
+        return None
+    record = jobs_dir() / str(key)
     try:
         return time.time() - max(f.stat().st_mtime for f in record.iterdir() if f.is_file())
     except (OSError, ValueError):
@@ -774,11 +783,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
-        if entry["status"] == "in-progress" and not reasons and state in WAKEABLE:
+        if entry["status"] == "in-progress" and not reasons and state in RECOVERABLE:
             reasons.append("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason")
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
-        if reasons and state in WAKEABLE and (wake_now(root, name, text) if run else True):
+        if reasons and state in RECOVERABLE and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return woken, stalled
 
@@ -901,11 +910,16 @@ def tell_owner(root: Path, text: str) -> None:
     bus.send((root, bus.ORCHESTRATOR), bus.ORCHESTRATOR, text)
     if shutil.which("osascript"):
         script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
-        subprocess.run(["osascript", "-e", script], capture_output=True)
+        try:
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # the log and the inbox already carry it
 
 
 def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
     """Tell the owner once about each agent that has waited on a human (permission, trust, a question) for over STALL_SECONDS."""
+    if not listing:  # claude could not be listed: tell nobody and forget nothing
+        return []
     path = root / bus.ORCHESTRATOR / "stalls.json"
     told = _load(path, {})
     sent = []
