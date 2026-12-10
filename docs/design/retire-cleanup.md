@@ -7,3 +7,11 @@ Problem (feedback 2026-12-08): 36 GB of `node_modules` across 52 retired clones 
 - List: `fleet.json "clean"` (list of names) else `CLEAN_DEFAULT`; a malformed value falls back to the default.
 - `retire --run` cleans a kept clone; the plan shows `freed` before running. `prune` cleans every retired agent's clone each time (idempotent), so the orchestrate step keeps the machine tidy. Active agents are never touched.
 - Rejected: deleting by `git clean -fdX` (would remove ignored files that are work, e.g. `.env`).
+
+## Slice 2: work already on the base
+`--delete-clone` refused any commit on no remote branch, so a squash- or rebase-merged branch (whose commits never reach a remote ref) blocked deletion.
+`unpushed(repo, base)` now checks each local branch with `landed_on`:
+- rebase merge: `git cherry origin/<base> <branch>` shows no `+` line (every commit has a patch-equal commit on the base);
+- squash merge: every file changed since the merge-base is byte-identical on `origin/<base>`.
+Fail closed: no `origin/<base>` ref, files changed on the base afterwards (multi-commit squash), or any uncommitted file keeps the refusal. Callers other than `retire` pass no base, so `reset` and the rest behave as before.
+Pitfall (deferred): the check uses the local view of `origin/<base>`; the operator fetches first (documented).

@@ -80,5 +80,73 @@ class Leftovers(unittest.TestCase):
         self.assertFalse((repo / "node_modules").exists())
 
 
+def origin_with_main(root):
+    """A clone whose origin/main exists, and a feature branch with one commit not on any remote."""
+    repo = clone_dir(root).parent
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("1\n")
+    git(repo, "add", "a.txt")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "main")
+    git(repo, "checkout", "-q", "-b", "f")
+    (repo / "b.txt").write_text("work\n")
+    git(repo, "add", "b.txt")
+    git(repo, "commit", "-qm", "feature")
+    return repo
+
+
+class AlreadyOnBase(unittest.TestCase):
+    def plan(self, root):
+        return fleet.retire_plan(root, fleet.load_fleet(root)["agents"][0], ["--delete-clone"])
+
+    def test_unmerged_work_is_still_refused(self) -> None:
+        root = make_root()
+        origin_with_main(root)
+        plan = self.plan(root)
+        self.assertEqual(len(plan["unpushed"]), 1)
+        self.assertEqual(plan["clone"], "kept")
+
+    def test_a_squash_merge_counts_as_landed(self) -> None:
+        root = make_root()
+        repo = origin_with_main(root)
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "--squash", "f")
+        git(repo, "commit", "-qm", "squashed (#1)")
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(repo, "checkout", "-q", "f")
+        plan = self.plan(root)
+        self.assertEqual(plan["unpushed"], [])
+        self.assertNotEqual(plan["clone"], "kept")
+
+    def test_a_rebase_merge_counts_as_landed(self) -> None:
+        root = make_root()
+        repo = origin_with_main(root)
+        git(repo, "checkout", "-q", "main")
+        (repo / "c.txt").write_text("other\n")
+        git(repo, "add", "c.txt")
+        git(repo, "commit", "-qm", "someone else")
+        git(repo, "cherry-pick", "f")
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(repo, "checkout", "-q", "f")
+        self.assertEqual(self.plan(root)["unpushed"], [])
+
+    def test_work_changed_on_base_afterwards_fails_closed_and_so_do_uncommitted_files(self) -> None:
+        root = make_root()
+        repo = origin_with_main(root)
+        (repo / "d.txt").write_text("more\n")  # two commits, so the squash is not patch-equal to either
+        git(repo, "add", "d.txt")
+        git(repo, "commit", "-qm", "feature 2")
+        git(repo, "checkout", "-q", "main")
+        git(repo, "merge", "--squash", "f")
+        git(repo, "commit", "-qm", "squashed")
+        (repo / "b.txt").write_text("changed later\n")
+        git(repo, "commit", "-qam", "later")
+        git(repo, "update-ref", "refs/remotes/origin/main", "main")
+        git(repo, "checkout", "-q", "f")
+        self.assertEqual(len(self.plan(root)["unpushed"]), 2, "cannot prove it landed")
+        (repo / "wip.txt").write_text("x")
+        self.assertIn("?? wip.txt", self.plan(root)["unpushed"])
+
+
 if __name__ == "__main__":
     unittest.main()

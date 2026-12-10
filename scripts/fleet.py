@@ -960,15 +960,36 @@ def ide(root: Path, args: list[str]) -> int:
     return subprocess.call([sys.executable, str(Path(__file__).with_name("ide.py")), target] + [a for a in args[1:] if a == "--print"])
 
 
-def unpushed(repo: Path) -> list[str]:
-    """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch."""
-    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()
-    return [line for line in (git("status", "--porcelain").splitlines() + git("log", "--oneline", "--branches", "--not", "--remotes").splitlines()) if line]
+def git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout.strip()
+
+
+def landed_on(repo: Path, branch: str, base: str) -> bool:
+    """True only when the branch's work is provably on the remote base: every commit has a patch-equal commit there (rebase
+    merge), or each file the branch changed is byte-identical on the base (squash merge). Anything unproven is not landed."""
+    if not git_out(repo, "rev-parse", "--verify", "-q", base):
+        return False
+    if not any(line.startswith("+") for line in git_out(repo, "cherry", base, branch).splitlines()):
+        return True
+    point = git_out(repo, "merge-base", base, branch)
+    files = git_out(repo, "diff", "--name-only", point, branch).splitlines()
+    return bool(point and files) and subprocess.run(["git", "-C", str(repo), "diff", "--quiet", base, branch, "--", *files]).returncode == 0
+
+
+def unpushed(repo: Path, base: str | None = None) -> list[str]:
+    """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
+    branches whose work already landed on origin/<base> through a squash or rebase merge."""
+    lost = git_out(repo, "status", "--porcelain").splitlines()
+    for branch in git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
+        commits = git_out(repo, "log", "--oneline", branch, "--not", "--remotes").splitlines()
+        if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
+            lost += commits
+    return list(dict.fromkeys(lost))
 
 
 def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
     repo, sid = repo_dir(root, agent), session_id(root, agent["name"])
-    lost = unpushed(repo) if repo.exists() and "--delete-clone" in args else []
+    lost = unpushed(repo, load_fleet(root).get("base")) if repo.exists() and "--delete-clone" in args else []
     keep = "--delete-clone" not in args or bool(lost)
     size = clean_clone(repo, clean_names(root), run=False) if keep else {"freed_bytes": tree_bytes(repo.parent) if repo.exists() else 0}
     return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost,
