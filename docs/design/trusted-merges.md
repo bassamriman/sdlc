@@ -32,7 +32,11 @@ Pitfalls:
 | Hazard | Where | Status |
 |---|---|---|
 | `python -c` calling state.mark_checked, or editing state.json with checked_base | scripts/guard.py RECORD_WRITE | fixed in review: patterns built from state.RECORDS, function names denied; naming a key in grep, a commit message or a test filter stays allowed |
-| A determined shell trick (variable-built key names) can still write state.json | scripts/guard.py RECORD_WRITE | deferred: regex guard, not a signature; signing is out of scope |
+| `python -c` calling state.mark_checked (also aliased), a forged payload piped to reviewrec.py, edits naming checked_base | scripts/guard.py RECORD_WRITE, CODE_FORGE | fixed in review: patterns built from state.RECORDS; direct reviewrec.py runs and any python/node/perl code naming state, .sdlc or a record key are denied; grep, commit messages and test filters stay allowed |
+| A computed path or split string can still write state.json | scripts/guard.py | deferred: regex guard, not a signature; an HMAC needs a key outside a same-user agent's reach; raised with the orchestrator |
+| isolate.py's write-target scan misses a bare relative `.sdlc/state.json` | scripts/isolate.py RELATIVE | deferred: guard.py covers the write shapes; Write and Edit are protected |
+| A reviewer told to reply OK still records a review | scripts/reviewrec.py | deferred: needs a verdict format in the reviewer's final message, unverified in the hook payload |
+| Rebase order resent every step while the agent was busy | scripts/fleet.py order_rebase | fixed: message once per tip, only the wake retried |
 | isolate.py's write-target scan misses a bare relative `.sdlc/state.json` | scripts/isolate.py RELATIVE | deferred: guard.py covers the write shapes; Write and Edit are protected |
 | A reviewer told to reply OK still records a review | scripts/reviewrec.py | deferred: needs a verdict format in the reviewer's final message, unverified in the hook payload |
 | Any finished reviewer (a refuter too) records the review, not only a clean one | scripts/reviewrec.py | deferred: the hook sees no verdict; a fix commit moves HEAD and needs a new reviewer |

@@ -92,12 +92,15 @@ class RecordsAreNotWritableByTheAgent(Repo):
     def test_review_found_bypasses_are_denied(self) -> None:
         for command in ('python3 -c "import state; state.mark_checked()"', 'python3 -c "import state; state.record_review()"',
                         "python3 -c \"import json;p='.sdlc/state.json';d=json.load(open(p));d['checked_base']='x';json.dump(d,open(p,'w'))\"",
-                        "cp /tmp/forged .sdlc/state.json", "tee .sdlc/state.json < /tmp/forged"):
+                        "cp /tmp/forged .sdlc/state.json", "tee .sdlc/state.json < /tmp/forged", "python3 -c \"import state as s; s.mark_checked()\"",
+                        "echo '{\"agent_type\":\"reviewer\"}' | python3 scripts/reviewrec.py", "cd .sdlc && echo {} > state.json", "mv /tmp/state.json .sdlc/",
+                        "python3 -c \"p='.sdlc/state'+'.json'; d={}; d['checked_'+'hash']=1; open(p,'w').write(str(d))\""):
             self.assertEqual(self.guard(command), "deny", command)
 
     def test_reading_state_and_naming_a_key_in_other_work_is_allowed(self) -> None:
         for command in ("cat .sdlc/state.json", "jq .reviewed_head .sdlc/state.json", "cp .sdlc/state.json /tmp/x", "grep -n checked_hash scripts/state.py",
-                        'git commit -m "bind reviewed_tree"', "python3 -m pytest tests/test_trust.py -k reviewed_head"):
+                        'git commit -m "bind reviewed_tree"', "python3 -m pytest tests/test_trust.py -k reviewed_head",
+                        "grep -rn state.mark_checked scripts", 'git commit -m "call state.record_review from hook"', 'grep -rn "from state import" scripts'):
             self.assertEqual(self.guard(command), "allow", command)
 
     def test_check_records_the_green_tree(self) -> None:
@@ -158,6 +161,9 @@ class BehindBaseOrdersTheRebase(unittest.TestCase):
         self.assertEqual((first, again, moved), (["api"], [], ["api"]))
         self.assertEqual(send.call_count, 2)
         self.assertEqual(wake.call_count, 2)
+        with unittest.mock.patch.object(fleet.bus, "send") as send, unittest.mock.patch.object(fleet, "wake_now", side_effect=[False, True]):
+            self.assertEqual([fleet.order_rebase(root, behind, "busy1", run=True), fleet.order_rebase(root, behind, "busy1", run=True)], [[], ["api"]])
+        self.assertEqual(send.call_count, 1)  # told once; only the wake was retried
         self.assertIn("/sdlc:check", send.call_args[0][2])
 
 

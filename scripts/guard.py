@@ -106,20 +106,21 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
 
 
 KEYS = "|".join(st.RECORDS)
-STATE_FILE = r"\S*\.sdlc/state\.json"
+STATE_FILE = r"\S*state\.json"
 RECORD_WRITE = re.compile(
     rf"state\.py\W+(?:(?:set|unset)\W+(?:{KEYS})\b|reviewed\b|mark-checked\b)"  # the CLI forms
-    rf"|\bstate\.(?:mark_checked|record_review)\b|\bfrom\s+state\s+import\b"  # the functions only check.py and the hook call
+    r"|\breviewrec\.py\b"  # the hook runs it, never a command: its payload is whatever stdin says
     rf"|(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?{STATE_FILE}"  # a redirect or tee into the file
-    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*state\.json|\b(?:cp|mv|install|ln)\b[^|;&]*state\.json[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file as destination
+    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*state\.json|\b(?:cp|mv|install|ln)\b[^|;&]*(?:state\.json|\.sdlc/?)[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file or its folder as destination
 )
+CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|__import__|state\.json|\bsdlc\b.*\bstate\b|\b(?:{KEYS})\b|checked_")
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
 def forges_record(command: str) -> bool:
     """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
-    return bool(RECORD_WRITE.search(command)) or bool(CODE_WRITE.search(command) and "state.json" in command and re.search(rf"\b(?:{KEYS})\b", command))
+    return bool(RECORD_WRITE.search(command)) or bool(CODE_WRITE.search(command) and CODE_FORGE.search(command))
 
 
 def review_missing(command: str, cwd: str | None) -> bool:
