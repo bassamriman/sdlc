@@ -130,5 +130,43 @@ class RealRemote(unittest.TestCase):
         self.assertIn("git push -u github f", text)
 
 
+class AllowRules(unittest.TestCase):
+    def settings(self, spec):
+        import fleet
+        from test_fleet_slices import make_root
+        root = make_root(gates=spec)
+        f = fleet.load_fleet(root)
+        agent = f["agents"][0]
+        fleet.repo_dir(root, agent).mkdir(parents=True)
+        fleet.write_settings(root, agent, f)
+        return json.loads((fleet.repo_dir(root, agent) / ".claude" / "settings.local.json").read_text()), root, f, agent
+
+    def test_sdlc_writes_are_always_allowed(self) -> None:
+        allow = self.settings(None)[0]["permissions"]["allow"]
+        for rule in ("Write(.sdlc/**)", "Edit(.sdlc/**)"):
+            self.assertIn(rule, allow)
+        self.assertFalse([r for r in allow if "git push" in r or "gh pr" in r], allow)
+
+    def test_auto_gates_allow_their_commands_and_ask_gates_do_not(self) -> None:
+        allow = self.settings({"push": "auto", "pr": "auto"})[0]["permissions"]["allow"]
+        for rule in ("Bash(git push:*)", "Bash(gh pr create:*)"):
+            self.assertIn(rule, allow)
+        self.assertNotIn("Bash(gh pr merge:*)", allow)
+        self.assertIn("Bash(gh pr merge:*)", self.settings({"merge": "auto"})[0]["permissions"]["allow"])
+
+    def test_rerun_with_a_tighter_gate_removes_the_rule_and_keeps_the_owners(self) -> None:
+        import fleet
+        data, root, f, agent = self.settings({"push": "auto"})
+        target = fleet.repo_dir(root, agent) / ".claude" / "settings.local.json"
+        data["permissions"]["allow"].append("Bash(ls:*)")
+        target.write_text(json.dumps(data))
+        f["gates"] = {"push": "ask"}
+        fleet.write_settings(root, agent, f)
+        allow = json.loads(target.read_text())["permissions"]["allow"]
+        self.assertNotIn("Bash(git push:*)", allow)
+        self.assertIn("Bash(ls:*)", allow)
+        self.assertEqual(len(allow), len(set(allow)))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -426,15 +426,28 @@ def clone(root: Path, agent: dict, base: str) -> str:
     return "cloned"
 
 
-def pin_settings(folder: Path, env: dict, resources: Path) -> None:
+SDLC_RULES = ("Write(.sdlc/**)", "Edit(.sdlc/**)")
+GATED_RULES = {"push": ("Bash(git push:*)",), "pr": ("Bash(gh pr create:*)",), "merge": ("Bash(gh pr merge:*)",)}
+
+
+def managed_rules(fleet: dict) -> tuple[list[str], list[str]]:
+    """(rules to allow, rules we own that must not stay): a command is pre-approved only while its gate is auto. guard.py still denies a bare force-push."""
+    chosen = gates.parse(gates.encode(fleet))
+    allowed = [r for g, rules in GATED_RULES.items() if chosen[g] == "auto" for r in rules]
+    owned = [r for rules in GATED_RULES.values() for r in rules]
+    return list(SDLC_RULES) + allowed, [r for r in owned if r not in allowed]
+
+
+def pin_settings(folder: Path, env: dict, resources: Path, rules: tuple[list[str], list[str]] = ([], [])) -> None:
     """Every session started in this folder, launched or opened by hand, gets the fleet env, no nested worktree, and read access to resources/."""
     target = folder / ".claude" / "settings.local.json"
     target.parent.mkdir(exist_ok=True)
     current = _load(target, {})
     extra = sorted(set(current.get("permissions", {}).get("additionalDirectories", [])) | {str(resources)})
+    allow = [r for r in current.get("permissions", {}).get("allow", []) if r not in rules[1] and r not in rules[0]] + rules[0]
     target.write_text(json.dumps({**current, "env": {**{k: v for k, v in current.get("env", {}).items() if k != "SDLC_GATES"}, **env},
                                   "worktree": {**current.get("worktree", {}), "bgIsolation": "none"},
-                                  "permissions": {**current.get("permissions", {}), "additionalDirectories": extra}}, indent=2) + "\n")
+                                  "permissions": {**current.get("permissions", {}), "additionalDirectories": extra, **({"allow": allow} if allow else {})}}, indent=2) + "\n")
 
 
 def write_settings(root: Path, agent: dict, fleet: dict) -> None:
@@ -442,7 +455,7 @@ def write_settings(root: Path, agent: dict, fleet: dict) -> None:
     repo = repo_dir(root, agent)
     if not repo.exists():
         return
-    pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root))
+    pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root), managed_rules(fleet))
     exclude = repo / ".git" / "info" / "exclude"
     if exclude.parent.exists() and ".claude/settings.local.json" not in (exclude.read_text() if exclude.exists() else ""):
         exclude.write_text((exclude.read_text() if exclude.exists() else "").rstrip("\n") + "\n.claude/settings.local.json\n")

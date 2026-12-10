@@ -52,3 +52,14 @@ sequenceDiagram
     Note over I,C: launch prompt: push to remote github; none found -> origin
 ```
 Pitfall: a checkout with no origin, or whose origin is itself, adds nothing and the prompt says origin (verified by test).
+
+## State: allow rules in each clone's settings.local.json
+```mermaid
+stateDiagram-v2
+    [*] --> Always: Write/Edit(.sdlc/**)
+    Always --> PushRule: push=auto
+    Always --> PrRule: pr=auto
+    Always --> MergeRule: merge=auto
+    PushRule --> Always: re-run with push=ask (rule removed, owner rules kept)
+```
+Pitfall: hook denials (force-push, isolation) beat allow rules, so pre-approval never loosens them (deferred: not verified against a live Claude Code permission prompt).
