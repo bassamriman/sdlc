@@ -216,9 +216,12 @@ def cli(argv: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        sys.exit(cli(sys.argv[1:]))
+def hook() -> int:
     event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     if record := from_event(event):
         append(record)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli(sys.argv[1:]) if len(sys.argv) > 1 else hook())

@@ -135,7 +135,7 @@ class BusyAgentInbox(unittest.TestCase):
 
     def test_the_hook_runs_after_bash(self) -> None:
         post = json.loads((ROOT / "hooks" / "hooks.json").read_text())["hooks"]["PostToolUse"]
-        self.assertTrue(any(e["matcher"] == "Bash" and any(h["command"].endswith('bus.py" deliver') for h in e["hooks"]) for e in post))
+        self.assertTrue(any("Bash" in e["matcher"].split("|") and any(h["command"].endswith('dispatch.py" PostToolUse') for h in e["hooks"]) for e in post))
 
 
 def quiet_main(root, *argv):

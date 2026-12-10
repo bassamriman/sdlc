@@ -16,17 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/state.py\" tick",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/record.py\"",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/bus.py\" nudge",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.py\" UserPromptSubmit",
             "timeout": 10
           }
         ]
@@ -34,23 +24,12 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/guard.py\"",
-            "timeout": 30,
-            "onFailure": "block"
-          }
-        ]
-      },
-      {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit|SendMessage|Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/isolate.py\"",
-            "timeout": 10,
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.py\" PreToolUse",
+            "timeout": 30,
             "onFailure": "block"
           }
         ]
@@ -58,52 +37,12 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write|MultiEdit",
+        "matcher": "Edit|Write|MultiEdit|Skill|Bash",
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/scan.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dispatch.py\" PostToolUse",
             "timeout": 20
-          },
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/notify.py\"",
-            "timeout": 15
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/prlink.py\"",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "[ -z \"$SDLC_FLEET_ROOT\" ] || python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/bus.py\" deliver",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Skill|Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/record.py\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Skill",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/state.py\" hook",
-            "timeout": 10
           }
         ]
       }

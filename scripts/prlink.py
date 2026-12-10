@@ -13,17 +13,24 @@ import state as st
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 
-event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
-command = event.get("tool_input", {}).get("command", "")
-created = guard.PR_ACTION.search(command)  # the same forms the PR gate judges: gh pr create|new, gh -R x, env gh
-if created and created.group("verb") != "merge":
-    found = PR_URL.search(json.dumps(event.get("tool_response", "")))
-    if found:
-        st.main(["state.py", "set", "pr_url", found.group(0)])
-        notify.notify(f"pr opened {found.group(0)}")
-        try:
-            record.on_pr(found.group(0))
-        except Exception:  # telemetry never breaks the PR record
-            pass
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                 "additionalContext": f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending."}}))
+
+def main() -> int:
+    event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
+    command = event.get("tool_input", {}).get("command", "")
+    created = guard.PR_ACTION.search(command)  # the same forms the PR gate judges: gh pr create|new, gh -R x, env gh
+    if created and created.group("verb") != "merge":
+        found = PR_URL.search(json.dumps(event.get("tool_response", "")))
+        if found:
+            st.main(["state.py", "set", "pr_url", found.group(0)])
+            notify.notify(f"pr opened {found.group(0)}")
+            try:
+                record.on_pr(found.group(0))
+            except Exception:  # telemetry never breaks the PR record
+                pass
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                     "additionalContext": f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending."}}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
