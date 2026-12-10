@@ -89,8 +89,16 @@ class RecordsAreNotWritableByTheAgent(Repo):
                         "sed -i s/a/b/ .sdlc/state.json", "python3 -c \"import json; json.dump({'reviewed_tree': 1}, open('.sdlc/state.json','w'))\""):
             self.assertEqual(self.guard(command), "deny", command)
 
-    def test_reading_state_is_allowed(self) -> None:
-        self.assertEqual(self.guard("cat .sdlc/state.json"), "allow")
+    def test_review_found_bypasses_are_denied(self) -> None:
+        for command in ('python3 -c "import state; state.mark_checked()"', 'python3 -c "import state; state.record_review()"',
+                        "python3 -c \"import json;p='.sdlc/state.json';d=json.load(open(p));d['checked_base']='x';json.dump(d,open(p,'w'))\"",
+                        "cp /tmp/forged .sdlc/state.json", "tee .sdlc/state.json < /tmp/forged"):
+            self.assertEqual(self.guard(command), "deny", command)
+
+    def test_reading_state_and_naming_a_key_in_other_work_is_allowed(self) -> None:
+        for command in ("cat .sdlc/state.json", "jq .reviewed_head .sdlc/state.json", "cp .sdlc/state.json /tmp/x", "grep -n checked_hash scripts/state.py",
+                        'git commit -m "bind reviewed_tree"', "python3 -m pytest tests/test_trust.py -k reviewed_head"):
+            self.assertEqual(self.guard(command), "allow", command)
 
     def test_check_records_the_green_tree(self) -> None:
         (self.dir / ".sdlc").mkdir()

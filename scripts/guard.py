@@ -105,16 +105,25 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
         return True
 
 
-RECORD_WRITE = re.compile(r"\b(checked_hash|reviewed_head|reviewed_tree)\b|state\.py\W+(reviewed|mark-checked)\b|(>>?|\btee\b|\bsed\s+-i|\bcp\b|\bmv\b)[^|;&]*\.sdlc/state\.json")
+KEYS = "|".join(st.RECORDS)
+STATE_FILE = r"\S*\.sdlc/state\.json"
+RECORD_WRITE = re.compile(
+    rf"state\.py\W+(?:(?:set|unset)\W+(?:{KEYS})\b|reviewed\b|mark-checked\b)"  # the CLI forms
+    rf"|\bstate\.(?:mark_checked|record_review)\b|\bfrom\s+state\s+import\b"  # the functions only check.py and the hook call
+    rf"|(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?{STATE_FILE}"  # a redirect or tee into the file
+    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*state\.json|\b(?:cp|mv|install|ln)\b[^|;&]*state\.json[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file as destination
+)
+CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
 def forges_record(command: str) -> bool:
-    """check.py records a green tree and the reviewer hook records a review; a command that names either record is a forgery attempt."""
-    return bool(RECORD_WRITE.search(command))
+    """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
+    Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
+    return bool(RECORD_WRITE.search(command)) or bool(CODE_WRITE.search(command) and "state.json" in command and re.search(rf"\b(?:{KEYS})\b", command))
 
 
 def review_missing(command: str, cwd: str | None) -> bool:
-    """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (state.py reviewed)."""
+    """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
     pr = PR_ACTION.search(command)
     if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
         return False

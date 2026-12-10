@@ -781,10 +781,10 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             continue
         text = f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), /sdlc:save pr-open, then tell the orchestrator on the bus."
         bus.send((root, bus.ORCHESTRATOR), entry["name"], text)
-        wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.")
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(tip)
-        ordered.append(entry["name"])
+        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save."):  # a busy or absent agent is told again next step
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(tip)
+            ordered.append(entry["name"])
     return ordered
 
 

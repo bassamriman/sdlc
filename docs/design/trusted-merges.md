@@ -31,7 +31,10 @@ sequenceDiagram
 Pitfalls:
 | Hazard | Where | Status |
 |---|---|---|
+| `python -c` calling state.mark_checked, or editing state.json with checked_base | scripts/guard.py RECORD_WRITE | fixed in review: patterns built from state.RECORDS, function names denied; naming a key in grep, a commit message or a test filter stays allowed |
 | A determined shell trick (variable-built key names) can still write state.json | scripts/guard.py RECORD_WRITE | deferred: regex guard, not a signature; signing is out of scope |
+| isolate.py's write-target scan misses a bare relative `.sdlc/state.json` | scripts/isolate.py RELATIVE | deferred: guard.py covers the write shapes; Write and Edit are protected |
+| A reviewer told to reply OK still records a review | scripts/reviewrec.py | deferred: needs a verdict format in the reviewer's final message, unverified in the hook payload |
 | Any finished reviewer (a refuter too) records the review, not only a clean one | scripts/reviewrec.py | deferred: the hook sees no verdict; a fix commit moves HEAD and needs a new reviewer |
 | SubagentStop payload field `agent_type` | scripts/reviewrec.py | inferred, not verified against a live session |
 | `state.py reviewed` and `mark-checked` removed | scripts/state.py | fixed: tests in test_gates_review.py now call reviewrec.py |
