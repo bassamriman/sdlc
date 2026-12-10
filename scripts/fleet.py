@@ -354,11 +354,13 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     base = fleet.get("base", "main")
     work = ("Work through every slice of your plan without stopping between them: after each commit go straight to the next slice. "
             "End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
+    where = publish_remote(root, agent)
+    target = f"the remote named {where[0]} ({where[1]}; origin is the local checkout)" if where else "origin"
     if gates.parse(gates.encode(fleet))["push"] == "auto":
-        push = (f"Pushing this branch to origin ({agent['branch']}) is expected and approved for this epic; never force-push. {work} "
+        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; never force-push. {work} "
                 "When every slice is done, run /sdlc:wrap, then open the draft PR with /sdlc:pr open. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
     else:
-        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open; the push and PR gates ask the human, "
+        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open, pushing to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; the push and PR gates ask the human, "
                 "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
     prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
@@ -388,12 +390,36 @@ def orchestrator_command(root: Path, fleet: dict) -> str:
     return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg{session_flags(root, bus.ORCHESTRATOR, fleet)} {shlex.quote(prompt)}"
 
 
+PUBLISH_REMOTES = ("github", "upstream")
+
+
+def add_publish_remote(source: str, repo: Path) -> None:
+    """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
+    url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
+    target = url.stdout.strip()
+    if url.returncode == 0 and target and target != str(Path(source).resolve()):
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "github" if "github.com" in target else "upstream", target], capture_output=True)
+
+
+def publish_remote(root: Path, agent: dict) -> tuple[str, str] | None:
+    """(name, url) of the real remote a path clone was given, else None."""
+    repo = repo_dir(root, agent)
+    for name in PUBLISH_REMOTES:
+        got = subprocess.run(["git", "-C", str(repo), "remote", "get-url", name], capture_output=True, text=True)
+        url = (got.stdout or "").strip()  # a stubbed or failed run has no output
+        if got.returncode == 0 and url:
+            return name, url
+    return None
+
+
 def clone(root: Path, agent: dict, base: str) -> str:
     repo = repo_dir(root, agent)
     if repo.exists():
         return "exists"
     source = agent.get("repo") or agent.get("path")
     subprocess.run(["git", "clone", "--quiet", source, str(repo)], check=True)
+    if agent.get("path") and not agent.get("repo"):
+        add_publish_remote(source, repo)
     switched = subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"], f"origin/{base}"], capture_output=True)
     if switched.returncode != 0:
         subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"]], capture_output=True)

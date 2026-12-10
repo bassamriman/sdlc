@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -78,6 +79,55 @@ class MergeRuleInPrompt(unittest.TestCase):
 
     def test_strict_forbids_merging(self) -> None:
         self.assertIn("Do not merge your PR", self.prompt("strict"))
+
+
+class RealRemote(unittest.TestCase):
+    def setUp(self) -> None:
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.src = self.tmp / "src"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.src)], check=True)
+        subprocess.run(["git", "-C", str(self.src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+
+    def remotes(self, repo: Path) -> dict:
+        out = subprocess.run(["git", "-C", str(repo), "remote", "-v"], capture_output=True, text=True).stdout
+        return {line.split()[0]: line.split()[1] for line in out.splitlines()}
+
+    def test_path_clone_gets_the_checkouts_own_remote_named(self) -> None:
+        import fleet
+        subprocess.run(["git", "-C", str(self.src), "remote", "add", "origin", "git@github.com:o/r.git"], check=True)
+        agent = {"name": "a", "path": str(self.src), "branch": "f"}
+        (self.tmp / "a").mkdir()
+        self.assertEqual(fleet.clone(self.tmp, agent, "main"), "cloned")
+        remotes = self.remotes(fleet.repo_dir(self.tmp, agent))
+        self.assertEqual(remotes["github"], "git@github.com:o/r.git")
+        self.assertEqual(remotes["origin"], str(self.src))
+        self.assertEqual(fleet.publish_remote(self.tmp, agent), ("github", "git@github.com:o/r.git"))
+
+    def test_other_hosts_are_named_upstream_and_no_remote_means_none(self) -> None:
+        import fleet
+        subprocess.run(["git", "-C", str(self.src), "remote", "add", "origin", "git@gitlab.com:o/r.git"], check=True)
+        agent = {"name": "a", "path": str(self.src), "branch": "f"}
+        (self.tmp / "a").mkdir()
+        fleet.clone(self.tmp, agent, "main")
+        self.assertEqual(fleet.publish_remote(self.tmp, agent)[0], "upstream")
+        bare = {"name": "b", "path": str(self.tmp / "nowhere"), "branch": "f"}
+        self.assertIsNone(fleet.publish_remote(self.tmp, bare))
+
+    def test_repo_agents_and_missing_remote_add_nothing(self) -> None:
+        import fleet
+        self.assertIsNone(fleet.publish_remote(self.tmp, {"name": "c", "repo": "git@github.com:o/r.git", "branch": "f"}))
+
+    def test_prompt_names_the_remote(self) -> None:
+        import fleet
+        from test_fleet_slices import make_root
+        root = make_root()
+        f = fleet.load_fleet(root)
+        agent = f["agents"][0]
+        with unittest.mock.patch.object(fleet, "publish_remote", return_value=("github", "git@github.com:o/r.git")):
+            text = fleet.launch_command(root, agent, f)
+        self.assertIn("pushing to the remote named github", text)
+        self.assertIn("git push -u github f", text)
 
 
 if __name__ == "__main__":

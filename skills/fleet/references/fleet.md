@@ -21,7 +21,7 @@ Lives at `<root>/.sdlc/fleet.json` (or anywhere; `init` copies it there). `<root
 }
 ```
 
-- `repo` is cloned; `path` clones from a local checkout instead (its `origin` is that checkout, so agents push a branch back to it).
+- `repo` is cloned; `path` clones from a local checkout instead (its `origin` is that checkout). `init` also adds the checkout's own `origin` URL to the clone as remote `github` (a github.com URL) or `upstream`, and the launch prompt names it, so the agent pushes its branch to the real remote with `git push -u <name> <branch>`.
 - Optional top-level `plugin_dir`: launched sessions get `--plugin-dir <path>`, for running the plugin from source.
 - `phase: start`: the agent cannot begin until the dependency's status is `pr-open` or `done`; its launch prompt names each start dependency's PR and branch, so same-repo agents rebase onto that branch (then onto `origin/<base>` after it merges) and cross-repo agents read the PR for the contract.
 - `phase: merge`: the agent may build now but cannot land until the dependency is `done`.

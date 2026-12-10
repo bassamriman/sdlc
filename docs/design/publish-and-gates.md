@@ -38,3 +38,17 @@ sequenceDiagram
     L->>A: prompt "Merge rule: ..." (ask: do not merge, report pr-open; auto: gh pr merge --merge after green check + review)
     A->>A: guard.py enforces the same gate on gh pr merge
 ```
+
+## Flow: a path clone gets the real remote
+```mermaid
+sequenceDiagram
+    participant I as fleet init
+    participant S as local checkout
+    participant C as agent clone
+    I->>C: git clone S (origin = S)
+    I->>S: git remote get-url origin
+    S-->>I: git@github.com:o/r.git
+    I->>C: git remote add github <url> (upstream when not github.com)
+    Note over I,C: launch prompt: push to remote github; none found -> origin
+```
+Pitfall: a checkout with no origin, or whose origin is itself, adds nothing and the prompt says origin (verified by test).
