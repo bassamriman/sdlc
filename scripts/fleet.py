@@ -310,21 +310,38 @@ def clean_names(root: Path) -> list[str]:
 
 
 def tree_bytes(path: Path) -> int:
-    return sum(f.lstat().st_size for f in [path, *path.rglob("*")] if not f.is_dir() or f.is_symlink())
+    total = 0
+    for f in [path, *path.rglob("*")]:
+        try:
+            total += 0 if f.is_dir() and not f.is_symlink() else f.lstat().st_size
+        except OSError:
+            continue
+    return total
 
 
-def tracked(repo: Path, path: Path) -> bool:
-    return bool(subprocess.run(["git", "-C", str(repo), "ls-files", "--", str(path.relative_to(repo))], capture_output=True, text=True).stdout.strip())
+def holds_work(repo: Path, path: Path) -> bool:
+    """True when the directory has tracked files or untracked files git does not ignore (real work), or when git cannot say."""
+    rel = str(path.relative_to(repo))
+    for extra in ((), ("--others", "--exclude-standard")):
+        done = subprocess.run(["git", "-C", str(repo), "ls-files", *extra, "--", rel], capture_output=True, text=True)
+        if done.returncode != 0 or done.stdout.strip():
+            return True
+    return False
 
 
 def leftovers(repo: Path, names: list[str]) -> list[Path]:
-    """Untracked directories named in the list, outermost only; .git and tracked directories (work, not leftovers) are skipped."""
+    """Directories named in the list that hold only ignored files, outermost only. Skipped: .git, nested repos and submodules (a
+    .git entry inside), symlinks, and any directory with tracked or unignored files, which is work, not a leftover."""
     found, stack = [], [repo]
     while stack:
-        for child in sorted(stack.pop().iterdir()):
-            if child.is_symlink() or not child.is_dir() or child.name == ".git":
+        try:
+            children = sorted(stack.pop().iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_symlink() or not child.is_dir() or child.name == ".git" or (child / ".git").exists():
                 continue
-            if child.name in names and not tracked(repo, child):
+            if child.name in names and not holds_work(repo, child):
                 found.append(child)
             else:
                 stack.append(child)
@@ -972,8 +989,9 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
     if not any(line.startswith("+") for line in git_out(repo, "cherry", base, branch).splitlines()):
         return True
     point = git_out(repo, "merge-base", base, branch)
-    files = git_out(repo, "diff", "--name-only", point, branch).splitlines()
-    return bool(point and files) and subprocess.run(["git", "-C", str(repo), "diff", "--quiet", base, branch, "--", *files]).returncode == 0
+    listed = git_out(repo, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", point, branch) if point else ""
+    files = [f for f in listed.split("\0") if f]  # NUL-separated and unquoted, so every changed path (renames included) is a real pathspec
+    return bool(files) and subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "diff", "--quiet", base, branch, "--", *files]).returncode == 0
 
 
 def unpushed(repo: Path, base: str | None = None) -> list[str]:
@@ -1005,7 +1023,7 @@ def retire_run(root: Path, plan: dict) -> None:
         subprocess.run(["claude", "rm", plan["session"]], capture_output=True)
     if plan["clone"] != "kept":
         shutil.rmtree(Path(plan["clone"]).parent)
-    else:
+    elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
         clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
     _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
 

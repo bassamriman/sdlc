@@ -20,3 +20,14 @@ Pitfall (deferred): the check uses the local view of `origin/<base>`; the operat
 Feedback 2026-12-08: load 231 on 10 cores with 9 agents. `check_slots` existed but was opt-in.
 `slot_limit`: explicit key wins (invalid means 1); unset and more than 3 agents gives `max(1, cpu_count // 4)` (unknown core count gives 1); three agents or fewer stay unlimited.
 Test-worker env defaults are documented in `skills/fleet/references/fleet.md`, not forced, because the right worker names depend on the repo's runner.
+
+## Review findings (fixed)
+| Finding | Fix |
+|---|---|
+| squash check used quoted `--name-only` paths and missed rename sources: could report landed | `-c core.quotePath=false diff -z --no-renames`, `--literal-pathspecs` (`landed_on`) |
+| tracking check ignored git's exit code and failed open | `holds_work` treats any git error as work |
+| "untracked" deleted real uncommitted work in `build/`, `coverage/` | only directories whose files git ignores (`ls-files --others --exclude-standard` empty) |
+| descent into submodules and nested repos | directories holding a `.git` entry are skipped |
+| unreadable or vanishing entries crashed retire/prune | `OSError` skipped per entry |
+| self-retire cleaned a running session's clone | skipped when `SDLC_AGENT_NAME` is the agent; prune cleans it later |
+Deferred: `unpushed` still reads empty git output as nothing lost, and ignores stashes and ignored files such as `.env`; unchanged from before this branch.

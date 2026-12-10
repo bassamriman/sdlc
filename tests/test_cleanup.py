@@ -22,7 +22,8 @@ def dirty_clone(root):
     (repo / "build").mkdir()
     (repo / "build" / "keep.txt").write_text("tracked")
     (repo / "src.py").write_text("x")
-    git(repo, "add", "build", "src.py")
+    (repo / ".gitignore").write_text("node_modules\ndist\n")
+    git(repo, "add", "build", "src.py", ".gitignore")
     git(repo, "commit", "-qm", "work")
     (repo / "node_modules" / "pkg").mkdir(parents=True)
     (repo / "node_modules" / "pkg" / "big.js").write_text("x" * 10_000)
@@ -30,6 +31,7 @@ def dirty_clone(root):
     (repo / "web" / "dist" / "a.js").write_text("y")
     (repo / ".pytest_cache").mkdir()
     (repo / ".pytest_cache" / "v").write_text("z")
+    (repo / ".pytest_cache" / ".gitignore").write_text("*\n")  # pytest writes this itself
     return repo
 
 
@@ -46,6 +48,28 @@ class Leftovers(unittest.TestCase):
         self.assertTrue((repo / "build" / "keep.txt").exists(), "a tracked directory is work, not a leftover")
         self.assertTrue((repo / ".git").exists())
         self.assertEqual(subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout.strip(), "")
+
+    def test_work_that_git_does_not_ignore_nested_repos_and_unreadable_trees_are_kept(self) -> None:
+        repo = dirty_clone(make_root())
+        (repo / "coverage").mkdir()
+        (repo / "coverage" / "report.md").write_text("my notes, never committed")
+        (repo / "sub" / "dist").mkdir(parents=True)
+        (repo / "sub" / ".git").write_text("gitdir: elsewhere")
+        (repo / "sub" / "dist" / "x").write_text("tracked inside the nested repo")
+        fleet.clean_clone(repo, fleet.CLEAN_DEFAULT, run=True)
+        self.assertTrue((repo / "coverage" / "report.md").exists())
+        self.assertTrue((repo / "sub" / "dist" / "x").exists())
+        self.assertFalse((repo / "node_modules").exists())
+        with unittest.mock.patch.object(fleet.subprocess, "run", return_value=subprocess.CompletedProcess([], 128, "", "boom")):
+            self.assertEqual(fleet.leftovers(repo, fleet.CLEAN_DEFAULT), [], "git failing means nothing is deleted")
+
+    def test_self_retire_leaves_the_running_clone_alone(self) -> None:
+        root = make_root()
+        repo = dirty_clone(root)
+        plan = fleet.retire_plan(root, fleet.load_fleet(root)["agents"][0], [])
+        with unittest.mock.patch.dict(fleet.os.environ, {"SDLC_AGENT_NAME": "api"}):
+            fleet.retire_run(root, plan)
+        self.assertTrue((repo / "node_modules").exists())
 
     def test_the_list_is_configurable_in_fleet_json(self) -> None:
         root = make_root()
@@ -148,6 +172,16 @@ class AlreadyOnBase(unittest.TestCase):
         self.assertEqual(len(self.plan(root)["unpushed"]), 2, "cannot prove it landed")
         (repo / "wip.txt").write_text("x")
         self.assertIn("?? wip.txt", self.plan(root)["unpushed"])
+
+    def test_non_ascii_and_renamed_paths_are_not_mistaken_for_landed(self) -> None:
+        root = make_root()
+        repo = origin_with_main(root)
+        git(repo, "mv", "a.txt", "é.txt")
+        git(repo, "commit", "-qm", "rename")
+        (repo / "b.txt").unlink()
+        (repo / "é.txt").write_text("changed\n")
+        git(repo, "commit", "-qam", "accent")
+        self.assertEqual(len(self.plan(root)["unpushed"]), 3, "the base still has a.txt and no é.txt")
 
 
 class DefaultSlots(unittest.TestCase):
