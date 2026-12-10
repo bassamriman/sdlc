@@ -66,3 +66,11 @@ Pitfall: hook denials (force-push, isolation) beat allow rules, so pre-approval 
 
 ## Flow: trust
 `fleet init` -> prints `trust_fleet` (root) then `trust_once` (each clone, orchestrator, resources). The inheritance answer is unverified (see fleet.md "Trust once per fleet"); the fallback is the per-folder list, so nothing depends on it.
+
+## Flow: isolate.py judging a Bash command (two false alarms fixed)
+```mermaid
+flowchart LR
+    C[command] --> H[without_heredoc_bodies: drop body of a closed heredoc, keep $() of an unquoted one] --> S[split segments] --> T[write targets] --> I{inside allowed? path + "/" prefix}
+    I -- "folder itself, e.g. resources/" --> OK[allowed]
+```
+Before: a body line `... > /` was a write to `/`; `git -C <root>/resources ...` named the folder without its trailing slash, so it was outside. Pitfall (fixed): a heredoc with no closing line is not stripped, so it hides nothing.

@@ -183,5 +183,44 @@ class TrustOnce(unittest.TestCase):
         self.assertIn("Trust once per fleet", text)
 
 
+class IsolateFalseAlarms(unittest.TestCase):
+    def setUp(self) -> None:
+        import isolate
+        self.isolate = isolate
+        self.old = dict(os.environ)
+        os.environ.update({"SDLC_AGENT_NAME": "orchestrator", "SDLC_FLEET_ROOT": "/fleet", "SDLC_AGENT_WORKSPACE": "/fleet/orchestrator"})
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self.old)
+
+    def test_heredoc_text_is_not_a_command(self) -> None:
+        for body in ("see state / flow > /", "rm -rf /etc && echo > /", "mv a /usr/lib"):
+            command = f"cat <<'EOF'\n{body}\nEOF"
+            self.assertEqual(self.isolate.write_targets(command, "/fleet/orchestrator"), [], body)
+
+    def test_the_command_line_of_a_heredoc_is_still_judged(self) -> None:
+        self.assertEqual(self.isolate.write_targets("cat > /etc/x <<'EOF'\nbody\nEOF", "/w"), ["/etc/x"])
+        self.assertEqual(self.isolate.write_targets("cat <<EOF > /etc/x\nbody\nEOF", "/w"), ["/etc/x"])
+
+    def test_an_unquoted_heredoc_still_runs_its_substitutions(self) -> None:
+        self.assertIn("/etc/x", self.isolate.write_targets("cat <<EOF\n$(echo hi > /etc/x)\nEOF", "/w"))
+        self.assertEqual(self.isolate.write_targets("cat <<'EOF'\n$(echo hi > /etc/x)\nEOF", "/w"), [])
+
+    def test_an_unclosed_heredoc_hides_nothing(self) -> None:
+        self.assertEqual(self.isolate.write_targets("echo '<<X'\ntouch /etc/y", "/w"), ["/etc/y"])
+
+    def test_commands_after_the_heredoc_are_judged(self) -> None:
+        self.assertEqual(self.isolate.write_targets("cat <<'EOF'\nx\nEOF\ntouch /etc/y", "/w"), ["/etc/y"])
+
+    def test_the_orchestrators_resources_folder_itself_is_inside(self) -> None:
+        allowed = self.isolate.writable("/fleet/orchestrator", {})
+        for target in ("/fleet/resources", "/fleet/resources/plan.md", "/fleet/orchestrator"):
+            self.assertTrue(self.isolate.inside(target, allowed), target)
+        self.assertFalse(self.isolate.inside("/fleet/resources-old", allowed))
+        os.environ["SDLC_AGENT_NAME"] = "api"
+        self.assertFalse(self.isolate.inside("/fleet/resources", self.isolate.writable("/fleet/api", {})))
+
+
 if __name__ == "__main__":
     unittest.main()
