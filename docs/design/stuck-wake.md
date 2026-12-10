@@ -61,3 +61,5 @@ Hazard: gh failing reads a done agent as pr-open until gh answers (epic not fini
 - done reverts to pr-open only when the follow-up PR is OPEN (`pr_is_open`); closed, merged or a gh failure leave it done.
 - Broadcasts and the orchestrator nudge keep `WAKEABLE` (idle, stopped); only targeted wakes (`wake_waiting`, `wake`) use `RECOVERABLE` and so stop a stuck session.
 - Empty session listing: stall_alarms returns early without touching stalls.json; osascript has a 10 s timeout; a row with no id has no quiet time.
+
+After rebasing onto publish, the launch test checks only that no `claude stop` or `claude rm` runs (other agents added git calls to launch).

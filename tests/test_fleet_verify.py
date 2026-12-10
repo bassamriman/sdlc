@@ -24,7 +24,8 @@ class LaunchKeepsOpenSessions(unittest.TestCase):
             ran.return_value.returncode = 0
             fleet.launch_new(root, ["api"], run=True)
         words = [" ".join(map(str, c.args[0])) if isinstance(c.args[0], list) else c.args[0] for c in ran.call_args_list]
-        self.assertTrue(words and all("claude --bg" in w and " stop " not in w and " rm " not in w for w in words), words)
+        self.assertTrue(any("claude --bg" in w for w in words), words)
+        self.assertFalse([w for w in words if "claude stop" in w or "claude rm" in w], words)
 
     def test_prune_never_touches_a_session_waiting_on_a_human(self) -> None:
         root = make_root()
