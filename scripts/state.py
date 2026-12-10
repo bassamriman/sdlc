@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -28,9 +29,11 @@ def head_sha(cwd: str | None = None) -> str | None:
 
 
 def root(cwd: str | None = None) -> Path:
-    base = Path(cwd or ".")
-    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=base, capture_output=True, text=True)
-    return Path(out.stdout.strip()) if out.returncode == 0 else base.resolve()
+    """The repository top: the nearest folder holding .git (a directory, or the file a worktree has). Walks up instead of starting git, which cost half a hook's time."""
+    base = Path(cwd or ".").resolve()
+    if not base.is_dir():
+        raise FileNotFoundError(f"no such directory: {base}")  # as starting git there did: a gate that cannot look must not open
+    return next((d for d in (base, *base.parents) if (d / ".git").exists()), base)
 
 
 def path(cwd: str | None = None) -> Path:
@@ -135,6 +138,48 @@ def phase_hook() -> int:
     return 0
 
 
+STATUSES = ("not-started", "in-progress", "blocked", "pr-open", "done")
+
+
+def set_status(args: list[str]) -> int:
+    """`status <value> [--pr <url|none>]`: rewrite only the Status and PR fields of .sdlc/context.md, tell the orchestrator and the
+    usage log what the saving hook would have; /sdlc:save stays for the full snapshot."""
+    if not args or args[0] not in STATUSES:
+        print(f"usage: state.py status {'|'.join(STATUSES)} [--pr <url|none>]", file=sys.stderr)
+        return 2
+    status, pr = args[0], None
+    if "--pr" in args[1:]:
+        at = args.index("--pr") + 1
+        if at >= len(args):
+            print("state.py status: --pr needs a url or none", file=sys.stderr)
+            return 2
+        pr = args[at]
+    file = root() / ".sdlc" / "context.md"
+    text = file.read_text() if file.exists() else "# Saved context\n**Status**: not-started\n**PR**: none\n"
+    text = re.sub(r"(?m)^(\*\*Status\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{status}", text, count=1) if re.search(r"(?m)^\*\*Status\*\*", text) else f"**Status**: {status}\n" + text
+    if pr:
+        if re.search(r"\*\*PR\*\*:?[ \t]*[^\n]*", text):
+            text = re.sub(r"(\*\*PR\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{pr}", text, count=1)
+        else:
+            text = text.replace("**Next**", f"**PR**: {pr}\n**Next**", 1) if "**Next**" in text else text.rstrip("\n") + f"\n**PR**: {pr}\n"
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(text)
+    current_pr = re.search(r"\*\*PR\*\*:?[ \t]*([^*\n]+)", text)
+    shown_pr = (current_pr.group(1).strip() if current_pr else "") or "none"
+    import notify
+    import record
+    try:
+        record.on_status(status, shown_pr)
+    except Exception:  # telemetry never breaks the report
+        pass
+    try:
+        notify.notify(f"status {status}; pr {shown_pr}")
+    except Exception as exc:  # the saved line is the truth; a failed report must not undo it
+        print(f"state.py status: saved, but the orchestrator was not told ({exc})", file=sys.stderr)
+    print(f"status {status}; pr {shown_pr}")
+    return 0
+
+
 TRANSITIONS = {
     "start": lambda s, a: {**s, "started": time.time(), "budget_min": int(a[0]), "phase": "orient"},
     "stop": lambda s, a: {k: v for k, v in s.items() if k not in TIMEBOX_KEYS},
@@ -151,6 +196,8 @@ def main(argv: list[str]) -> int:
     cmd, args = (argv[1] if len(argv) > 1 else "show"), argv[2:]
     if cmd == "hook":
         return phase_hook()
+    if cmd == "status":
+        return set_status(args)
     state = load()
     if cmd in TRANSITIONS:
         save(TRANSITIONS[cmd](state, args))

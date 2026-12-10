@@ -438,7 +438,8 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
                 "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
     prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
-              f"before deciding anything, and ask the orchestrator over the bus to change it. Run /sdlc:save before you stop.")
+              f"before deciding anything, and ask the orchestrator over the bus to change it. To change only your status or PR url (blocked, pr-open, done), run "
+              f"python3 {Path(__file__).with_name('state.py')} status <value> [--pr <url>] instead of /sdlc:save. Run /sdlc:save before you stop.")
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())
     return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
 
