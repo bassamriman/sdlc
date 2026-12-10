@@ -16,6 +16,7 @@ Pattern to mechanic:
 - a frequent A > B sequence: propose chaining B into A's `Next:`.
 - a scan rule firing far more than the others: suspect noise; propose a precision change, with examples to collect.
 - `hook_latency`: hooks run on every tool call. A hook `over_budget` or `regressed` is a proposal near the top, with its p95 and count; never propose skipping a check to get faster.
+- `mission`: the owner's measures (human interventions per merged PR, minutes blocked on a human, wakes per agent, PR open to merge). Report them first, one line, and name the agent with the worst number; they are the epic's success measures, not a proposal source on their own.
 - `unused` lists skills with no use in the window: propose deleting each, or a description change if it should be found.
 
 Output, hard cap 12 lines: ranked proposals, each `evidence (counts) - change (file) - confidence strong|weak`. Scope to `$ARGUMENTS` when given. End by asking which proposal to draft; draft only on a yes, as a diff for review, never applied.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import statistics
 import sys
 from collections import Counter
 from pathlib import Path
@@ -125,6 +126,34 @@ def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
     return [e for e in entries if show_all or e["resolved_by"] is None][-TOP:]
 
 
+def minutes(a: dict, b: dict) -> float:
+    return round(seconds_between(a, b) / 60, 1)
+
+
+def mission(rows: list[dict]) -> dict:
+    """The owner's measures: how often a human steps in, how long agents wait on one, how often they are woken, how long a PR takes."""
+    rows = sorted(rows, key=lambda r: r["ts"])
+    merged = [r for r in rows if r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False]
+    human = [r for r in rows if r.get("by") == "human" and isinstance(r.get("agent"), str)]
+    blocked = {}
+    for i, r in enumerate(rows):
+        if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
+            end = next((n for n in rows[i + 1:] if n.get("agent") == r["agent"] and (n.get("by") == "human" or (n["kind"] == "status" and not str(n.get("status")).startswith("blocked")))), None)
+            if end:
+                blocked[r["agent"]] = round(blocked.get(r["agent"], 0) + minutes(r, end), 1)
+    spans, used = [], set()
+    for o in (r for r in rows if r["kind"] == "pr" and r.get("event") == "open"):
+        done = next((m for m in merged if m.get("agent") == o.get("agent") and id(m) not in used and m["ts"] > o["ts"]), None)
+        if done:
+            used.add(id(done))
+            spans.append(minutes(o, done))
+    wakes = Counter(r["agent"] for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
+    return {"merged_prs": len(merged), "human_interventions": len(human),
+            "interventions_per_merged_pr": round(len(human) / len(merged), 2) if merged else None,
+            "blocked_on_human_minutes": blocked, "wakes_per_agent": dict(wakes),
+            "pr_open_to_merge_minutes": {"median": round(statistics.median(spans), 1) if spans else None, "each": spans}}
+
+
 def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
@@ -138,6 +167,7 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), sh
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
         "fleets": by_fleet(rows),
+        "mission": mission(rows),
         "feedback": feedback_view(feedback, show_all),
     }
 

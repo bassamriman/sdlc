@@ -141,7 +141,7 @@ def from_prompt(base: dict, prompt: str) -> dict | None:
 
 def from_event(event: dict) -> dict | None:
     base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id"),
-            **{key: os.environ[env] for key, env in (("agent", "SDLC_AGENT_NAME"), ("epic", "SDLC_EPIC")) if os.environ.get(env)}}
+            **fleet_identity()}
     tool, tool_input = event.get("tool_name"), event.get("tool_input", {})
     if event.get("hook_event_name") == "UserPromptSubmit":
         return from_prompt(base, event.get("prompt", "").strip())
@@ -150,6 +150,19 @@ def from_event(event: dict) -> dict | None:
     if tool == "Bash" and (sig := signature(tool_input.get("command", ""))):
         return {**base, "kind": "cmd", "by": "model", "sig": sig, "ok": outcome(event)}
     return None
+
+
+def fleet_identity() -> dict:
+    return {key: os.environ[env] for key, env in (("agent", "SDLC_AGENT_NAME"), ("epic", "SDLC_EPIC")) if os.environ.get(env)}
+
+
+def on_status(status: str, pr: str) -> None:
+    """An agent saved its status: the start and end of a blocked spell are what reflect measures."""
+    append({"kind": "status", "status": status[:40], "pr": pr[:ARGS_MAX], **fleet_identity()})
+
+
+def on_pr(url: str) -> None:
+    append({"kind": "pr", "event": "open", "url": url, **fleet_identity()})
 
 
 def switch_on(rest: list[str]) -> str:

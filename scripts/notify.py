@@ -12,6 +12,7 @@ from pathlib import Path
 
 import bus
 import fleet
+import record
 
 STATUS = re.compile(r"\*\*(Status|PR)\*\*:?[ \t]*([^*\n]+)")
 
@@ -42,6 +43,11 @@ def main() -> int:
     if not path.endswith("/.sdlc/context.md") or not os.path.isfile(path):
         return 0
     fields = dict(STATUS.findall(open(path, encoding="utf-8", errors="replace").read()))
+    if fields.get("Status"):
+        try:
+            record.on_status(fields["Status"].strip(), fields.get("PR", "none").strip())
+        except Exception:  # telemetry never breaks the report
+            pass
     if fields.get("Status") and notify(f"status {fields['Status'].strip()}; pr {fields.get('PR', 'none').strip()}"):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "sdlc fleet: status reported to the orchestrator."}}))
     return 0

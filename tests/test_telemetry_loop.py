@@ -127,5 +127,53 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(len(reflect.only_fleet(rows, None)), 2)
 
 
+def at(minutes: float, **row) -> dict:
+    return {"ts": (dt.datetime(2026, 12, 10, tzinfo=dt.timezone.utc) + dt.timedelta(minutes=minutes)).isoformat(), **row}
+
+
+class MissionMetricTests(unittest.TestCase):
+    rows = [
+        at(0, kind="intent", by="fleet", agent="wake", text="Fleet: new message"),
+        at(1, kind="pr", event="open", agent="wake", url="u1"),
+        at(5, kind="status", agent="wake", status="blocked"),
+        at(15, kind="intent", by="human", agent="wake", text="go on"),
+        at(20, kind="intent", by="fleet", agent="wake", text="Fleet: again"),
+        at(41, kind="skill", by="model", agent="wake", skill="sdlc:pr", args="done", ok=True),
+        at(50, kind="pr", event="open", agent="trust", url="u2"),
+        at(60, kind="status", agent="trust", status="blocked"),
+        at(64, kind="status", agent="trust", status="in-progress"),
+        at(70, kind="skill", by="model", agent="trust", skill="sdlc:pr", args="done", ok=True),
+        at(80, kind="intent", by="human", text="no agent: a human outside any fleet"),
+    ]
+
+    def test_metrics(self) -> None:
+        m = reflect.mission(self.rows)
+        self.assertEqual(m["merged_prs"], 2)
+        self.assertEqual(m["human_interventions"], 1, "only prompts typed inside a fleet agent's session")
+        self.assertEqual(m["interventions_per_merged_pr"], 0.5)
+        self.assertEqual(m["blocked_on_human_minutes"], {"wake": 10.0, "trust": 4.0})
+        self.assertEqual(m["wakes_per_agent"], {"wake": 2})
+        self.assertEqual(m["pr_open_to_merge_minutes"], {"median": 30.0, "each": [40.0, 20.0]})
+
+    def test_no_merged_pr_gives_no_ratio_not_a_division_error(self) -> None:
+        m = reflect.mission([at(0, kind="intent", by="human", agent="a", text="x")])
+        self.assertIsNone(m["interventions_per_merged_pr"])
+        self.assertEqual(m["pr_open_to_merge_minutes"], {"median": None, "each": []})
+
+    def test_summary_carries_the_metrics(self) -> None:
+        self.assertEqual(reflect.summary(self.rows, [])["mission"]["merged_prs"], 2)
+
+    def test_a_status_report_is_recorded_for_the_metrics(self) -> None:
+        data = tempfile.mkdtemp()
+        env = {"SDLC_DATA_DIR": data, "SDLC_AGENT_NAME": "wake", "SDLC_EPIC": "e"}
+        with unittest.mock.patch.dict(os.environ, env):
+            record.on_status("blocked", "none")
+            (Path(data) / "telemetry.on").touch()
+            record.on_status("blocked", "none")
+            record.on_pr("https://github.com/o/r/pull/1")
+            rows = reflect.read("usage")
+        self.assertEqual([(r["kind"], r.get("status") or r.get("event"), r["agent"]) for r in rows], [("status", "blocked", "wake"), ("pr", "open", "wake")])
+
+
 if __name__ == "__main__":
     unittest.main()

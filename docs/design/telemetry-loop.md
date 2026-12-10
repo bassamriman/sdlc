@@ -71,3 +71,34 @@ flowchart LR
 |---|---|---|
 | a 5,000 row tail hid everything but the busiest fleet's last two days | scripts/reflect.py read() | fixed, verified |
 | the default window sits in main, not read(), so existing reflect tests with fixed old timestamps keep their meaning | scripts/reflect.py | by design |
+
+## Mission metrics
+
+```mermaid
+sequenceDiagram
+  participant A as agent session
+  participant H as hooks
+  participant L as usage.jsonl
+  participant R as reflect.py
+  A->>H: writes .sdlc/context.md (Status)
+  H->>L: kind=status agent status (notify.py)
+  A->>H: gh pr create
+  H->>L: kind=pr event=open (prlink.py)
+  A->>H: /sdlc:pr done
+  H->>L: skill sdlc:pr args=done
+  R->>L: mission(): merged, interventions, blocked minutes, wakes, open to merge
+```
+
+| Measure | Definition |
+|---|---|
+| merged PRs | `sdlc:pr done` runs that did not fail (the skill runs only after a merge) |
+| human interventions | rows `by: human` carrying an `agent`, so a prompt typed inside a fleet session; divided by merged PRs |
+| blocked on a human | from a `blocked` status to that agent's next human row or non-blocked status |
+| wakes per agent | `by: fleet` prompts per agent, launch prompts excluded |
+| PR open to merge | each opened PR to the same agent's next merged-PR row; median and each |
+
+| Pitfall | Where | Status |
+|---|---|---|
+| rows written before this branch have no `agent`, so history before it yields no mission numbers | scripts/reflect.py mission() | deferred, the data was never recorded |
+| a PR merged by the owner without the agent running `pr done` is not counted | scripts/reflect.py mission() | deferred; every agent is told to run it |
+| a hook failing to record must not break the report | scripts/notify.py main() | fixed, try/except around record |
