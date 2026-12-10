@@ -1,0 +1,29 @@
+# publish-and-gates: every outward action has a gate
+
+## State: gates (ask | auto), one per outward or irreversible action
+
+| Gate | Default | Enforced by |
+|---|---|---|
+| push, pr (create), message, branch_delete | ask | guard.py, isolate.py (on the agent's commands) |
+| merge (`gh pr merge`) | ask (new, was under `pr`) | guard.py |
+| launch, wake, retire, cleanup | auto (today's behaviour) | guard.py on `fleet.py <verb> --run` |
+| clone_delete (`retire --delete-clone`) | ask | guard.py |
+
+`"gates": "strict"` (or any non-object word) sets every gate to ask or require, even with `autopilot`. `autopilot` sets every action gate auto.
+
+## Flow: guard.py
+
+```mermaid
+flowchart LR
+    C[Bash command] --> F{fleet.py verb with --run?}
+    F -- yes --> G{gate for the verb == ask?} -- yes --> A[ask]
+    F -- no --> P{git push / gh pr / branch delete}
+    P --> M{pr merge?} -- yes --> MG[merge gate]
+    P -- create --> PG[pr gate]
+```
+
+## Pitfalls
+| Hazard | Where | Status |
+|---|---|---|
+| Fleets with `pr=auto` and no `merge` key now ask before `gh pr merge` | gates.DEFAULTS | by design: owner asked for default ask; unattended modes deny |
+| A dry run of fleet.py acts on nothing | guard.fleet_gate | not gated, verified by test |
