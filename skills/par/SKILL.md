@@ -1,6 +1,6 @@
 ---
 name: par
-description: Run independent slices of the current plan in parallel inside one repo - one background agent per slice, each in its own git worktree, results merged by the main session. Use when plan.md has two or more slices that touch disjoint files.
+description: Run independent slices of the current plan in parallel inside one repo - one background agent per slice, each in its own git worktree, results merged by the main session. Use when plan.md has two or more slices that touch disjoint files; for work across repos or epics use fleet.
 argument-hint: "[slice numbers, default: all independent slices]"
 allowed-tools: Read, Agent, Bash(git:*), Bash(python3:*)
 model: sonnet

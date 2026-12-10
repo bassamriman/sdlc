@@ -1,6 +1,6 @@
 ---
 name: arch
-description: Architecture review of a design or diff - failure modes, idempotency, ordering, consistency, deadlines and retries, backpressure, p99 and fan-out, data growth, authz boundary, cost. Use for any design decision, new endpoint with writes, or before shipping.
+description: Architecture review of a design or diff - failure modes, idempotency, ordering, consistency, deadlines and retries, backpressure, p99 and fan-out, data growth, authz boundary, cost. Use for any design decision, a new endpoint with writes, or before shipping; review runs it as a lens.
 argument-hint: "[design text, file or diff, default: working tree vs the recorded base]"
 allowed-tools: Read, Grep, Glob, Bash(git:*)
 model: sonnet

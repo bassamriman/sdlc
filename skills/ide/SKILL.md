@@ -1,6 +1,6 @@
 ---
 name: ide
-description: Open the project, or a file:line from a review finding, in the IDE that matches the stack - PyCharm for Python, IntelliJ IDEA for Java, Kotlin and Scala, GoLand, RustRover, WebStorm, or VS Code and Cursor when configured. Use when asked to open the project or jump to a file in the IDE.
+description: "Open the project, or a file:line from a review finding, in the IDE that matches the stack (PyCharm, IntelliJ IDEA, GoLand, RustRover, WebStorm, VS Code, Cursor). Use when asked to open the project or jump to a file, or to inspect an agent's clone."
 argument-hint: "[file[:line]] [--print]"
 allowed-tools: Bash(python3:*)
 model: sonnet

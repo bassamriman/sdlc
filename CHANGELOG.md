@@ -2,6 +2,12 @@
 
 Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/plugin.json` and adds its entry here.
 
+## 0.3.0
+
+- The README, SPEC goal and constraint 2, and plugin.json lead with the fleet mission (hand an epic to a fleet, walk away, trust what merges, gate every outward or irreversible action); the single-agent loop comes second.
+- The launch prompt sends agents to `/sdlc:clarify` on an ambiguous brief and to `/sdlc:debug` on an unclear failure; the descriptions of clarify, debug, par, ide, telemetry, arch and standards say when to use them.
+- `scripts/fleet.py` is split into `fleet_core`, `fleet_sessions`, `fleet_clean`, `fleet_launch`, `fleet_waves`, `fleet_watch`, `fleet_view` and `fleet_lifecycle`, each under 300 lines; `fleet.py` keeps the command line and still exports every name. Behaviour and command line are unchanged. Tests patch a fleet function everywhere it is bound with `tests/fleetpatch.py`.
+
 ## 0.2.0
 
 - Telemetry records failed commands and skills (PostToolUseFailure), tags prompts sent by the fleet `by: fleet`, and names each row's agent and epic.
