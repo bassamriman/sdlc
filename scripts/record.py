@@ -116,22 +116,25 @@ def outcome(event: dict) -> bool | None:
 
 
 TYPED_SKILL = re.compile(r"(?:<command-name>|^)/(sdlc:[\w-]+)(?:</command-name>)?\s*(.*)", re.S)
-AUTOMATED = ("Fleet:", "Fleet orchestrator:")  # wake prompts written by fleet.py, not by a human
+AUTOMATED = ("Fleet:", "Fleet orchestrator:", "You are fleet agent ", "You are the orchestrator of epic ")  # wake and launch prompts written by fleet.py, not by a human
 
 
 def from_prompt(base: dict, prompt: str) -> dict | None:
-    """A typed /sdlc:<verb> counts as a skill use by the human; wake prompts are not intents; everything else is one."""
+    """A typed /sdlc:<verb> counts as a skill use by the human; a prompt the fleet sent is an intent `by: fleet`; everything else is the human's."""
     typed = TYPED_SKILL.search(prompt)
     if typed:
         args = re.sub(r"</?command-[a-z]+>", " ", typed.group(2)).strip()
         return {**base, "kind": "skill", "by": "human", "skill": typed.group(1), "args": args[:ARGS_MAX], "ok": True}
-    if not prompt or prompt.startswith("<") or prompt.startswith(AUTOMATED):
+    if not prompt or prompt.startswith("<"):
         return None
+    if prompt.startswith(AUTOMATED):
+        return {**base, "kind": "intent", "by": "fleet", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
     return {**base, "kind": "intent", "by": "human", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
 
 
 def from_event(event: dict) -> dict | None:
-    base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id")}
+    base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id"),
+            **{key: os.environ[env] for key, env in (("agent", "SDLC_AGENT_NAME"), ("epic", "SDLC_EPIC")) if os.environ.get(env)}}
     tool, tool_input = event.get("tool_name"), event.get("tool_input", {})
     if event.get("hook_event_name") == "UserPromptSubmit":
         return from_prompt(base, event.get("prompt", "").strip())

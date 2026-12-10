@@ -33,5 +33,25 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(matchers, ["Skill|Bash"])
 
 
+class FleetPromptTests(unittest.TestCase):
+    def prompt(self, text: str, env: dict | None = None) -> dict | None:
+        with unittest.mock.patch.dict(os.environ, env or {}):
+            return record.from_event({"hook_event_name": "UserPromptSubmit", "prompt": text, "cwd": "/x", "session_id": "s"})
+
+    def test_prompts_sent_by_the_fleet_are_tagged_fleet_not_human(self) -> None:
+        for text in ("Fleet: new message for you; act on it, then /sdlc:save.", "Fleet orchestrator: base moved. Then continue.",
+                     "You are fleet agent wake of epic e. Start with /sdlc:init.", "You are the orchestrator of epic e at /r. Run /sdlc:orchestrate"):
+            row = self.prompt(text)
+            self.assertEqual((row["kind"], row["by"]), ("intent", "fleet"), text)
+
+    def test_a_human_prompt_stays_human(self) -> None:
+        self.assertEqual(self.prompt("boot the service")["by"], "human")
+
+    def test_rows_inside_a_fleet_name_their_agent_and_epic(self) -> None:
+        row = self.prompt("boot the service", {"SDLC_AGENT_NAME": "wake", "SDLC_EPIC": "e1"})
+        self.assertEqual((row["agent"], row["epic"]), ("wake", "e1"))
+        self.assertNotIn("agent", self.prompt("boot the service", {"SDLC_AGENT_NAME": "", "SDLC_EPIC": ""}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,3 +19,20 @@ exit code, so `outcome()` could only ever say true. Failures arrive as PostToolU
 | Pitfall | Where | Status |
 |---|---|---|
 | PostToolUseFailure payload shape assumed (tool_name, tool_input, error) | scripts/record.py outcome() | inferred; only the event name is relied on |
+
+## Fleet prompts and attribution
+
+```mermaid
+flowchart LR
+  P[UserPromptSubmit] --> Q{prefix Fleet:, Fleet orchestrator:, You are fleet agent, You are the orchestrator?}
+  Q -- yes --> F[intent by=fleet]
+  Q -- typed /sdlc:verb --> S[skill by=human]
+  Q -- no --> H[intent by=human]
+```
+
+Every row also carries `agent` and `epic` from SDLC_AGENT_NAME and SDLC_EPIC when set, so reflect can attribute wakes and human prompts.
+`tests/test_scripts.py` TelemetryIntentTests: the assertion that a Fleet prompt records nothing now asserts `by == "fleet"` (the behaviour this slice replaces).
+
+| Pitfall | Where | Status |
+|---|---|---|
+| a human running `fleet.py wake <agent> <custom text>` is logged as fleet only when the text starts with "Fleet"; other custom text stays human | scripts/record.py AUTOMATED | deferred, cannot be told apart from a typed prompt |

@@ -724,7 +724,7 @@ class TelemetryIntentTests(unittest.TestCase):
         typed = prompt("<command-message>sdlc:review</command-message>\n<command-name>/sdlc:review</command-name>\n<command-args>--broad</command-args>")
         self.assertEqual((typed["kind"], typed["skill"], typed["by"]), ("skill", "sdlc:review", "human"))
         self.assertEqual(prompt("/sdlc:pr done")["skill"], "sdlc:pr")
-        self.assertIsNone(prompt("Fleet: an agent reported; run fleet.py orchestrate --run"))
+        self.assertEqual(prompt("Fleet: an agent reported; run fleet.py orchestrate --run")["by"], "fleet")
         self.assertEqual(prompt("boot the service")["kind"], "intent")
 
 
