@@ -160,7 +160,7 @@ class PrOpenFromState(unittest.TestCase):
 
     def test_blocked_done_and_no_pr_stay(self) -> None:
         self.assertEqual(self.status("blocked"), "blocked")
-        self.assertEqual(self.status("done"), "done")
+        self.assertEqual(self.status("done", pr=None), "done")
         self.assertEqual(self.status("in-progress", pr=None), "in-progress")
 
 

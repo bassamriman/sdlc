@@ -71,6 +71,8 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
     if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
+    if hooked and status == "done" and repo.exists() and not merged_on_github(repo, agent, pr):
+        status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
 
@@ -312,7 +314,7 @@ def prune_victims(root: Path, *, finished: bool) -> list[str]:
     victims = []
     for row in listed_sessions():
         sid, title = row.get("sessionId"), row.get("name", "")
-        if not sid or title not in titles or row.get("status") == "busy":
+        if not sid or title not in titles or row.get("status") in ("busy", "waiting"):  # a session waiting on a human may have one attached
             continue
         if is_duplicate(root, titles[title], sid) or (finished and owner.get(sid) in done):
             victims.append(row.get("id") or sid[:8])

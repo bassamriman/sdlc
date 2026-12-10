@@ -39,3 +39,19 @@ sequenceDiagram
 ## Flow: `fleet.py up --name <epic>`
 
 `main` -> `epic_name(args)` (`--name X`, `--name=X`, else first bare word) -> `bootstrap(root, name)` validates `[\w.-]+` and writes `fleet.json`. A missing value after `--name` gives no name (folder name is used).
+
+## Verified items (feedback 11-20, 12-05)
+
+| Item | Finding | Change | Status |
+|---|---|---|---|
+| launching a new agent kills open sessions | launch_new only runs the agent's own `claude --bg`; the only kill path is `prune` (every orchestrate step), which skipped busy rows but not rows waiting on a human | prune also skips `status: waiting` (scripts/fleet.py prune_victims) | fixed, verified by test; the original report could not be reproduced beyond this |
+| hook denial blocks the chained command with its `git add` | inherent: PreToolUse denies the call before any part runs | denial now says nothing ran and to run the add alone (scripts/guard.py `_main`); the gate itself is unchanged | fixed (message), verified |
+| epic done while a follow-up PR is open | agent status `done` from context.md was never rechecked once the hook recorded a new PR | `read_status`: done plus a hooked, unmerged PR reads pr-open | fixed, verified |
+
+```mermaid
+stateDiagram-v2
+    done --> pr_open: hook records a new PR that is not merged
+    pr_open --> done: that PR merges
+```
+
+Hazard: gh failing reads a done agent as pr-open until gh answers (epic not finished early: fails safe), inferred.

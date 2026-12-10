@@ -202,6 +202,8 @@ def _main() -> int:
         return 0
     if commit_blocked(command, event.get("cwd")):
         print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
+        if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
+            print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
     if forges_record(command):
         decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
