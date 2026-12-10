@@ -103,6 +103,9 @@ def plain(token: str) -> bool:
 
 
 def outcome(event: dict) -> bool | None:
+    """PostToolUse fires only for calls that succeeded; a failed call arrives as PostToolUseFailure, which is why none was ever logged."""
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        return False
     response = event.get("tool_response")
     if not isinstance(response, dict):
         return None
