@@ -194,7 +194,7 @@ def start_watch(root: Path) -> None:
         return
     pid_file = root / bus.ORCHESTRATOR / "watch.pid"
     pid_file.parent.mkdir(exist_ok=True)
-    proc = subprocess.Popen([sys.executable, __file__, "watch"], cwd=root, start_new_session=True,
+    proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name("fleet.py")), "watch"], cwd=root, start_new_session=True,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     pid_file.write_text(str(proc.pid))
 

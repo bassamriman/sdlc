@@ -47,6 +47,14 @@ class WatchStart(unittest.TestCase):
         self.assertEqual(seen, [True])
         self.assertEqual((root / bus.ORCHESTRATOR / "watch.pid").read_text(), "4242")
 
+    def test_the_watcher_runs_fleet_py_not_the_module_that_starts_it(self) -> None:
+        root = make_root()
+        with unittest.mock.patch.object(fleet.subprocess, "Popen", return_value=unittest.mock.Mock(pid=1)) as popen:
+            fleet.start_watch(root)
+        argv = popen.call_args[0][0]
+        self.assertEqual(Path(argv[1]).name, "fleet.py")
+        self.assertEqual(argv[2], "watch")
+
 
 class LaunchedRecord(unittest.TestCase):
     def launch(self, root, *, run, code):

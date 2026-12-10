@@ -44,3 +44,4 @@ Every function moved unchanged; `fleet.py` re-exports each name so `import fleet
 | A patch of `fleet.<name>` misses callers in other modules | tests | fixed: `fleetpatch.patch` patches every binding | verified |
 | Import cycle between modules | fleet_* | fixed: layered order above, no module imports upward | verified |
 | Scan findings on moved functions (length, params) | fleet_* | deferred: behaviour must stay unchanged in this move | verified |
+| `__file__` meant fleet.py when `start_watch` spawned the watcher; in fleet_waves.py it spawned a process that exited at once | fleet_waves.py `start_watch` | fixed: spawns `fleet.py`; test asserts argv | verified by review, then by a failing test |
