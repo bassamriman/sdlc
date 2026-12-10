@@ -1314,6 +1314,16 @@ def bootstrap(root: Path, name: str | None = None) -> Path:
     return root
 
 
+def epic_name(args: list[str]) -> str | None:
+    """`--name X`, `--name=X`, or (kept) the first bare word."""
+    for i, a in enumerate(args):
+        if a == "--name":
+            return args[i + 1] if i + 1 < len(args) else None
+        if a.startswith("--name="):
+            return a.split("=", 1)[1] or None
+    return next((a for a in args if not a.startswith("--")), None)
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
     if cmd == "init":
@@ -1325,8 +1335,7 @@ def main(argv: list[str]) -> int:
         return 0
     root = find_root(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()))
     if root is None and cmd == "up":
-        named = next((a for a in args if not a.startswith("--")), None)
-        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), named)
+        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), epic_name(args))
     if root is None:
         print("no .sdlc/fleet.json found here or above; run: fleet.py init <fleet.json>")
         return 2

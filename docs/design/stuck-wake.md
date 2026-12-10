@@ -35,3 +35,7 @@ sequenceDiagram
 | Hazard | Where | Status |
 |---|---|---|
 | osascript absent (Linux): only log and inbox | scripts/fleet.py tell_owner | deferred: no portable notifier |
+
+## Flow: `fleet.py up --name <epic>`
+
+`main` -> `epic_name(args)` (`--name X`, `--name=X`, else first bare word) -> `bootstrap(root, name)` validates `[\w.-]+` and writes `fleet.json`. A missing value after `--name` gives no name (folder name is used).
