@@ -389,10 +389,10 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(decision(other), "ask")
         fleet = json.loads((self.root / ".sdlc" / "fleet.json").read_text())
         (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({**fleet, "autopilot": True}))
-        self.assertIn("SDLC_GATES=commit=check,push=auto,pr=auto,message=auto,branch_delete=auto", run("fleet.py", "launch", "api", cwd=self.root).stdout)
+        self.assertIn("SDLC_GATES=commit=check,push=auto,pr=auto,merge=auto,message=auto,branch_delete=auto", run("fleet.py", "launch", "api", cwd=self.root).stdout)
         (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({**fleet, "gates": {"push": "auto"}, "env": {"GIT_CONSENT_GROUPS": "none"}}))
         self.assertIn("GIT_CONSENT_GROUPS=none", run("fleet.py", "launch", "api", cwd=self.root).stdout)
-        self.assertIn("SDLC_GATES=commit=check,push=auto,pr=ask,message=ask,branch_delete=ask", run("fleet.py", "launch", "api", cwd=self.root).stdout)
+        self.assertIn("SDLC_GATES=commit=check,push=auto,pr=ask,merge=ask,message=ask,branch_delete=ask", run("fleet.py", "launch", "api", cwd=self.root).stdout)
 
     def test_isolation_asks_on_bash_writes_outside_only(self) -> None:
         env = {"SDLC_AGENT_WORKSPACE": str(self.root / "api")}

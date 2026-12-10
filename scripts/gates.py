@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 
-DEFAULTS = {"commit": "check", "push": "ask", "pr": "ask", "message": "ask", "branch_delete": "ask", "diagram": "off", "record": "require", "review": "off"}
-STRICT = {**DEFAULTS, "diagram": "require", "record": "require", "review": "require"}  # a misspelled value tightens to the strictest choice
-AUTOPILOT = {**DEFAULTS, "push": "auto", "pr": "auto", "message": "auto", "branch_delete": "auto"}
-VALUES = {"commit": {"check", "off"}, "push": {"ask", "auto"}, "pr": {"ask", "auto"}, "message": {"ask", "auto"},
-          "branch_delete": {"ask", "auto"}, "diagram": {"off", "require"}, "record": {"off", "require"}, "review": {"off", "require"}}
+# Outward or irreversible actions, each ask or auto. push, pr (create), merge, message, branch_delete are enforced by guard.py and isolate.py on the
+# agent's own commands; launch, wake, retire, clone_delete (retire --delete-clone) and cleanup (prune) by guard.py on the orchestrator's fleet.py commands.
+# Defaults keep today's behaviour: only merge and clone_delete are new questions, because they cannot be undone.
+ACTIONS = ("push", "pr", "merge", "message", "branch_delete", "launch", "wake", "retire", "clone_delete", "cleanup")
+DEFAULTS = {"commit": "check", **{a: "ask" for a in ACTIONS[:5]}, **{a: "auto" for a in ACTIONS[5:]}, "clone_delete": "ask", "diagram": "off", "record": "require", "review": "off"}
+STRICT = {**DEFAULTS, **{a: "ask" for a in ACTIONS}, "diagram": "require", "record": "require", "review": "require"}  # a misspelled value tightens to the strictest choice
+AUTOPILOT = {**DEFAULTS, **{a: "auto" for a in ACTIONS}}
+VALUES = {"commit": {"check", "off"}, **{a: {"ask", "auto"} for a in ACTIONS}, "diagram": {"off", "require"}, "record": {"off", "require"}, "review": {"off", "require"}}
 
 
 def parse(spec: str) -> dict:
@@ -22,6 +25,8 @@ def current() -> dict:
 
 
 def encode(fleet: dict) -> str:
+    if isinstance(fleet.get("gates"), str):  # the preset "strict"; any other word is a typo and tightens to it
+        return ",".join(f"{k}={v}" for k, v in STRICT.items())
     base = AUTOPILOT if fleet.get("autopilot") else DEFAULTS
     return ",".join(f"{k}={v}" for k, v in parse(",".join(f"{k}={v}" for k, v in {**base, **fleet.get("gates", {})}.items())).items())
 

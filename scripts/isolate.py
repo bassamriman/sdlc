@@ -28,6 +28,7 @@ def decide(wanted: str, text: str) -> None:
 
 def inside(path: str, allowed: list[str], *, system_ok: bool = False) -> bool:
     real = os.path.realpath(path)
+    real += os.sep  # the allowed folder itself counts, not only what is below it
     return any(real.startswith(prefix) for prefix in allowed) or (system_ok and real.startswith(SYSTEM))
 
 
@@ -36,7 +37,7 @@ def real_place(path: str) -> bool:
     return os.path.exists(path) or os.path.isdir(os.path.dirname(path.rstrip("/")) or "/") and path.count("/") > 1
 
 
-SEGMENT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+SEGMENT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")  # a newline ends a command too
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?(?![>&])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and is none
 VERB = re.compile(r"^(?:\w+=\S*\s+)*(?:sudo\s+)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed\s+-i|perl\s+-p?i|(?:python[0-9.]*|node|perl|ruby)\s+-[ce])\b")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
@@ -85,10 +86,48 @@ def segment_targets(segment: str, cwd: str) -> list[str]:
     return targets
 
 
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--file|--body-file)\s*-(?:\s|$)")  # a heredoc fed to these is text; to a shell or interpreter it is commands
+
+
+def heredoc_opening(line: str):
+    """The heredoc this line opens, only when its << is real (not inside quotes, not in a comment) and it feeds a data sink; else None, and the body is judged as commands."""
+    comment = line.find(" #")
+    spans = [m.span() for m in QUOTED.finditer(line)]
+    for found in HEREDOC.finditer(line):
+        if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
+            continue
+        command = re.split(r"&&|\|\||;|\|", QUOTED.sub("''", line[:found.start()]))[-1].strip()
+        return found if DATA_SINK.search(command) else None
+    return None
+
+
+SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
+
+
+def without_heredoc_bodies(command: str) -> str:
+    """A heredoc body fed to cat, tee, echo, printf or a `-F -` / `--body-file -` flag is data, never one fed to a shell or interpreter. A quoted delimiter keeps it literal, so it is dropped; an unquoted one still runs its
+    $(...) and backticks, so those stay. The line that opens the heredoc, and everything after the closing delimiter, is still judged."""
+    out, pending, lines = [], None, command.split("\n")
+    for number, line in enumerate(lines):
+        if pending is None:
+            out.append(line)
+            found = heredoc_opening(line)
+            closed = found and any(later.strip() == found.group(2) for later in lines[number + 1:])  # no closing line: it is not a heredoc, judge everything
+            pending = (found.group(2), bool(found.group(1))) if closed else None
+        elif line.strip() == pending[0]:
+            out.append(";")
+            pending = None
+        elif not pending[1]:
+            out.extend(SUBSTITUTION.findall(line))
+    return "\n".join(out)
+
+
 def write_targets(command: str, cwd: str) -> list[str]:
     """Every path the command writes, segment by segment, following `cd` so relative targets resolve where they land."""
     targets = []
-    for segment in SEGMENT.split(command):
+    for segment in SEGMENT.split(without_heredoc_bodies(command)):
         cd = re.match(r"^cd\s+(\S+)\s*$", segment.strip())
         if cd:
             cwd = resolve(cd.group(1), cwd)

@@ -24,7 +24,8 @@ PR_ACTION = re.compile(AT_COMMAND + r"gh\b(?:\s+(?:-R|--repo)\s+\S+|\s+-\S+)*\s+
 OTHER_HEAD = re.compile(r"(^|\s)(-H|--head)(\s|=|$)")
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
-RELEVANT = re.compile(r"\b(git|gh)\b")
+FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune)\b(?P<rest>[^|&;]*)""")
+RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
 
 
 def decide(decision: str, reason: str) -> None:
@@ -114,9 +115,23 @@ def review_missing(command: str, cwd: str | None) -> bool:
     return not reviewed or not head or reviewed != head
 
 
+def fleet_gate(command: str) -> str | None:
+    """The gate an orchestrator's fleet.py command acts under; a dry run (no --run) acts on nothing."""
+    found = FLEET.search(command)
+    if not found or "--run" not in found.group("rest").split():
+        return None
+    verb, rest = found.group("verb"), found.group("rest").split()
+    if verb == "retire":
+        return "clone_delete" if "--delete-clone" in rest else "retire"
+    return {"prune": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
+
+
 def confirmations(command: str) -> None:
     """Human gates per SDLC_GATES; the bare force-push denial never relaxes."""
     gate = gates.current()
+    acting = fleet_gate(command)
+    if acting and gate[acting] == "ask":
+        return decide("ask", f"sdlc: confirm fleet action ({acting} gate)")
     push = PUSH.search(command)
     rest = re.sub(r"(^|\s)--force-with-lease(=\S*)?(?=\s|$)", " ", push.group("rest")) if push else ""
     if push and FORCE.search(rest):
@@ -125,8 +140,8 @@ def confirmations(command: str) -> None:
         decide("ask", "sdlc: confirm remote branch delete")
     elif push and gate["push"] == "ask":
         decide("ask", "sdlc: confirm push")
-    elif PR_ACTION.search(command) and gate["pr"] == "ask":
-        decide("ask", "sdlc: confirm PR action (gh may push the branch first)")
+    elif (pr := PR_ACTION.search(command)) and gate["merge" if pr.group("verb") == "merge" else "pr"] == "ask":
+        decide("ask", "sdlc: confirm PR merge" if pr.group("verb") == "merge" else "sdlc: confirm PR action (gh may push the branch first)")
     elif BRANCH_DELETE.search(command) and gate["branch_delete"] == "ask":
         decide("ask", "sdlc: confirm branch delete")
 
