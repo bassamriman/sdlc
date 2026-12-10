@@ -106,21 +106,24 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
 
 
 KEYS = "|".join(st.RECORDS)
-STATE_FILE = r"\S*state\.json"
+STATE_FILE = r"(?:\S*/)?\.sdlc/state\.json|(?<![\w./-])state\.json"  # the record file, by its folder or bare inside it; not /tmp/state.json
 RECORD_WRITE = re.compile(
     rf"state\.py\W+(?:(?:set|unset)\W+(?:{KEYS})\b|reviewed\b|mark-checked\b)"  # the CLI forms
-    r"|\breviewrec\.py\b"  # the hook runs it, never a command: its payload is whatever stdin says
+    r"|(?:\bpython[\d.]*\s+(?:-\S+\s+)*|\|\s*|^\s*)\S*reviewrec\.py\b"  # the hook runs it, never a command: its payload is whatever stdin says; reading or adding the file is fine
     rf"|(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?{STATE_FILE}"  # a redirect or tee into the file
-    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*state\.json|\b(?:cp|mv|install|ln)\b[^|;&]*(?:state\.json|\.sdlc/?)[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file or its folder as destination
+    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*{STATE_FILE}|\b(?:cp|mv|install|ln)\b[^|;&]*(?:{STATE_FILE}|\.sdlc/?)[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file or its folder as destination
 )
-CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|__import__|state\.json|\bsdlc\b.*\bstate\b|\b(?:{KEYS})\b|checked_")
+CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
+WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
 def forges_record(command: str) -> bool:
     """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
-    return bool(RECORD_WRITE.search(command)) or bool(CODE_WRITE.search(command) and CODE_FORGE.search(command))
+    code = CODE_WRITE.search(command)
+    body = command[code.end():] if code else ""
+    return bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
 
 
 def review_missing(command: str, cwd: str | None) -> bool:

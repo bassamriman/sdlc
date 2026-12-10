@@ -37,8 +37,6 @@ Pitfalls:
 | isolate.py's write-target scan misses a bare relative `.sdlc/state.json` | scripts/isolate.py RELATIVE | deferred: guard.py covers the write shapes; Write and Edit are protected |
 | A reviewer told to reply OK still records a review | scripts/reviewrec.py | deferred: needs a verdict format in the reviewer's final message, unverified in the hook payload |
 | Rebase order resent every step while the agent was busy | scripts/fleet.py order_rebase | fixed: message once per tip, only the wake retried |
-| isolate.py's write-target scan misses a bare relative `.sdlc/state.json` | scripts/isolate.py RELATIVE | deferred: guard.py covers the write shapes; Write and Edit are protected |
-| A reviewer told to reply OK still records a review | scripts/reviewrec.py | deferred: needs a verdict format in the reviewer's final message, unverified in the hook payload |
 | Any finished reviewer (a refuter too) records the review, not only a clean one | scripts/reviewrec.py | deferred: the hook sees no verdict; a fix commit moves HEAD and needs a new reviewer |
 | SubagentStop payload field `agent_type` | scripts/reviewrec.py | inferred, not verified against a live session |
 | `state.py reviewed` and `mark-checked` removed | scripts/state.py | fixed: tests in test_gates_review.py now call reviewrec.py |
