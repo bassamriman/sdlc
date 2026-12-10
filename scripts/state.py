@@ -28,9 +28,11 @@ def head_sha(cwd: str | None = None) -> str | None:
 
 
 def root(cwd: str | None = None) -> Path:
-    base = Path(cwd or ".")
-    out = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=base, capture_output=True, text=True)
-    return Path(out.stdout.strip()) if out.returncode == 0 else base.resolve()
+    """The repository top: the nearest folder holding .git (a directory, or the file a worktree has). Walks up instead of starting git, which cost half a hook's time."""
+    base = Path(cwd or ".").resolve()
+    if not base.is_dir():
+        raise FileNotFoundError(f"no such directory: {base}")  # as starting git there did: a gate that cannot look must not open
+    return next((d for d in (base, *base.parents) if (d / ".git").exists()), base)
 
 
 def path(cwd: str | None = None) -> Path:

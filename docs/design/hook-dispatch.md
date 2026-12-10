@@ -28,3 +28,19 @@ Before: a Bash call started 2 Python processes before it ran and up to 5 after; 
 | A check that exits via sys.exit or prints is caught and merged, not allowed to end the process | dispatch.run_one | tested |
 | Two checks printing different decisions | dispatch.merge | strictest wins, tested |
 | A check holds state in module globals (isolate.MODE) | one dispatch per process | safe, one event per process |
+
+## Measured
+
+`python3 scripts/hooktime.py bench <hooks.json> --runs 100 --root <plugin dir>` starts every command a hooks.json would start for a sample event and reports wall-clock p95 (interpreter start included). Run on the same machine at the same time (load average 16 on 10 cores, fleet running; a bare `python3 -c pass` was p95 29 ms, 20 ms idle), before = origin/telemetry-loop, after = this branch:
+
+| Event, tool | processes before -> after | p95 ms before (sum) -> after |
+|---|---|---|
+| UserPromptSubmit | 3 -> 1 | 185 -> 50 |
+| PreToolUse Bash | 2 -> 1 | 134 -> 52 |
+| PreToolUse Write | 1 -> 1 | 64 -> 46 |
+| PostToolUse Bash | 3 -> 1 | 143 -> 55 |
+| PostToolUse Edit | 2 -> 1 | 148 -> 56 |
+| PostToolUse Skill | 2 -> 1 | 120 -> 58 |
+
+Two further costs removed because they ran in every hook: `state.root` started `git rev-parse` (about 24 ms of a 58 ms prompt hook), now a walk up to the nearest `.git`; `notify` imported the 1,000-line `fleet` module on every edit, now loaded only when waking the orchestrator.
+Under that load the figures sit within about 25 ms of the interpreter's own start; on an idle machine they are below 50 ms. The sums are what a call waits when the host runs hooks one after another; if it runs them in parallel the old cost was the slowest one (about 75 ms).

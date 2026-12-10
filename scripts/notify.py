@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 import bus
-import fleet
 import record
 
 STATUS = re.compile(r"\*\*(Status|PR)\*\*:?[ \t]*([^*\n]+)")
@@ -19,6 +18,8 @@ STATUS = re.compile(r"\*\*(Status|PR)\*\*:?[ \t]*([^*\n]+)")
 
 def wake_orchestrator(root: Path) -> None:
     """Detached, so a hook never waits on claude; only when the orchestrator is idle (a busy one sees the nudge next turn)."""
+    import fleet  # 1,000 lines that only a fleet's wake needs
+
     if fleet.session_state(root, bus.ORCHESTRATOR) not in ("idle", "stopped"):
         return
     text = "Fleet: an agent reported; run fleet.py orchestrate --run, read your inbox, update context.md."

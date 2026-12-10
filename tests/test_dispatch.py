@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -100,6 +101,41 @@ class Dispatch(unittest.TestCase):
     def test_an_unknown_event_or_tool_is_silent_and_allowed(self) -> None:
         self.assertEqual(self.dispatch("PreToolUse", {"tool_name": "Read", "tool_input": {}}).returncode, 0)
         self.assertEqual(self.dispatch("Nonsense", {}).returncode, 0)
+
+
+class RepoRoot(unittest.TestCase):
+    """state.root runs on every hook call, so it finds the repository by walking up, not by starting git."""
+
+    def setUp(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        self.dir = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def root(self, cwd: Path) -> Path:
+        import state
+        with unittest.mock.patch.object(state.subprocess, "run", side_effect=AssertionError("git was started")):
+            return state.root(str(cwd))
+
+    def test_a_nested_folder_resolves_to_the_repository_top(self) -> None:
+        (self.dir / ".git").mkdir()
+        (self.dir / "a" / "b").mkdir(parents=True)
+        self.assertEqual(self.root(self.dir / "a" / "b"), self.dir)
+
+    def test_a_worktree_marker_file_counts_as_a_repository(self) -> None:
+        (self.dir / ".git").write_text("gitdir: /elsewhere\n")
+        self.assertEqual(self.root(self.dir), self.dir)
+
+    def test_outside_any_repository_the_folder_itself_is_the_root(self) -> None:
+        with unittest.mock.patch.object(Path, "exists", lambda self: False):
+            self.assertEqual(self.root(self.dir), self.dir)
+
+
+class LazyImports(unittest.TestCase):
+    def test_an_edit_outside_a_fleet_never_loads_the_fleet_module(self) -> None:
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import notify, prlink, scan; print('fleet' in sys.modules)"
+        out = subprocess.run([sys.executable, "-c", code, str(SCRIPTS)], capture_output=True, text=True)
+        self.assertEqual(out.stdout.strip(), "False", out.stderr)
 
 
 ROOT = SCRIPTS.parent
