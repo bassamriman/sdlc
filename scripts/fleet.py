@@ -71,6 +71,8 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "pr-open"  # the prlink hook wrote the PR; the agent's own save may lag behind it
     if status == "pr-open" and repo.exists() and merged_on_github(repo, agent, pr):
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
+    if hooked and status == "done" and repo.exists() and pr_is_open(repo, pr):
+        status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
     return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
 
 
@@ -101,6 +103,11 @@ def gh_out(repo: Path, *args: str) -> str:
         return subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True, timeout=20).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
+
+
+def pr_is_open(repo: Path, pr: str) -> bool:
+    """OPEN only: a closed or merged PR, or a gh failure, leaves the agent's saved status alone."""
+    return gh_out(repo, "pr", "view", pr, "--json", "state", "-q", ".state") == "OPEN"
 
 
 def pr_merged_by_url(repo: Path, pr: str) -> bool:
@@ -195,15 +202,38 @@ def session_row(root: Path, name: str) -> dict | None:
     return row_of(listing, session_id(root, name, listing))
 
 
+STUCK_SECONDS = 600
+WAKEABLE = ("idle", "stopped")  # broadcasts and the orchestrator nudge never cut off a long silent tool run
+RECOVERABLE = WAKEABLE + ("stuck",)  # a targeted wake may stop and resume a stuck session
+
+
+def jobs_dir() -> Path:
+    return Path(os.environ.get("SDLC_JOBS_DIR") or Path.home() / ".claude" / "jobs")
+
+
+def quiet_seconds(row: dict) -> float | None:
+    """Seconds since the session's job record last changed; None when it has no record (then nothing proves it stuck)."""
+    key = row.get("id") or str(row.get("sessionId") or "")[:8]
+    if not key:
+        return None
+    record = jobs_dir() / str(key)
+    try:
+        return time.time() - max(f.stat().st_mtime for f in record.iterdir() if f.is_file())
+    except (OSError, ValueError):
+        return None
+
+
 def session_state(root: Path, name: str, listing: list[dict] | None = None) -> str:
-    """busy | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
+    """busy | stuck (listed busy, no new output for `stuck_seconds`) | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
     listing = listed_sessions() if listing is None else listing
     sid = session_id(root, name, listing)
     row = row_of(listing, sid)
     if row is None:
         return "stopped" if sid else "absent"  # agent view may drop a finished session; its conversation still resumes
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
-        return "busy"
+        quiet = quiet_seconds(row)
+        limit = load_fleet(root).get("stuck_seconds", STUCK_SECONDS)
+        return "stuck" if quiet is not None and quiet > limit else "busy"
     return "idle" if alive(row) else "stopped"
 
 
@@ -264,7 +294,7 @@ def wake_now(root: Path, name: str, text: str) -> bool:
     command = wake_command(root, name, text)
     if state in ("busy", "absent") or not command:
         return False
-    if state == "idle" and not stop_and_wait(root, name):
+    if state in ("idle", "stuck") and not stop_and_wait(root, name):
         return False
     out = subprocess.run(command, shell=True, capture_output=True, text=True)
     copy = re.search(r"started a copy as ([0-9a-f]+)", out.stderr + out.stdout)
@@ -293,7 +323,7 @@ def prune_victims(root: Path, *, finished: bool) -> list[str]:
     victims = []
     for row in listed_sessions():
         sid, title = row.get("sessionId"), row.get("name", "")
-        if not sid or title not in titles or row.get("status") == "busy":
+        if not sid or title not in titles or row.get("status") in ("busy", "waiting"):  # a session waiting on a human may have one attached
             continue
         if is_duplicate(root, titles[title], sid) or (finished and owner.get(sid) in done):
             victims.append(row.get("id") or sid[:8])
@@ -753,11 +783,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
-        if entry["status"] == "in-progress" and not reasons and state in ("idle", "stopped"):
+        if entry["status"] == "in-progress" and not reasons and state in RECOVERABLE:
             reasons.append("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason")
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
-        if reasons and state in ("idle", "stopped") and (wake_now(root, name, text) if run else True):
+        if reasons and state in RECOVERABLE and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return woken, stalled
 
@@ -868,6 +898,44 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
 WATCH_INTERVAL = 60
 
 
+STALL_SECONDS = 600
+
+
+def tell_owner(root: Path, text: str) -> None:
+    """Reach the human: a desktop notification where there is one, always the log and the orchestrator's inbox."""
+    log = root / bus.ORCHESTRATOR / "stalls.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
+    bus.send((root, bus.ORCHESTRATOR), bus.ORCHESTRATOR, text)
+    if shutil.which("osascript"):
+        script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
+        try:
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # the log and the inbox already carry it
+
+
+def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
+    """Tell the owner once about each agent that has waited on a human (permission, trust, a question) for over STALL_SECONDS."""
+    if not listing:  # claude could not be listed: tell nobody and forget nothing
+        return []
+    path = root / bus.ORCHESTRATOR / "stalls.json"
+    told = _load(path, {})
+    sent = []
+    for name in active(root):
+        row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
+        quiet = quiet_seconds(row) if row and row.get("status") == "waiting" else None
+        key = f"{row.get('sessionId')}:{row.get('waitingFor')}" if row else ""
+        if quiet is None or quiet < STALL_SECONDS or told.get(name) == key:
+            continue
+        told[name] = key
+        tell_owner(root, f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open session {row['name']} ({str(row.get('sessionId'))[:8]}) with `claude attach {str(row.get('sessionId'))[:8]}` or in claude agents.")
+        sent.append(name)
+    _store(path, {n: k for n, k in told.items() if n in sent or any(k == f"{r.get('sessionId')}:{r.get('waitingFor')}" for r in listing)})
+    return sent
+
+
 def watch_signature(root: Path) -> str:
     """What changes when something happens outside any session: the base tip (a PR merged on GitHub), each status, and the
     orchestrator's unread count (a message sent while it was busy, whose wake had no effect, is retried once it is idle)."""
@@ -887,6 +955,7 @@ def watch_step(root: Path) -> dict:
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
+    stall_alarms(root, listed_sessions())
     last = last or now
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
@@ -967,7 +1036,7 @@ def up(root: Path, *, run: bool) -> dict:
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
     text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-    woken = [name for name in active(root) if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True)]
+    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True)]
     return {"woken": woken}
 
 
@@ -978,7 +1047,7 @@ def fanout(root: Path, text: str, *, run: bool) -> dict:
     woken = []
     for name in active(root):
         text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-        if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True):
+        if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return {"sent_to": "all", "woken": woken}
 
@@ -1261,6 +1330,16 @@ def bootstrap(root: Path, name: str | None = None) -> Path:
     return root
 
 
+def epic_name(args: list[str]) -> str | None:
+    """`--name X`, `--name=X`, or (kept) the first bare word."""
+    for i, a in enumerate(args):
+        if a == "--name":
+            return args[i + 1] if i + 1 < len(args) else None
+        if a.startswith("--name="):
+            return a.split("=", 1)[1] or None
+    return next((a for a in args if not a.startswith("--")), None)
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
     if cmd == "init":
@@ -1272,8 +1351,7 @@ def main(argv: list[str]) -> int:
         return 0
     root = find_root(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()))
     if root is None and cmd == "up":
-        named = next((a for a in args if not a.startswith("--")), None)
-        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), named)
+        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), epic_name(args))
     if root is None:
         print("no .sdlc/fleet.json found here or above; run: fleet.py init <fleet.json>")
         return 2
