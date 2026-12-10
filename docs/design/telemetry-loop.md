@@ -102,3 +102,20 @@ sequenceDiagram
 | rows written before this branch have no `agent`, so history before it yields no mission numbers | scripts/reflect.py mission() | deferred, the data was never recorded |
 | a PR merged by the owner without the agent running `pr done` is not counted | scripts/reflect.py mission() | deferred; every agent is told to run it |
 | a hook failing to record must not break the report | scripts/notify.py main() | fixed, try/except around record |
+
+## Version drift
+
+```mermaid
+flowchart LR
+  S[SessionStart session.py] --> D[drift.line: git rev-list --count HEAD..@upstream, local refs]
+  D -->|n > 0| P[print: plugin is n commits behind]
+  S --> R[drift.refresh: detached git fetch, at most hourly via plugin-fetch.at]
+```
+
+Version is 0.2.0 and CHANGELOG.md covers PRs 1 to 8 (0.1.0) plus this branch (0.2.0). A test pins that the changelog names the current version.
+
+| Pitfall | Where | Status |
+|---|---|---|
+| the line reflects the last fetch, so it can lag one hour behind origin | scripts/drift.py refresh() | accepted: session start must not wait on the network |
+| a checkout with no upstream or outside git prints nothing | scripts/drift.py behind() | fixed, verified |
+| another agent bumping the version in a parallel PR will conflict on plugin.json and CHANGELOG.md | .claude-plugin/plugin.json | deferred, the second PR to merge rebases |

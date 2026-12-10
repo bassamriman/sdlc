@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import drift  # noqa: E402
 import record  # noqa: E402
 import reflect  # noqa: E402
 
@@ -173,6 +175,54 @@ class MissionMetricTests(unittest.TestCase):
             record.on_pr("https://github.com/o/r/pull/1")
             rows = reflect.read("usage")
         self.assertEqual([(r["kind"], r.get("status") or r.get("event"), r["agent"]) for r in rows], [("status", "blocked", "wake"), ("pr", "open", "wake")])
+
+
+class VersionTests(unittest.TestCase):
+    def test_version_and_changelog_agree(self) -> None:
+        version = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"]
+        self.assertNotEqual(version, "0.1.0")
+        changelog = (ROOT / "CHANGELOG.md").read_text()
+        self.assertIn(f"## {version}", changelog)
+        for n in range(1, 9):
+            self.assertIn(f"PR {n},", changelog)
+
+    def git(self, cwd: Path, *args: str) -> str:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
+
+    def pair(self) -> tuple[Path, Path]:
+        base = Path(tempfile.mkdtemp())
+        origin, clone = base / "origin", base / "clone"
+        self.git(base, "init", "-q", "-b", "main", str(origin))
+        self.git(origin, "commit", "-q", "--allow-empty", "-m", "one")
+        self.git(base, "clone", "-q", str(origin), str(clone))
+        return origin, clone
+
+    def test_a_current_checkout_says_nothing(self) -> None:
+        _, clone = self.pair()
+        self.assertEqual(drift.behind(clone), 0)
+        self.assertIsNone(drift.line(clone))
+
+    def test_a_checkout_behind_its_origin_says_how_far(self) -> None:
+        origin, clone = self.pair()
+        for name in ("two", "three"):
+            self.git(origin, "commit", "-q", "--allow-empty", "-m", name)
+        self.git(clone, "fetch", "-q")
+        self.assertEqual(drift.behind(clone), 2)
+        self.assertIn("2 commits behind", drift.line(clone))
+
+    def test_no_upstream_or_not_a_repo_is_silent(self) -> None:
+        self.assertIsNone(drift.line(Path(tempfile.mkdtemp())))
+        base = Path(tempfile.mkdtemp())
+        self.git(base, "init", "-q", "-b", "main")
+        self.assertIsNone(drift.line(base))
+
+    def test_the_background_fetch_runs_at_most_once_an_hour(self) -> None:
+        _, clone = self.pair()
+        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": tempfile.mkdtemp()}), unittest.mock.patch("subprocess.Popen") as popen:
+            drift.refresh(clone)
+            drift.refresh(clone)
+        self.assertEqual(popen.call_count, 1)
 
 
 if __name__ == "__main__":
