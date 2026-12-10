@@ -887,6 +887,39 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
 WATCH_INTERVAL = 60
 
 
+STALL_SECONDS = 600
+
+
+def tell_owner(root: Path, text: str) -> None:
+    """Reach the human: a desktop notification where there is one, always the log and the orchestrator's inbox."""
+    log = root / bus.ORCHESTRATOR / "stalls.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
+    bus.send((root, bus.ORCHESTRATOR), bus.ORCHESTRATOR, text)
+    if shutil.which("osascript"):
+        script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
+        subprocess.run(["osascript", "-e", script], capture_output=True)
+
+
+def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
+    """Tell the owner once about each agent that has waited on a human (permission, trust, a question) for over STALL_SECONDS."""
+    path = root / bus.ORCHESTRATOR / "stalls.json"
+    told = _load(path, {})
+    sent = []
+    for name in active(root):
+        row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
+        quiet = quiet_seconds(row) if row and row.get("status") == "waiting" else None
+        key = f"{row.get('sessionId')}:{row.get('waitingFor')}" if row else ""
+        if quiet is None or quiet < STALL_SECONDS or told.get(name) == key:
+            continue
+        told[name] = key
+        tell_owner(root, f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open session {row['name']} ({str(row.get('sessionId'))[:8]}) with `claude attach {str(row.get('sessionId'))[:8]}` or in claude agents.")
+        sent.append(name)
+    _store(path, {n: k for n, k in told.items() if n in sent or any(k == f"{r.get('sessionId')}:{r.get('waitingFor')}" for r in listing)})
+    return sent
+
+
 def watch_signature(root: Path) -> str:
     """What changes when something happens outside any session: the base tip (a PR merged on GitHub), each status, and the
     orchestrator's unread count (a message sent while it was busy, whose wake had no effect, is retried once it is idle)."""
@@ -906,6 +939,7 @@ def watch_step(root: Path) -> dict:
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
+    stall_alarms(root, listed_sessions())
     last = last or now
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
