@@ -59,5 +59,26 @@ class GateAudit(unittest.TestCase):
         self.assertEqual(guard("python3 scripts/fleet.py wake api hi", "wake=ask"), "allow", "a dry run acts on nothing")
 
 
+class MergeRuleInPrompt(unittest.TestCase):
+    def prompt(self, spec) -> str:
+        from test_fleet_slices import make_root, prompt_of
+        return prompt_of(make_root(gates=spec))
+
+    def test_ask_tells_the_agent_not_to_merge_and_to_report_pr_open(self) -> None:
+        text = self.prompt(None)
+        self.assertIn("Do not merge your PR", text)
+        self.assertIn("the human or orchestrator merges", text)
+        self.assertNotIn("gh pr merge --merge", text)
+
+    def test_auto_tells_the_agent_to_merge_after_green_check_and_review(self) -> None:
+        text = self.prompt({"merge": "auto"})
+        self.assertIn("gh pr merge --merge", text)
+        self.assertIn("once your check is green and the /sdlc:wrap review is done", text)
+        self.assertNotIn("Do not merge", text)
+
+    def test_strict_forbids_merging(self) -> None:
+        self.assertIn("Do not merge your PR", self.prompt("strict"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -341,6 +341,13 @@ def start_contract(root: Path, agent: dict, fleet: dict) -> str:
             "once it merges; otherwise build against the PR's contract and the artifact it publishes.")
 
 
+def merge_rule(fleet: dict) -> str:
+    """The merge gate, said in words, so an agent neither guesses nor refuses."""
+    if gates.parse(gates.encode(fleet))["merge"] == "auto":
+        return "Merge rule: once your check is green and the /sdlc:wrap review is done, merge your own PR with gh pr merge --merge without asking."
+    return "Merge rule: Do not merge your PR; when check is green and the wrap review is done, save Status pr-open and tell the orchestrator on the bus: the human or orchestrator merges."
+
+
 def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     name, epic = agent["name"], fleet["name"]
     workspace, repo = root / name, repo_dir(root, agent)
@@ -353,7 +360,7 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     else:
         push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open; the push and PR gates ask the human, "
                 "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
-    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
+    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
               f"before deciding anything, and ask the orchestrator over the bus to change it. Run /sdlc:save before you stop.")
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())

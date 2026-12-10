@@ -27,3 +27,14 @@ flowchart LR
 |---|---|---|
 | Fleets with `pr=auto` and no `merge` key now ask before `gh pr merge` | gates.DEFAULTS | by design: owner asked for default ask; unattended modes deny |
 | A dry run of fleet.py acts on nothing | guard.fleet_gate | not gated, verified by test |
+
+## Flow: the merge rule reaches the agent
+```mermaid
+sequenceDiagram
+    participant F as fleet.json gates
+    participant L as fleet.launch_command
+    participant A as agent
+    F->>L: gates.encode -> merge=ask|auto
+    L->>A: prompt "Merge rule: ..." (ask: do not merge, report pr-open; auto: gh pr merge --merge after green check + review)
+    A->>A: guard.py enforces the same gate on gh pr merge
+```
