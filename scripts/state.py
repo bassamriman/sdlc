@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import time
@@ -137,6 +138,39 @@ def phase_hook() -> int:
     return 0
 
 
+STATUSES = ("not-started", "in-progress", "blocked", "pr-open", "done")
+
+
+def set_status(args: list[str]) -> int:
+    """`status <value> [--pr <url|none>]`: rewrite only the Status and PR fields of .sdlc/context.md, tell the orchestrator and the
+    usage log what the saving hook would have; /sdlc:save stays for the full snapshot."""
+    if not args or args[0] not in STATUSES:
+        print(f"usage: state.py status {'|'.join(STATUSES)} [--pr <url|none>]", file=sys.stderr)
+        return 2
+    status, pr = args[0], (args[args.index("--pr") + 1] if "--pr" in args[1:] and args.index("--pr") + 1 < len(args) else None)
+    file = root() / ".sdlc" / "context.md"
+    text = file.read_text() if file.exists() else "# Saved context\n**Status**: not-started\n**PR**: none\n"
+    text = re.sub(r"(\*\*Status\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{status}", text, count=1) if "**Status**" in text else f"**Status**: {status}\n" + text
+    if pr:
+        if re.search(r"\*\*PR\*\*:?[ \t]*[^\n]*", text):
+            text = re.sub(r"(\*\*PR\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{pr}", text, count=1)
+        else:
+            text = text.replace("**Next**", f"**PR**: {pr}\n**Next**", 1) if "**Next**" in text else text.rstrip("\n") + f"\n**PR**: {pr}\n"
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(text)
+    current_pr = re.search(r"\*\*PR\*\*:?[ \t]*([^*\n]+)", text)
+    shown_pr = current_pr.group(1).strip() if current_pr else "none"
+    import notify
+    import record
+    try:
+        record.on_status(status, shown_pr)
+    except Exception:  # telemetry never breaks the report
+        pass
+    notify.notify(f"status {status}; pr {shown_pr}")
+    print(f"status {status}; pr {shown_pr}")
+    return 0
+
+
 TRANSITIONS = {
     "start": lambda s, a: {**s, "started": time.time(), "budget_min": int(a[0]), "phase": "orient"},
     "stop": lambda s, a: {k: v for k, v in s.items() if k not in TIMEBOX_KEYS},
@@ -153,6 +187,8 @@ def main(argv: list[str]) -> int:
     cmd, args = (argv[1] if len(argv) > 1 else "show"), argv[2:]
     if cmd == "hook":
         return phase_hook()
+    if cmd == "status":
+        return set_status(args)
     state = load()
     if cmd in TRANSITIONS:
         save(TRANSITIONS[cmd](state, args))

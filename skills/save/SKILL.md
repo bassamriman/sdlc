@@ -5,6 +5,7 @@ allowed-tools: Read, Write, Bash(git:*), Bash(python3:*)
 model: sonnet
 effort: low
 ---
+Only the status or PR url changed? Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" status <value> [--pr <url>]` and stop: it edits those two fields and reports them.
 Gather: `git log --oneline -1`, `git status --porcelain`, `.sdlc/state.json` (base, pr_url, timebox), `.sdlc/plan.md`.
 
 Overwrite `.sdlc/context.md`, hard cap 40 lines:

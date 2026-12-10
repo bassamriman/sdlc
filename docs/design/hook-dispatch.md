@@ -44,3 +44,12 @@ Before: a Bash call started 2 Python processes before it ran and up to 5 after; 
 
 Two further costs removed because they ran in every hook: `state.root` started `git rev-parse` (about 24 ms of a 58 ms prompt hook), now a walk up to the nearest `.git`; `notify` imported the 1,000-line `fleet` module on every edit, now loaded only when waking the orchestrator.
 Under that load the figures sit within about 25 ms of the interpreter's own start; on an idle machine they are below 50 ms. The sums are what a call waits when the host runs hooks one after another; if it runs them in parallel the old cost was the slowest one (about 75 ms).
+
+## Status without a snapshot
+
+`state.py status <not-started|in-progress|blocked|pr-open|done> [--pr <url|none>]` rewrites only the `**Status**` value and `**PR**` field of `.sdlc/context.md` (creating a minimal file when none exists), then does what the edit hook did for a saved context: posts `status X; pr Y` to the orchestrator and logs it. An unknown status exits 2 and changes nothing. The fleet launch prompt names the script for status-only changes; `/sdlc:save` stays the full snapshot and says so in one line.
+
+| Pitfall | Where | Status |
+|---|---|---|
+| The orchestrator notification used to fire from an Edit hook; a Bash script does not trigger it | state.set_status calls notify directly | tested |
+| Status values drifted from fleet.py's reading | STATUSES matches the save template | fixed |
