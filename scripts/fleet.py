@@ -397,6 +397,8 @@ def add_publish_remote(source: str, repo: Path) -> None:
     """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
     url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
     target = url.stdout.strip()
+    if target and "://" not in target and not re.match(r"^[\w.-]+@[\w.-]+:", target) and not target.startswith("/"):
+        target = str((Path(source) / target).resolve())  # a relative origin means relative to the checkout, not to the clone
     if url.returncode == 0 and target and target != str(Path(source).resolve()):
         subprocess.run(["git", "-C", str(repo), "remote", "add", "github" if "github.com" in target else "upstream", target], capture_output=True)
 

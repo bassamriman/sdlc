@@ -74,3 +74,8 @@ flowchart LR
     I -- "folder itself, e.g. resources/" --> OK[allowed]
 ```
 Before: a body line `... > /` was a write to `/`; `git -C <root>/resources ...` named the folder without its trailing slash, so it was outside. Pitfall (fixed): a heredoc with no closing line is not stripped, so it hides nothing.
+
+## Review findings fixed (independent reviewer)
+- guard.py FLEET now matches `python3 "<path>/fleet.py" ...`, any interpreter path or flags, and also gates `reset` and `rename` (the launch gate); before, the documented invocation slipped past every fleet gate.
+- isolate.py drops a heredoc body only when it feeds a data sink (cat, tee, echo, printf, `-F -`, `--body-file -`) and the `<<` is outside quotes and comments; `bash <<EOF` and `python3 - <<EOF` bodies are judged as commands.
+- fleet.py add_publish_remote resolves a relative origin against the checkout.

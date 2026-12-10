@@ -86,18 +86,34 @@ def segment_targets(segment: str, cwd: str) -> list[str]:
     return targets
 
 
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
+QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
+DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--file|--body-file)\s*-(?:\s|$)")  # a heredoc fed to these is text; to a shell or interpreter it is commands
+
+
+def heredoc_opening(line: str):
+    """The heredoc this line opens, only when its << is real (not inside quotes, not in a comment) and it feeds a data sink; else None, and the body is judged as commands."""
+    comment = line.find(" #")
+    spans = [m.span() for m in QUOTED.finditer(line)]
+    for found in HEREDOC.finditer(line):
+        if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
+            continue
+        command = re.split(r"&&|\|\||;|\|", QUOTED.sub("''", line[:found.start()]))[-1].strip()
+        return found if DATA_SINK.search(command) else None
+    return None
+
+
 SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
 
 
 def without_heredoc_bodies(command: str) -> str:
-    """A heredoc body is data, not commands. A quoted delimiter keeps it literal, so it is dropped; an unquoted one still runs its
+    """A heredoc body fed to cat, tee, echo, printf or a `-F -` / `--body-file -` flag is data, never one fed to a shell or interpreter. A quoted delimiter keeps it literal, so it is dropped; an unquoted one still runs its
     $(...) and backticks, so those stay. The line that opens the heredoc, and everything after the closing delimiter, is still judged."""
     out, pending, lines = [], None, command.split("\n")
     for number, line in enumerate(lines):
         if pending is None:
             out.append(line)
-            found = HEREDOC.search(line)
+            found = heredoc_opening(line)
             closed = found and any(later.strip() == found.group(2) for later in lines[number + 1:])  # no closing line: it is not a heredoc, judge everything
             pending = (found.group(2), bool(found.group(1))) if closed else None
         elif line.strip() == pending[0]:

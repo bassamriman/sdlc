@@ -51,6 +51,14 @@ class GateAudit(unittest.TestCase):
         self.assertEqual(guard("gh pr merge 3 --merge", "pr=auto,merge=auto"), "allow")
         self.assertEqual(guard("gh pr create --fill", "pr=auto"), "allow")
 
+    def test_documented_invocations_are_gated_too(self) -> None:
+        for command in ('python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" retire a --delete-clone --run',
+                        "python3 -u scripts/fleet.py prune --run", "/usr/bin/python3 fleet.py launch a --run",
+                        "cd /r && python3 '/p/scripts/fleet.py' wake a hi --run", "python3 scripts/fleet.py reset a --run",
+                        "python3 scripts/fleet.py rename a --run"):
+            self.assertEqual(guard(command, "launch=ask,wake=ask,retire=ask,clone_delete=ask,cleanup=ask"), "ask", command)
+        self.assertEqual(guard("echo fleet.py retire a --run", "retire=ask"), "allow")
+
     def test_fleet_actions_ask_only_when_their_gate_asks(self) -> None:
         for command, gate in (("python3 scripts/fleet.py launch api --run", "launch"), ("python3 scripts/fleet.py wake api hi --run", "wake"),
                               ("python3 scripts/fleet.py retire api --run", "retire"), ("python3 scripts/fleet.py retire api --delete-clone --run", "clone_delete"),
@@ -113,6 +121,14 @@ class RealRemote(unittest.TestCase):
         self.assertEqual(fleet.publish_remote(self.tmp, agent)[0], "upstream")
         bare = {"name": "b", "path": str(self.tmp / "nowhere"), "branch": "f"}
         self.assertIsNone(fleet.publish_remote(self.tmp, bare))
+
+    def test_a_relative_origin_is_resolved_against_the_checkout(self) -> None:
+        import fleet
+        subprocess.run(["git", "-C", str(self.src), "remote", "add", "origin", "../upstream.git"], check=True)
+        agent = {"name": "a", "path": str(self.src), "branch": "f"}
+        (self.tmp / "a").mkdir()
+        fleet.clone(self.tmp, agent, "main")
+        self.assertEqual(fleet.publish_remote(self.tmp, agent), ("upstream", str(self.tmp / "upstream.git")))
 
     def test_repo_agents_and_missing_remote_add_nothing(self) -> None:
         import fleet
@@ -209,6 +225,22 @@ class IsolateFalseAlarms(unittest.TestCase):
 
     def test_an_unclosed_heredoc_hides_nothing(self) -> None:
         self.assertEqual(self.isolate.write_targets("echo '<<X'\ntouch /etc/y", "/w"), ["/etc/y"])
+
+    def test_a_heredoc_fed_to_a_shell_or_interpreter_is_commands(self) -> None:
+        for opener in ("bash <<'EOF'", "sh <<'EOF'", "python3 - <<'EOF'", "node <<'EOF'", "eval <<'EOF'"):
+            targets = self.isolate.write_targets(f"{opener}\necho x > /etc/evil\nEOF", "/w")
+            self.assertIn("/etc/evil", targets, opener)
+
+    def test_a_heredoc_marker_inside_quotes_or_a_comment_opens_nothing(self) -> None:
+        for line in ('echo "<<X"', "cat x # <<X"):
+            self.assertIn("/outside/f", self.isolate.write_targets(f"{line}\ncp a /outside/f\nX", "/w"), line)
+
+    def test_data_sinks_with_a_dash_file_drop_their_body(self) -> None:
+        self.assertNotIn("/", self.isolate.write_targets("git commit -q -F - <<'EOF'\nmention > /\nEOF", "/w"))
+        self.assertEqual(self.isolate.write_targets("gh pr create --body-file - <<'EOF'\nmention > /\nEOF", "/w"), [])
+
+    def test_a_here_string_is_not_a_heredoc(self) -> None:
+        self.assertEqual(self.isolate.write_targets("cat <<< word\ntouch /etc/y\nword", "/w"), ["/etc/y"])
 
     def test_commands_after_the_heredoc_are_judged(self) -> None:
         self.assertEqual(self.isolate.write_targets("cat <<'EOF'\nx\nEOF\ntouch /etc/y", "/w"), ["/etc/y"])

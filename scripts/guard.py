@@ -24,7 +24,7 @@ PR_ACTION = re.compile(AT_COMMAND + r"gh\b(?:\s+(?:-R|--repo)\s+\S+|\s+-\S+)*\s+
 OTHER_HEAD = re.compile(r"(^|\s)(-H|--head)(\s|=|$)")
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
-FLEET = re.compile(AT_COMMAND + r"(?:python3?\s+)?\S*fleet\.py\s+(?P<verb>launch|relaunch|orchestrate|up|wake|fanout|retire|prune)\b(?P<rest>[^|&;]*)")
+FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune)\b(?P<rest>[^|&;]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
 
 
