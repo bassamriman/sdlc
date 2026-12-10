@@ -6,4 +6,4 @@ allowed-tools: Bash(python3:*)
 model: sonnet
 effort: low
 ---
-Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record.py" feedback "<text>" [about]`, quoting the user's words verbatim, not a paraphrase. If the note names a verb or a scan rule, pass it as `about`. Reply with one line.
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record.py" feedback "<text>" [about]`, quoting the user's words verbatim, not a paraphrase. If the note names a verb or a scan rule, pass it as `about`. Reply with one line. To close an entry once a PR or commit fixed it: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record.py" resolve <id> <PR url or commit>` (ids are in reflect's feedback list).

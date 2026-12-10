@@ -36,3 +36,20 @@ Every row also carries `agent` and `epic` from SDLC_AGENT_NAME and SDLC_EPIC whe
 | Pitfall | Where | Status |
 |---|---|---|
 | a human running `fleet.py wake <agent> <custom text>` is logged as fleet only when the text starts with "Fleet"; other custom text stays human | scripts/record.py AUTOMATED | deferred, cannot be told apart from a typed prompt |
+
+## Resolved feedback
+
+```mermaid
+stateDiagram-v2
+  [*] --> open: record.py feedback
+  open --> resolved: record.py resolve id PR-or-commit (appends a resolution row)
+  resolved --> [*]
+```
+
+feedback.jsonl stays append-only. An entry's id is `sha1(ts + text)[:8]`, computed on read, so the 12 existing entries are closable without rewriting.
+reflect lists open entries by default and reads the whole feedback log (an open entry from last month must still show); `--all` adds resolved ones.
+
+| Pitfall | Where | Status |
+|---|---|---|
+| feedback was read through the 5,000-row tail, so old open entries could drop out | scripts/reflect.py read() | fixed, verified |
+| resolving an unknown id would write an orphan row | scripts/record.py resolve() | fixed, verified |

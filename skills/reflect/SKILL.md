@@ -9,7 +9,7 @@ effort: low
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reflect.py"` and reason from its JSON only; do not read the raw logs. If it says insufficient data, say so and stop. Also suggest the user runs `/skill-doctor` for the built-in context-cost view; do not duplicate it.
 
 Pattern to mechanic:
-- feedback entry: top of the list, verbatim, with the change it implies.
+- feedback entry: only open ones are listed (pass `--all` to the script to see resolved ones with their `resolved_by`); top of the list, verbatim, with the change it implies.
 - a command signature repeated with no skill around it: propose a new verb (name, 3-line spec).
 - an intent with no skill following: a discoverability gap; propose a description change on the nearest verb.
 - a skill repeated within two minutes: it fails or under-delivers; propose the fix.

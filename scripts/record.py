@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`. Always exits 0."""
+"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> <PR or commit>`. Always exits 0."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -34,13 +35,19 @@ def version() -> str:
         return "?"
 
 
-def append(record: dict, log: str = "usage") -> None:
+def append(record: dict, log: str = "usage") -> dict | None:
     if log == "usage" and not enabled():
-        return
+        return None
     stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **record}
     data_dir().mkdir(parents=True, exist_ok=True)
     with (data_dir() / f"{log}.jsonl").open("a") as f:
         f.write(json.dumps(stamped) + "\n")
+    return stamped
+
+
+def feedback_id(row: dict) -> str:
+    """Stable for any entry, old ones included: nothing is rewritten to give an entry an id."""
+    return hashlib.sha1(f"{row.get('ts')}{row.get('text')}".encode()).hexdigest()[:8]
 
 
 def tokens_of(command: str) -> list[str] | None:
@@ -160,15 +167,35 @@ def switch_off(rest: list[str]) -> str:
 def feedback(rest: list[str]) -> str:
     if not rest:
         return "usage: feedback <text> [about]"
-    append({"kind": "feedback", "by": "human", "text": rest[0][:TEXT_MAX], "about": rest[1] if len(rest) > 1 else None}, log="feedback")
-    return "feedback recorded"
+    row = append({"kind": "feedback", "by": "human", "text": rest[0][:TEXT_MAX], "about": rest[1] if len(rest) > 1 else None}, log="feedback")
+    return f"feedback recorded as {feedback_id(row)}"
+
+
+def resolve(rest: list[str]) -> str:
+    """`resolve <id> <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    if len(rest) < 2:
+        return "usage: resolve <id> <PR url or commit>"
+    path = data_dir() / "feedback.jsonl"
+    known = {feedback_id(r) for r in map(_load, path.read_text().splitlines() if path.exists() else []) if r.get("kind") == "feedback"}
+    if rest[0] not in known:
+        return f"no feedback entry {rest[0]}; ids are printed by reflect.py"
+    append({"kind": "resolution", "by": "human", "of": rest[0], "resolved_by": rest[1][:ARGS_MAX]}, log="feedback")
+    return f"feedback {rest[0]} resolved by {rest[1]}"
+
+
+def _load(line: str) -> dict:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return {}
+    return row if isinstance(row, dict) else {}
 
 
 def status(rest: list[str]) -> str:
     return f"telemetry {'on' if enabled() else 'off'}; log dir {data_dir()}"
 
 
-COMMANDS = {"on": switch_on, "off": switch_off, "feedback": feedback}
+COMMANDS = {"on": switch_on, "off": switch_off, "feedback": feedback, "resolve": resolve}
 
 
 def cli(argv: list[str]) -> int:

@@ -15,9 +15,10 @@ TAIL, TOP, REPEAT_SECONDS = 5000, 15, 120
 HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
 
 
-def read(log: str) -> list[dict]:
+def read(log: str, tail: int | None = TAIL) -> list[dict]:
     try:
-        lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()[-TAIL:]
+        lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()
+        lines = lines[-tail:] if tail else lines
     except OSError:
         return []
     rows = []
@@ -100,7 +101,15 @@ def hook_latency(rows: tuple | list) -> dict:
     return {"budget_ms": HOOK_BUDGET_MS, "hooks": {name: timing([r for r in timed if r["hook"] == name]) for name in sorted({r["hook"] for r in timed})}}
 
 
-def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = ()) -> dict:
+def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
+    """Entries with their id and resolved_by; only the open ones unless asked for all."""
+    closed = {r["of"]: r.get("resolved_by") for r in feedback if r["kind"] == "resolution" and isinstance(r.get("of"), str)}
+    entries = [{"id": record.feedback_id(f), "ts": f["ts"], "about": f.get("about"), "text": f["text"], "resolved_by": closed.get(record.feedback_id(f))}
+               for f in feedback if f["kind"] == "feedback" and isinstance(f.get("text"), str)]
+    return [e for e in entries if show_all or e["resolved_by"] is None][-TOP:]
+
+
+def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
         "skills": Counter(skill_names(rows)).most_common(),
@@ -112,16 +121,16 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = ()) ->
         "intents_without_skill": unresolved_intents(rows),
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
-        "feedback": [{"ts": f["ts"], "about": f.get("about"), "text": f["text"]} for f in feedback[-TOP:]],
+        "feedback": feedback_view(feedback, show_all),
     }
 
 
 def main() -> int:
-    rows, feedback, hooks = read("usage"), read("feedback"), read("hooks")
+    rows, feedback, hooks = read("usage"), read("feedback", tail=None), read("hooks")
     if not rows and not feedback and not hooks:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while"}))
         return 0
-    print(json.dumps(summary(rows, feedback, hooks), indent=2))
+    print(json.dumps(summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:]), indent=2))
     return 0
 
 

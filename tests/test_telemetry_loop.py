@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import record  # noqa: E402
+import reflect  # noqa: E402
 
 
 class FailureTests(unittest.TestCase):
@@ -51,6 +52,37 @@ class FleetPromptTests(unittest.TestCase):
         row = self.prompt("boot the service", {"SDLC_AGENT_NAME": "wake", "SDLC_EPIC": "e1"})
         self.assertEqual((row["agent"], row["epic"]), ("wake", "e1"))
         self.assertNotIn("agent", self.prompt("boot the service", {"SDLC_AGENT_NAME": "", "SDLC_EPIC": ""}))
+
+
+class ResolvedFeedbackTests(unittest.TestCase):
+    def setUp(self) -> None:
+        patch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": tempfile.mkdtemp()})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def listed(self, show_all: bool = False) -> list[dict]:
+        return reflect.summary([], reflect.read("feedback"), show_all=show_all)["feedback"]
+
+    def test_resolving_an_entry_closes_it_and_keeps_its_reference(self) -> None:
+        record.feedback(["wake fails on busy", "fleet"])
+        record.feedback(["disk full", "fleet"])
+        first = self.listed()[0]["id"]
+        self.assertIn("resolved", record.resolve([first, "PR #9"]))
+        self.assertEqual([f["text"] for f in self.listed()], ["disk full"])
+        every = {f["text"]: f.get("resolved_by") for f in self.listed(show_all=True)}
+        self.assertEqual(every, {"wake fails on busy": "PR #9", "disk full": None})
+
+    def test_an_unknown_id_writes_nothing(self) -> None:
+        record.feedback(["x"])
+        self.assertIn("no feedback", record.resolve(["deadbeef", "PR #1"]))
+        self.assertEqual(len(reflect.read("feedback")), 1)
+
+    def test_resolution_rows_are_not_listed_as_feedback(self) -> None:
+        record.feedback(["x"])
+        record.resolve([self.listed()[0]["id"], "abc1234"])
+        self.assertEqual([f["kind"] for f in reflect.read("feedback")], ["feedback", "resolution"])
+        self.assertEqual(self.listed(show_all=True)[0]["resolved_by"], "abc1234")
+        self.assertEqual(len(self.listed(show_all=True)), 1)
 
 
 if __name__ == "__main__":
