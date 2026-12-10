@@ -300,14 +300,71 @@ def prune_victims(root: Path, *, finished: bool) -> list[str]:
     return victims
 
 
+CLEAN_DEFAULT = ["node_modules", "dist", "build", "test-results", "playwright-report", ".pytest_cache", ".ruff_cache", ".mypy_cache", "__pycache__", ".next", ".turbo", ".cache", "coverage"]
+
+
+def clean_names(root: Path) -> list[str]:
+    """The directory names a retired clone loses: fleet.json "clean" when it is a list, else CLEAN_DEFAULT."""
+    value = _load(root / ".sdlc" / "fleet.json", {}).get("clean")
+    return value if isinstance(value, list) and all(isinstance(v, str) for v in value) else CLEAN_DEFAULT
+
+
+def tree_bytes(path: Path) -> int:
+    return sum(f.lstat().st_size for f in [path, *path.rglob("*")] if not f.is_dir() or f.is_symlink())
+
+
+def tracked(repo: Path, path: Path) -> bool:
+    return bool(subprocess.run(["git", "-C", str(repo), "ls-files", "--", str(path.relative_to(repo))], capture_output=True, text=True).stdout.strip())
+
+
+def leftovers(repo: Path, names: list[str]) -> list[Path]:
+    """Untracked directories named in the list, outermost only; .git and tracked directories (work, not leftovers) are skipped."""
+    found, stack = [], [repo]
+    while stack:
+        for child in sorted(stack.pop().iterdir()):
+            if child.is_symlink() or not child.is_dir() or child.name == ".git":
+                continue
+            if child.name in names and not tracked(repo, child):
+                found.append(child)
+            else:
+                stack.append(child)
+    return found
+
+
+def human(size: int) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.1f} {unit}" if unit != "B" else f"{size} B"
+        size /= 1024
+    return ""
+
+
+def clean_clone(repo: Path, names: list[str], *, run: bool) -> dict:
+    """Delete (or with run=False only count) a clone's rebuildable leftovers; commits and branches are never touched."""
+    found = leftovers(repo, names) if repo.exists() else []
+    size = sum(tree_bytes(p) for p in found)
+    if run:
+        for path in found:
+            shutil.rmtree(path, ignore_errors=True)
+    return {"freed_bytes": size, "freed": human(size), "removed": [str(p.relative_to(repo)) for p in found]}
+
+
+def clean_retired(root: Path, *, run: bool) -> list[dict]:
+    gone = retired(root)
+    agents = [a for a in load_fleet(root)["agents"] if a["name"] in gone]
+    rows = [{"agent": a["name"], **clean_clone(repo_dir(root, a), clean_names(root), run=run)} for a in agents]
+    return [r for r in rows if r["removed"]]
+
+
 def prune(root: Path, *, finished: bool, run: bool) -> dict:
-    """Remove stray copies under the fleet root (sessions that are not the recorded real ones); with finished=True also the real sessions of done agents."""
+    """Remove stray copies under the fleet root (sessions that are not the recorded real ones); with finished=True also the real
+    sessions of done agents. Also empties the rebuildable leftovers of retired agents' clones, and reports the space freed."""
     victims = prune_victims(root, finished=finished)
     if run:
         for sid in victims:
             subprocess.run(["claude", "stop", sid], capture_output=True)
             subprocess.run(["claude", "rm", sid], capture_output=True)
-    return {"pruned" if run else "would_prune": victims}
+    return {"pruned" if run else "would_prune": victims, "cleaned" if run else "would_clean": clean_retired(root, run=run)}
 
 
 def shared_flag(root: Path) -> str:
@@ -913,7 +970,9 @@ def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
     repo, sid = repo_dir(root, agent), session_id(root, agent["name"])
     lost = unpushed(repo) if repo.exists() and "--delete-clone" in args else []
     keep = "--delete-clone" not in args or bool(lost)
-    return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost}
+    size = clean_clone(repo, clean_names(root), run=False) if keep else {"freed_bytes": tree_bytes(repo.parent) if repo.exists() else 0}
+    return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost,
+            "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
 
 
 def retire_run(root: Path, plan: dict) -> None:
@@ -925,6 +984,8 @@ def retire_run(root: Path, plan: dict) -> None:
         subprocess.run(["claude", "rm", plan["session"]], capture_output=True)
     if plan["clone"] != "kept":
         shutil.rmtree(Path(plan["clone"]).parent)
+    else:
+        clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
     _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
 
 
