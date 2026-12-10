@@ -8,6 +8,7 @@ import unittest.mock
 from pathlib import Path
 
 from test_fleet_slices import fleet, make_root
+import fleetpatch  # noqa: E402
 
 SID = "bbbbbbbb-1111-2222-3333-444444444444"
 
@@ -20,9 +21,9 @@ class StallAlarm(unittest.TestCase):
     def alarms(self, row: dict, quiet: float | None, root=None, repeat: int = 1) -> list[str]:
         root = root or make_root()
         said: list[str] = []
-        with unittest.mock.patch.object(fleet, "quiet_seconds", return_value=quiet), \
-                unittest.mock.patch.object(fleet, "tell_owner", side_effect=lambda _root, text: said.append(text)), \
-                unittest.mock.patch.object(fleet, "active", return_value=["api"]):
+        with fleetpatch.patch("quiet_seconds", return_value=quiet), \
+                fleetpatch.patch("tell_owner", side_effect=lambda _root, text: said.append(text)), \
+                fleetpatch.patch("active", return_value=["api"]):
             for _ in range(repeat):
                 fleet.stall_alarms(root, [row])
         return said
@@ -49,7 +50,7 @@ class StallAlarm(unittest.TestCase):
         root = make_root()
         self.alarms(waiting_row(), 700, root=root)
         said = self.alarms(waiting_row(), 700, root=root)  # already told
-        with unittest.mock.patch.object(fleet, "active", return_value=["api"]):
+        with fleetpatch.patch("active", return_value=["api"]):
             self.assertEqual(fleet.stall_alarms(root, []), [])
         self.assertEqual((said, self.alarms(waiting_row(), 700, root=root)), ([], []))
 
@@ -58,9 +59,9 @@ class StallAlarm(unittest.TestCase):
 
     def test_the_watcher_tick_checks_for_stalls(self) -> None:
         root = make_root()
-        with unittest.mock.patch.object(fleet, "stall_alarms") as alarms, \
-                unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]), \
-                unittest.mock.patch.object(fleet, "watch_signature", return_value="s|a=x|unread=0"):
+        with fleetpatch.patch("stall_alarms") as alarms, \
+                fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("watch_signature", return_value="s|a=x|unread=0"):
             fleet.watch_tick(root, "s|a=x|unread=0", False)
         alarms.assert_called_once()
 

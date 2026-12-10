@@ -11,6 +11,8 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+import fleetpatch  # noqa: E402
 import unittest.mock
 from pathlib import Path
 
@@ -746,7 +748,7 @@ class EdgeCaseTests(unittest.TestCase):
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "new"], check=True)
-        with unittest.mock.patch.object(fleet, "gh_out", return_value="0" * 40):
+        with fleetpatch.patch("gh_out", return_value="0" * 40):
             self.assertFalse(fleet.pr_merged_by_branch(repo, "fix/x"), "the old PR head does not contain this HEAD")
 
 
@@ -776,13 +778,13 @@ class PruneScopeTests(unittest.TestCase):
                 {"sessionId": "copy-2", "id": "copy", "name": "sdlc/epic/api", "status": "idle", "cwd": str(root / "api")},
                 {"sessionId": "busy-3", "id": "busy", "name": "sdlc/epic/api", "status": "busy", "cwd": str(root / "api")},
                 {"sessionId": "mine-4", "id": "mine", "name": "trust the clone", "status": "idle", "cwd": str(root / "api")}]
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), \
-             unittest.mock.patch.object(fleet, "session_id", side_effect=lambda r, n: "real-1" if n == "api" else None), \
-             unittest.mock.patch.object(fleet, "waves", return_value={"done": []}):
+        with fleetpatch.patch("listed_sessions", return_value=rows), \
+             fleetpatch.patch("session_id", side_effect=lambda r, n: "real-1" if n == "api" else None), \
+             fleetpatch.patch("waves", return_value={"done": []}):
             self.assertEqual(fleet.prune_victims(root, finished=False), ["copy"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), \
-             unittest.mock.patch.object(fleet, "session_id", return_value=None), \
-             unittest.mock.patch.object(fleet, "waves", return_value={"done": []}):
+        with fleetpatch.patch("listed_sessions", return_value=rows), \
+             fleetpatch.patch("session_id", return_value=None), \
+             fleetpatch.patch("waves", return_value={"done": []}):
             self.assertEqual(fleet.prune_victims(root, finished=False), [], "an unknown real session means prune nothing")
 
 

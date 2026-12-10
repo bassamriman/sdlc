@@ -1,0 +1,214 @@
+"""Fleet launch: clones, settings, the launch prompt and the commands that start an agent or the orchestrator."""
+from __future__ import annotations
+
+import bus
+import gates
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from fleet_core import _load, agent_env, deps, held, load_fleet, read_status, refuse_held, repo_dir, shared_dir
+from fleet_sessions import session_flags
+
+
+def start_contract(root: Path, agent: dict, fleet: dict) -> str:
+    """Where each start dependency's work is, so the agent builds against it instead of guessing."""
+    starts = deps(agent, "start")
+    if not starts:
+        return ""
+    by_name = {a["name"]: a for a in fleet["agents"]}
+    named = [f"{d} (PR: {read_status(root, by_name[d])['pr'] or 'see its outbox'}, branch {by_name[d]['branch']}, "
+             f"status {read_status(root, by_name[d])['status']})" for d in starts if d in by_name]
+    return (" Your start dependencies are at pr-open or done: " + "; ".join(named) + ". Read each PR (gh pr diff <url>) for the contract; "
+            f"if one shares your repository, git fetch origin <its branch> and rebase onto it, then onto origin/{fleet.get('base', 'main')} "
+            "once it merges; otherwise build against the PR's contract and the artifact it publishes.")
+
+
+def merge_rule(fleet: dict) -> str:
+    """The merge gate, said in words, so an agent neither guesses nor refuses."""
+    if gates.parse(gates.encode(fleet))["merge"] == "auto":
+        return "Merge rule: once your check is green and the /sdlc:wrap review is done, merge your own PR with gh pr merge --merge without asking."
+    return "Merge rule: Do not merge your PR; when check is green and the wrap review is done, save Status pr-open and tell the orchestrator on the bus: the human or orchestrator merges."
+
+
+def launch_command(root: Path, agent: dict, fleet: dict) -> str:
+    name, epic = agent["name"], fleet["name"]
+    workspace, repo = root / name, repo_dir(root, agent)
+    base = fleet.get("base", "main")
+    work = ("Work through every slice of your plan without stopping between them: after each commit go straight to the next slice. "
+            "End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
+    where = publish_remote(root, agent)
+    target = f"the remote named {where[0]} ({where[1]}; origin is the local checkout)" if where else "origin"
+    if gates.parse(gates.encode(fleet))["push"] == "auto":
+        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; never force-push. {work} "
+                "When every slice is done, run /sdlc:wrap, then open the draft PR with /sdlc:pr open. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
+    else:
+        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open, pushing to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; the push and PR gates ask the human, "
+                "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
+    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
+              f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. "
+              "If the brief is ambiguous or touches stored data, run /sdlc:clarify and put its questions to the orchestrator over the bus before planning; "
+              "when a test or command fails for a reason you cannot see in one look, run /sdlc:debug instead of retrying. "
+              f"Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
+              f"before deciding anything, and ask the orchestrator over the bus to change it. To change only your status or PR url (blocked, pr-open, done), run "
+              f"python3 {Path(__file__).with_name('state.py')} status <value> [--pr <url>] instead of /sdlc:save. Run /sdlc:save before you stop.")
+    env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())
+    return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
+
+
+def orchestrator_command(root: Path, fleet: dict) -> str:
+    """The orchestrator is a session whose workspace is <root>/orchestrator: it may write only there, and coordinates through fleet.py and bus.py."""
+    workspace = root / bus.ORCHESTRATOR
+    workspace.mkdir(exist_ok=True)
+    env = {**{k: str(v) for k, v in fleet.get("env", {}).items()}, "SDLC_AGENT_WORKSPACE": str(workspace), "SDLC_FLEET_ROOT": str(root),
+           "SDLC_EPIC": fleet["name"], "SDLC_AGENT_NAME": bus.ORCHESTRATOR, "SDLC_GATES": gates.encode(fleet)}
+    pin_settings(workspace, env, shared_dir(root))  # a wake via --resume does not re-pass inline env; the folder's own settings must carry it
+    prompt = (f"You are the orchestrator of epic {fleet['name']} at {root}. You own {shared_dir(root)}, the epic's resources (design, spec, "
+              f"contracts, decisions): read it to split the epic, keep it current. Run /sdlc:orchestrate and keep going until every agent is done "
+              f"or you are blocked on a human; /sdlc:save before you stop.")
+    pairs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+    return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg{session_flags(root, bus.ORCHESTRATOR, fleet)} {shlex.quote(prompt)}"
+
+
+PUBLISH_REMOTES = ("github", "upstream")
+
+
+def add_publish_remote(source: str, repo: Path) -> None:
+    """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
+    url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
+    target = url.stdout.strip()
+    if target and "://" not in target and not re.match(r"^[\w.-]+@[\w.-]+:", target) and not target.startswith("/"):
+        target = str((Path(source) / target).resolve())  # a relative origin means relative to the checkout, not to the clone
+    if url.returncode == 0 and target and target != str(Path(source).resolve()):
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "github" if "github.com" in target else "upstream", target], capture_output=True)
+
+
+def publish_remote(root: Path, agent: dict) -> tuple[str, str] | None:
+    """(name, url) of the real remote a path clone was given, else None."""
+    repo = repo_dir(root, agent)
+    for name in PUBLISH_REMOTES:
+        got = subprocess.run(["git", "-C", str(repo), "remote", "get-url", name], capture_output=True, text=True)
+        url = (got.stdout or "").strip()  # a stubbed or failed run has no output
+        if got.returncode == 0 and url:
+            return name, url
+    return None
+
+
+def clone(root: Path, agent: dict, base: str) -> str:
+    repo = repo_dir(root, agent)
+    if repo.exists():
+        return "exists"
+    source = agent.get("repo") or agent.get("path")
+    subprocess.run(["git", "clone", "--quiet", source, str(repo)], check=True)
+    if agent.get("path") and not agent.get("repo"):
+        add_publish_remote(source, repo)
+    switched = subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"], f"origin/{base}"], capture_output=True)
+    if switched.returncode != 0:
+        subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"]], capture_output=True)
+    return "cloned"
+
+
+SDLC_RULES = ("Write(.sdlc/**)", "Edit(.sdlc/**)")
+
+
+GATED_RULES = {"push": ("Bash(git push:*)",), "pr": ("Bash(gh pr create:*)",), "merge": ("Bash(gh pr merge:*)",)}
+
+
+def managed_rules(fleet: dict) -> tuple[list[str], list[str]]:
+    """(rules to allow, rules we own that must not stay): a command is pre-approved only while its gate is auto. guard.py still denies a bare force-push."""
+    chosen = gates.parse(gates.encode(fleet))
+    allowed = [r for g, rules in GATED_RULES.items() if chosen[g] == "auto" for r in rules]
+    owned = [r for rules in GATED_RULES.values() for r in rules]
+    return list(SDLC_RULES) + allowed, [r for r in owned if r not in allowed]
+
+
+def pin_settings(folder: Path, env: dict, resources: Path, rules: tuple[list[str], list[str]] = ([], [])) -> None:
+    """Every session started in this folder, launched or opened by hand, gets the fleet env, no nested worktree, and read access to resources/."""
+    target = folder / ".claude" / "settings.local.json"
+    target.parent.mkdir(exist_ok=True)
+    current = _load(target, {})
+    extra = sorted(set(current.get("permissions", {}).get("additionalDirectories", [])) | {str(resources)})
+    allow = [r for r in current.get("permissions", {}).get("allow", []) if r not in rules[1] and r not in rules[0]] + rules[0]
+    target.write_text(json.dumps({**current, "env": {**{k: v for k, v in current.get("env", {}).items() if k != "SDLC_GATES"}, **env},
+                                  "worktree": {**current.get("worktree", {}), "bgIsolation": "none"},
+                                  "permissions": {**current.get("permissions", {}), "additionalDirectories": extra, **({"allow": allow} if allow else {})}}, indent=2) + "\n")
+
+
+def write_settings(root: Path, agent: dict, fleet: dict) -> None:
+    """Pin the agent's workspace in the clone's own .claude/settings.local.json so any session opened there, not only a launched one, is isolated."""
+    repo = repo_dir(root, agent)
+    if not repo.exists():
+        return
+    pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root), managed_rules(fleet))
+    exclude = repo / ".git" / "info" / "exclude"
+    if exclude.parent.exists() and ".claude/settings.local.json" not in (exclude.read_text() if exclude.exists() else ""):
+        exclude.write_text((exclude.read_text() if exclude.exists() else "").rstrip("\n") + "\n.claude/settings.local.json\n")
+
+
+SHARED_README = ("# Resources for this epic\n\nDrop design docs, specs, contracts, meeting notes and external references here. The orchestrator "
+                 "reads them to split the epic into agents and keeps them current; every agent reads them before deciding anything. Only the "
+                 "orchestrator and the human write here; an agent asks the orchestrator over the bus.\n")
+
+
+ROOT_GITIGNORE = "# the fleet root versions its definition and resources, never the agent clones\n/*/\n!/resources/\n!/.sdlc/\n/.sdlc/*\n!/.sdlc/fleet.json\n"
+
+
+def seed_shared(root: Path, fleet: dict, source: Path) -> list[str]:
+    """Create <root>/resources (and a root .gitignore) and copy in what fleet.json lists under "resources" (paths relative to the fleet.json); never overwrites."""
+    target = shared_dir(root)
+    target.mkdir(exist_ok=True)
+    for path, text in ((root / ".gitignore", ROOT_GITIGNORE), (target / "README.md", SHARED_README)):
+        if not path.exists():
+            path.write_text(text)
+    copied = []
+    for item in fleet.get("resources", fleet.get("shared", [])):
+        src = (source / item).resolve()
+        dst = target / src.name
+        if src.exists() and not dst.exists():
+            (shutil.copytree if src.is_dir() else shutil.copy)(src, dst)
+            copied.append(src.name)
+    return copied
+
+
+def init(fleet_path: Path, root: Path | None = None) -> dict:
+    root = (root or fleet_path.resolve().parent).resolve()
+    fleet = json.loads(fleet_path.read_text())
+    (root / ".sdlc").mkdir(exist_ok=True)
+    target = root / ".sdlc" / "fleet.json"
+    if fleet_path.resolve() != target.resolve():
+        if target.exists() and target.read_text() != fleet_path.read_text():
+            shutil.copy(target, target.with_name(f"fleet.{int(time.time())}.json"))  # a re-run never loses the edited definition
+        shutil.copy(fleet_path, target)
+    seeded = seed_shared(root, fleet, fleet_path.resolve().parent)
+    report = {a["name"]: prepare(root, a, fleet) for a in fleet["agents"]}
+    trust = [str(repo_dir(root, a)) for a in fleet["agents"] if report[a["name"]] == "cloned"] + [str(root / bus.ORCHESTRATOR), str(shared_dir(root))]  # --add-dir refuses an untrusted folder
+    return {"root": str(root), "agents": report, "resources": {"path": str(shared_dir(root)), "seeded": seeded},
+            "trust_fleet": f"cd {shlex.quote(str(root))} && claude",  # one command first: Claude Code looks up the folder tree for a trusted ancestor
+            "trust_once": [f"cd {shlex.quote(p)} && claude" for p in trust]}
+
+
+def prepare(root: Path, agent: dict, fleet: dict) -> str:
+    (root / agent["name"]).mkdir(exist_ok=True)
+    (root / agent["name"] / "BRIEF.md").write_text(f"# {agent['name']}\n\n{agent.get('brief', '')}\n")
+    try:
+        outcome = clone(root, agent, fleet.get("base", "main"))
+        write_settings(root, agent, fleet)
+        return outcome
+    except subprocess.CalledProcessError as e:
+        return f"clone failed: {e}"
+
+
+def launch(root: Path, args: list[str]) -> int:
+    fleet = load_fleet(root)
+    if "--run" in args and args[0] in held(root):
+        return refuse_held(args[0])
+    if args[0] == bus.ORCHESTRATOR:
+        command = orchestrator_command(root, fleet)
+    else:
+        command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == args[0]), fleet)
+    print(command)
+    return subprocess.run(command, shell=True).returncode if "--run" in args else 0

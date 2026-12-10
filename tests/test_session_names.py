@@ -9,6 +9,7 @@ import unittest
 import unittest.mock
 
 from test_fleet_slices import ROOT, bus, fleet, make_root
+import fleetpatch  # noqa: E402
 
 SID = "abcdef12-0000-4000-8000-000000000000"
 OTHER = {"sessionId": "someone-else", "name": "unrelated", "status": "busy"}
@@ -23,7 +24,7 @@ def known_root():
 
 
 def listing(rows):
-    return unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows)
+    return fleetpatch.patch("listed_sessions", return_value=rows)
 
 
 class WakeFlags(unittest.TestCase):
@@ -64,9 +65,9 @@ def rename(root, rows_by_call, *args):
 
     left = list(rows_by_call)
     out = io.StringIO()
-    with unittest.mock.patch.object(fleet, "listed_sessions", side_effect=lambda: left.pop(0) if len(left) > 1 else left[0]), \
+    with fleetpatch.patch("listed_sessions", side_effect=lambda: left.pop(0) if len(left) > 1 else left[0]), \
             unittest.mock.patch.object(fleet.subprocess, "run", side_effect=ran), \
-            unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake, contextlib.redirect_stdout(out):
+            fleetpatch.patch("wake_now", return_value=True) as wake, contextlib.redirect_stdout(out):
         code = fleet.main(["rename", *args])
     return code, out.getvalue(), calls, wake
 
@@ -98,7 +99,7 @@ class Rename(unittest.TestCase):
         wake.assert_not_called()
 
     def test_a_process_that_does_not_stop_keeps_its_job_record(self) -> None:
-        with unittest.mock.patch.object(fleet, "alive", return_value=True), unittest.mock.patch.object(fleet, "stop_and_wait", return_value=False):
+        with fleetpatch.patch("alive", return_value=True), fleetpatch.patch("stop_and_wait", return_value=False):
             code, _, calls, wake = rename(self.root, [[{"sessionId": SID, "name": "x", "pid": 1}]], "api", "--run")
         self.assertEqual((code, calls), (1, []))
         wake.assert_not_called()

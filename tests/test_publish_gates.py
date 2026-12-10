@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import unittest
+
+import fleetpatch  # noqa: E402
 import unittest.mock
 from pathlib import Path
 
@@ -140,7 +142,7 @@ class RealRemote(unittest.TestCase):
         root = make_root()
         f = fleet.load_fleet(root)
         agent = f["agents"][0]
-        with unittest.mock.patch.object(fleet, "publish_remote", return_value=("github", "git@github.com:o/r.git")):
+        with fleetpatch.patch("publish_remote", return_value=("github", "git@github.com:o/r.git")):
             text = fleet.launch_command(root, agent, f)
         self.assertIn("pushing to the remote named github", text)
         self.assertIn("git push -u github f", text)
@@ -189,7 +191,7 @@ class TrustOnce(unittest.TestCase):
         import fleet
         from test_fleet_slices import make_root
         root = make_root()
-        with unittest.mock.patch.object(fleet, "prepare", return_value="cloned"):
+        with fleetpatch.patch("prepare", return_value="cloned"):
             out = fleet.init(root / ".sdlc" / "fleet.json", root)
         self.assertEqual(out["trust_fleet"], f"cd {root} && claude")
         self.assertIn(f"cd {root / 'api' / 'api'} && claude", out["trust_once"])

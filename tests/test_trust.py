@@ -14,6 +14,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import fleet  # noqa: E402
+import fleetpatch  # noqa: E402
 import gates  # noqa: E402
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
@@ -157,14 +158,14 @@ class BehindBaseOrdersTheRebase(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
         behind = [{"name": "api", "advice": "rebase and recheck before merge"}]
-        with unittest.mock.patch.object(fleet.bus, "send") as send, unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+        with unittest.mock.patch.object(fleet.bus, "send") as send, fleetpatch.patch("wake_now", return_value=True) as wake:
             first = fleet.order_rebase(root, behind, "abc123", run=True)
             again = fleet.order_rebase(root, behind, "abc123", run=True)
             moved = fleet.order_rebase(root, behind, "def456", run=True)
         self.assertEqual((first, again, moved), (["api"], [], ["api"]))
         self.assertEqual(send.call_count, 2)
         self.assertEqual(wake.call_count, 2)
-        with unittest.mock.patch.object(fleet.bus, "send") as send, unittest.mock.patch.object(fleet, "wake_now", side_effect=[False, True]):
+        with unittest.mock.patch.object(fleet.bus, "send") as send, fleetpatch.patch("wake_now", side_effect=[False, True]):
             self.assertEqual([fleet.order_rebase(root, behind, "busy1", run=True), fleet.order_rebase(root, behind, "busy1", run=True)], [[], ["api"]])
         self.assertEqual(send.call_count, 1)  # told once; only the wake was retried
         self.assertIn("/sdlc:check", send.call_args[0][2])

@@ -7,6 +7,7 @@ import unittest
 import unittest.mock
 
 from test_fleet_slices import clone_dir, fleet, make_root
+import fleetpatch  # noqa: E402
 
 import check  # noqa: E402  (scripts/ is on sys.path once test_fleet_slices is imported)
 
@@ -87,14 +88,14 @@ class Leftovers(unittest.TestCase):
         self.assertGreaterEqual(plan["freed_bytes"], 10_000)
         self.assertIn("freed", plan)
         self.assertTrue((repo / "node_modules").exists())
-        with unittest.mock.patch.object(fleet, "stop_and_wait"):
+        with fleetpatch.patch("stop_and_wait"):
             fleet.retire_run(root, plan)
         self.assertFalse((repo / "node_modules").exists())
 
     def test_prune_cleans_the_clones_of_retired_agents_only(self) -> None:
         root = make_root()
         repo = dirty_clone(root)
-        with unittest.mock.patch.object(fleet, "prune_victims", return_value=[]):
+        with fleetpatch.patch("prune_victims", return_value=[]):
             self.assertEqual(fleet.prune(root, finished=False, run=True)["cleaned"], [])
             self.assertTrue((repo / "node_modules").exists(), "an active agent's clone is never touched")
             fleet._store(fleet.retired_file(root), ["api"])
