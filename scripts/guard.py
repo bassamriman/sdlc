@@ -114,8 +114,18 @@ RECORD_WRITE = re.compile(
 )
 CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
 WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
-HEREDOC_BODY = re.compile(r"<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
-READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|rg|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit)|sed\s+-n)\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # the one kind of command that may name reviewrec.py
+HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
+READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # no rg (--pre) and no sed (e command): either can run a program
+SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
+QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
+
+
+def only_reads_the_hook(command: str) -> bool:
+    """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
+    stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
+    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
+
+
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
@@ -124,7 +134,7 @@ def forges_record(command: str) -> bool:
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
-    runs_hook = "reviewrec.py" in command and not READING_HOOK.match(HEREDOC_BODY.sub("", command).strip())  # the hook runs it, never a command: its payload is whatever stdin says
+    runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
     return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
 
 

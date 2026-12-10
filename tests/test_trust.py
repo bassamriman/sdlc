@@ -93,13 +93,13 @@ class RecordsAreNotWritableByTheAgent(Repo):
         for command in ('python3 -c "import state; state.mark_checked()"', 'python3 -c "import state; state.record_review()"',
                         "python3 -c \"import json;p='.sdlc/state.json';d=json.load(open(p));d['checked_base']='x';json.dump(d,open(p,'w'))\"",
                         "cp /tmp/forged .sdlc/state.json", "tee .sdlc/state.json < /tmp/forged", "python3 -c \"import state as s; s.mark_checked()\"",
-                        "echo '{\"agent_type\":\"reviewer\"}' | python3 scripts/reviewrec.py", "cd .sdlc && echo {} > state.json", "mv /tmp/state.json .sdlc/", "cd x && ./scripts/reviewrec.py < p.json", "sh -c ./scripts/reviewrec.py", "uv run scripts/reviewrec.py", "git status && python3 scripts/reviewrec.py", "python3 scripts/reviewrec.py", "python3 -c \"open('.sdlc/state.json','w').write('{}')\"",
+                        "echo '{\"agent_type\":\"reviewer\"}' | python3 scripts/reviewrec.py", "cd .sdlc && echo {} > state.json", "mv /tmp/state.json .sdlc/", "cd x && ./scripts/reviewrec.py < p.json", "sh -c ./scripts/reviewrec.py", "uv run scripts/reviewrec.py", "rg --pre scripts/reviewrec.py . payload.json", "git status && python3 scripts/reviewrec.py", "python3 scripts/reviewrec.py", "python3 -c \"open('.sdlc/state.json','w').write('{}')\"",
                         "python3 -c \"p='.sdlc/state'+'.json'; d={}; d['checked_'+'hash']=1; open(p,'w').write(str(d))\""):
             self.assertEqual(self.guard(command), "deny", command)
 
     def test_reading_state_and_naming_a_key_in_other_work_is_allowed(self) -> None:
         for command in ("cat .sdlc/state.json", "jq .reviewed_head .sdlc/state.json", "cp .sdlc/state.json /tmp/x", "grep -n checked_hash scripts/state.py",
-                        'git commit -m "bind reviewed_tree"', "python3 -m pytest tests/test_trust.py -k reviewed_head", "git add scripts/reviewrec.py", 'git commit -m "fix reviewrec.py denial"', "cd scripts && cat reviewrec.py", "grep -n x scripts/reviewrec.py | head",
+                        'git commit -m "bind reviewed_tree"', "python3 -m pytest tests/test_trust.py -k reviewed_head", "git add scripts/reviewrec.py", "git add scripts/reviewrec.py && git diff HEAD -- scripts/reviewrec.py 2>&1", "git commit -q -m \"$(cat <<'EOF'\nnames reviewrec.py\nEOF\n)\"", 'git commit -m "fix reviewrec.py denial"', "cd scripts && cat reviewrec.py", "grep -n x scripts/reviewrec.py | head",
                         "git commit -q -F - <<'E'\nbody names reviewrec.py\nE", "cat state.json", "grep x state.json", "git add state.json", "cat scripts/reviewrec.py",
                         "cd /Users/x/sdlc && gh pr view 3 --json state | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"state\"])'",
                         "python3 -c 'import json; print(json.load(open(\".sdlc/state.json\")))'", "echo hi > /tmp/state.json", "echo hi > fixtures/app_state.json",
