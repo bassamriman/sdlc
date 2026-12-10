@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`. Always exits 0."""
+"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> <PR or commit>`. Always exits 0."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -34,13 +35,19 @@ def version() -> str:
         return "?"
 
 
-def append(record: dict, log: str = "usage") -> None:
+def append(record: dict, log: str = "usage") -> dict | None:
     if log == "usage" and not enabled():
-        return
+        return None
     stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **record}
     data_dir().mkdir(parents=True, exist_ok=True)
     with (data_dir() / f"{log}.jsonl").open("a") as f:
         f.write(json.dumps(stamped) + "\n")
+    return stamped
+
+
+def feedback_id(row: dict) -> str:
+    """Stable for any entry, old ones included: nothing is rewritten to give an entry an id."""
+    return hashlib.sha1(f"{row.get('ts')}{row.get('text')}".encode()).hexdigest()[:8]
 
 
 def tokens_of(command: str) -> list[str] | None:
@@ -103,6 +110,9 @@ def plain(token: str) -> bool:
 
 
 def outcome(event: dict) -> bool | None:
+    """PostToolUse fires only for calls that succeeded; a failed call arrives as PostToolUseFailure, which is why none was ever logged."""
+    if event.get("hook_event_name") == "PostToolUseFailure":
+        return False
     response = event.get("tool_response")
     if not isinstance(response, dict):
         return None
@@ -113,22 +123,25 @@ def outcome(event: dict) -> bool | None:
 
 
 TYPED_SKILL = re.compile(r"(?:<command-name>|^)/(sdlc:[\w-]+)(?:</command-name>)?\s*(.*)", re.S)
-AUTOMATED = ("Fleet:", "Fleet orchestrator:")  # wake prompts written by fleet.py, not by a human
+AUTOMATED = ("Fleet:", "Fleet orchestrator:", "You are fleet agent ", "You are the orchestrator of epic ")  # wake and launch prompts written by fleet.py, not by a human
 
 
 def from_prompt(base: dict, prompt: str) -> dict | None:
-    """A typed /sdlc:<verb> counts as a skill use by the human; wake prompts are not intents; everything else is one."""
+    """A typed /sdlc:<verb> counts as a skill use by the human; a prompt the fleet sent is an intent `by: fleet`; everything else is the human's."""
     typed = TYPED_SKILL.search(prompt)
     if typed:
         args = re.sub(r"</?command-[a-z]+>", " ", typed.group(2)).strip()
         return {**base, "kind": "skill", "by": "human", "skill": typed.group(1), "args": args[:ARGS_MAX], "ok": True}
-    if not prompt or prompt.startswith("<") or prompt.startswith(AUTOMATED):
+    if not prompt or prompt.startswith("<"):
         return None
+    if prompt.startswith(AUTOMATED):
+        return {**base, "kind": "intent", "by": "fleet", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
     return {**base, "kind": "intent", "by": "human", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
 
 
 def from_event(event: dict) -> dict | None:
-    base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id")}
+    base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id"),
+            **fleet_identity()}
     tool, tool_input = event.get("tool_name"), event.get("tool_input", {})
     if event.get("hook_event_name") == "UserPromptSubmit":
         return from_prompt(base, event.get("prompt", "").strip())
@@ -137,6 +150,19 @@ def from_event(event: dict) -> dict | None:
     if tool == "Bash" and (sig := signature(tool_input.get("command", ""))):
         return {**base, "kind": "cmd", "by": "model", "sig": sig, "ok": outcome(event)}
     return None
+
+
+def fleet_identity() -> dict:
+    return {key: os.environ[env] for key, env in (("agent", "SDLC_AGENT_NAME"), ("epic", "SDLC_EPIC")) if os.environ.get(env)}
+
+
+def on_status(status: str, pr: str) -> None:
+    """An agent saved its status: the start and end of a blocked spell are what reflect measures."""
+    append({"kind": "status", "status": status[:40], "pr": pr[:ARGS_MAX], "cwd": os.path.basename(os.getcwd()), **fleet_identity()})
+
+
+def on_pr(url: str) -> None:
+    append({"kind": "pr", "event": "open", "url": url, "cwd": os.path.basename(os.getcwd()), **fleet_identity()})
 
 
 def switch_on(rest: list[str]) -> str:
@@ -154,15 +180,35 @@ def switch_off(rest: list[str]) -> str:
 def feedback(rest: list[str]) -> str:
     if not rest:
         return "usage: feedback <text> [about]"
-    append({"kind": "feedback", "by": "human", "text": rest[0][:TEXT_MAX], "about": rest[1] if len(rest) > 1 else None}, log="feedback")
-    return "feedback recorded"
+    row = append({"kind": "feedback", "by": "human", "text": rest[0][:TEXT_MAX], "about": rest[1] if len(rest) > 1 else None}, log="feedback")
+    return f"feedback recorded as {feedback_id(row)}"
+
+
+def resolve(rest: list[str]) -> str:
+    """`resolve <id> <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    if len(rest) < 2:
+        return "usage: resolve <id> <PR url or commit>"
+    path = data_dir() / "feedback.jsonl"
+    known = {feedback_id(r) for r in map(_load, path.read_text().splitlines() if path.exists() else []) if r.get("kind") == "feedback"}
+    if rest[0] not in known:
+        return f"no feedback entry {rest[0]}; ids are printed by reflect.py"
+    append({"kind": "resolution", "by": "human", "of": rest[0], "resolved_by": rest[1][:ARGS_MAX]}, log="feedback")
+    return f"feedback {rest[0]} resolved by {rest[1]}"
+
+
+def _load(line: str) -> dict:
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return {}
+    return row if isinstance(row, dict) else {}
 
 
 def status(rest: list[str]) -> str:
     return f"telemetry {'on' if enabled() else 'off'}; log dir {data_dir()}"
 
 
-COMMANDS = {"on": switch_on, "off": switch_off, "feedback": feedback}
+COMMANDS = {"on": switch_on, "off": switch_off, "feedback": feedback, "resolve": resolve}
 
 
 def cli(argv: list[str]) -> int:

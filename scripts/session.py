@@ -6,7 +6,9 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
+import drift
 import state as st
 
 event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
@@ -16,6 +18,13 @@ print("sdlc verbs: init orient clarify plan red step why check debug review stan
       "run ide telemetry feedback reflect | fleet orchestrate sessions par")
 print("Flow: orient > clarify > plan > (red > step > why > check > commit)* > standards/arch > wrap. Tiny change: skip plan.")
 print("Type them namespaced: /sdlc:<verb> (for example /sdlc:rebase, /sdlc:reflect); a bare /rebase does nothing.")
+plugin_root = Path(__file__).resolve().parent.parent
+try:
+    if drifted := drift.line(plugin_root):
+        print(drifted)
+    drift.refresh(plugin_root)
+except Exception:  # a missing git or an unwritable data folder must not cost the rest of the session start
+    pass
 if workspace := os.environ.get("SDLC_AGENT_WORKSPACE"):
     print(f"Fleet agent workspace: {workspace} (edits outside it are denied; gates: {os.environ.get('SDLC_GATES', 'default')}).")
     if os.environ.get("SDLC_FLEET_ROOT"):

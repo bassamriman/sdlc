@@ -5,30 +5,48 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import statistics
 import sys
 from collections import Counter
 from pathlib import Path
 
 import record
 
-TAIL, TOP, REPEAT_SECONDS = 5000, 15, 120
+DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
 HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
 
 
-def read(log: str) -> list[dict]:
+def read(log: str, days: float | None = None) -> list[dict]:
+    """Rows of one log from the last `days` days (all of them when None, which is how feedback is read, an old open entry still counts)."""
     try:
-        lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()[-TAIL:]
+        lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()
     except OSError:
         return []
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)) if days is not None else None
     rows = []
     for line in lines:
         try:
             row = json.loads(line)
         except ValueError:
             continue
-        if well_formed(row):
+        if well_formed(row) and (since is None or dt.datetime.fromisoformat(row["ts"]) >= since):
             rows.append(row)
     return rows
+
+
+def only_fleet(rows: list[dict], fleet: str | None) -> list[dict]:
+    return rows if fleet is None else [r for r in rows if r.get("cwd") == fleet]
+
+
+def by_fleet(rows: list[dict]) -> dict:
+    """One block per working folder (a fleet's clones share a project name), so a busy fleet cannot drown the others."""
+    out: dict = {}
+    for cwd in sorted({r["cwd"] for r in rows if isinstance(r.get("cwd"), str)}):
+        mine = [r for r in rows if r.get("cwd") == cwd]
+        who = Counter(r.get("by") for r in mine)
+        out[cwd] = {"records": len(mine), "human": who["human"], "fleet": who["fleet"], "model": who["model"],
+                    "failures": sum(1 for r in mine if r.get("ok") is False), "skills": [list(x) for x in Counter(skill_names(mine)).most_common(5)]}
+    return out
 
 
 def well_formed(row: object) -> bool:
@@ -36,7 +54,8 @@ def well_formed(row: object) -> bool:
     if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not isinstance(row.get("ts"), str):
         return False
     try:
-        dt.datetime.fromisoformat(row["ts"])
+        if dt.datetime.fromisoformat(row["ts"]).tzinfo is None:  # windows compare against an aware time
+            return False
     except ValueError:
         return False
     return row["kind"] != "skill" or isinstance(row.get("skill"), str)
@@ -100,7 +119,45 @@ def hook_latency(rows: tuple | list) -> dict:
     return {"budget_ms": HOOK_BUDGET_MS, "hooks": {name: timing([r for r in timed if r["hook"] == name]) for name in sorted({r["hook"] for r in timed})}}
 
 
-def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = ()) -> dict:
+def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
+    """Entries with their id and resolved_by; only the open ones unless asked for all."""
+    closed = {r["of"]: r.get("resolved_by") for r in feedback if r["kind"] == "resolution" and isinstance(r.get("of"), str)}
+    entries = [{"id": record.feedback_id(f), "ts": f["ts"], "about": f.get("about"), "text": f["text"], "resolved_by": closed.get(record.feedback_id(f))}
+               for f in feedback if f["kind"] == "feedback" and isinstance(f.get("text"), str)]
+    return [e for e in entries if show_all or e["resolved_by"] is None][-TOP:]
+
+
+def minutes(a: dict, b: dict) -> float:
+    return round(seconds_between(a, b) / 60, 1)
+
+
+def mission(rows: list[dict]) -> dict:
+    """The owner's measures: how often a human steps in, how long agents wait on one, how often they are woken, how long a PR takes."""
+    rows = sorted(rows, key=lambda r: r["ts"])
+    in_fleet = [r for r in rows if isinstance(r.get("agent"), str)]
+    human = [r for r in in_fleet if r.get("by") == "human"]
+    blocked, since, opened, merged, spans = {}, {}, {}, set(), []
+    for r in in_fleet:
+        agent = r["agent"]
+        if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
+            since.setdefault(agent, r)  # later saves of the same spell do not restart it
+        elif agent in since and (r.get("by") == "human" or r["kind"] == "status"):
+            blocked[agent] = round(blocked.get(agent, 0) + minutes(since.pop(agent), r), 1)
+        if r["kind"] == "pr" and r.get("event") == "open":
+            opened[agent] = r
+        elif r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False:
+            start = opened.get(agent)
+            if (agent, start and start.get("url")) not in merged:  # a repeated `done` is the same merge
+                merged.add((agent, start and start.get("url")))
+                spans += [minutes(start, r)] if start else []
+    wakes = Counter(r["agent"] for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
+    return {"merged_prs": len(merged), "human_interventions": len(human),
+            "interventions_per_merged_pr": round(len(human) / len(merged), 2) if merged else None,
+            "blocked_on_human_minutes": blocked, "wakes_per_agent": dict(wakes),
+            "pr_open_to_merge_minutes": {"median": round(statistics.median(spans), 1) if spans else None, "each": spans}}
+
+
+def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
         "skills": Counter(skill_names(rows)).most_common(),
@@ -112,16 +169,31 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = ()) ->
         "intents_without_skill": unresolved_intents(rows),
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
-        "feedback": [{"ts": f["ts"], "about": f.get("about"), "text": f["text"]} for f in feedback[-TOP:]],
+        "fleets": by_fleet(rows),
+        "mission": mission(rows),
+        "feedback": feedback_view(feedback, show_all),
     }
 
 
+def option(name: str, default: str | None) -> str | None:
+    args = sys.argv[1:]
+    return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
+
+
+def window_days() -> float:
+    try:
+        return float(option("--days", str(DAYS)))
+    except ValueError:
+        return float(DAYS)
+
+
 def main() -> int:
-    rows, feedback, hooks = read("usage"), read("feedback"), read("hooks")
+    days, fleet = window_days(), option("--fleet", None)
+    rows, feedback, hooks = only_fleet(read("usage", days), fleet), read("feedback", None), read("hooks", days)
     if not rows and not feedback and not hooks:
-        print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while"}))
+        print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))
         return 0
-    print(json.dumps(summary(rows, feedback, hooks), indent=2))
+    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:])}, indent=2))
     return 0
 
 

@@ -1,0 +1,21 @@
+# Changelog
+
+Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/plugin.json` and adds its entry here.
+
+## 0.2.0
+
+- Telemetry records failed commands and skills (PostToolUseFailure), tags prompts sent by the fleet `by: fleet`, and names each row's agent and epic.
+- Feedback entries close with `record.py resolve <id> <PR or commit>`; reflect lists only open ones (`--all` for the rest).
+- reflect takes `--days N` (default 7) and `--fleet <folder>`, splits by project, and reports mission metrics: human interventions per merged PR, minutes blocked on a human, wakes per agent, PR open to merge time.
+- Session start prints one line when the plugin checkout is behind its origin.
+
+## 0.1.0 (PRs 1 to 8)
+
+- PR 1, reflect: corrupt log lines skipped, `unused` skills and uncut counts reported, command signatures never carry data (scripts by basename, heredoc fallback, no flag values), only well-formed rows are read, only this plugin's skills count as unused.
+- PR 2, gates: `review=require` denies `gh pr create` unless the review recorded the current HEAD; wrap records the review after its last commit; prlink records every PR create form the PR gate judges; PR aliases, moving HEADs and git reads hiding writes no longer bypass gates; check prints the commit record template; the generic pack lints with `git diff --check`.
+- PR 3, fleet: honest launch records, `pr-open` read only from the hook's recorded PR, no relaunch on a failed listing, a follow-up PR is not read as merged, `orchestrate` reports `behind_base`, leaner launch prompt, CLI usage.
+- PR 4, wake and save: save and orchestrate write one fact per line, the orchestrator is woken once idle when a message found it busy, a lifted `pr-open` that merged reads as done, status names the agent beside its session.
+- PR 5, fleet ops: `fleet.py pause` and `resume`, `fleet.py agents` (sessions keyed by recorded id), bus messages delivered to a busy agent after its next command, `check_slots` limits concurrent checks, watcher wakes on a failed step.
+- PR 6, web quality: front-end lenses in review (web performance, layout stability, SEO, accessibility), a perf command with budgets in check, Core Web Vitals deltas from the run smoke test, the user-visible impact line in wrap and the PR body, hook p95 latency against a 50 ms budget in reflect.
+- PR 7, perf follow-ups: `perf_timeout_s` bounds the perf command (default 300 s), leftover children are killed, lab responsiveness is judged by `tbt_ms`, a bad stack.json is tolerated.
+- PR 8, session names: a session's launch flags are restored when its job record is gone, `fleet.py rename` gives a retitled session its name back, documented why sessions lose names.
