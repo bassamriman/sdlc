@@ -195,15 +195,34 @@ def session_row(root: Path, name: str) -> dict | None:
     return row_of(listing, session_id(root, name, listing))
 
 
+STUCK_SECONDS = 600
+WAKEABLE = ("idle", "stopped", "stuck")
+
+
+def jobs_dir() -> Path:
+    return Path(os.environ.get("SDLC_JOBS_DIR") or Path.home() / ".claude" / "jobs")
+
+
+def quiet_seconds(row: dict) -> float | None:
+    """Seconds since the session's job record last changed; None when it has no record (then nothing proves it stuck)."""
+    record = jobs_dir() / str(row.get("id") or str(row.get("sessionId", ""))[:8])
+    try:
+        return time.time() - max(f.stat().st_mtime for f in record.iterdir() if f.is_file())
+    except (OSError, ValueError):
+        return None
+
+
 def session_state(root: Path, name: str, listing: list[dict] | None = None) -> str:
-    """busy | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
+    """busy | stuck (listed busy, no new output for `stuck_seconds`) | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
     listing = listed_sessions() if listing is None else listing
     sid = session_id(root, name, listing)
     row = row_of(listing, sid)
     if row is None:
         return "stopped" if sid else "absent"  # agent view may drop a finished session; its conversation still resumes
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
-        return "busy"
+        quiet = quiet_seconds(row)
+        limit = load_fleet(root).get("stuck_seconds", STUCK_SECONDS)
+        return "stuck" if quiet is not None and quiet > limit else "busy"
     return "idle" if alive(row) else "stopped"
 
 
@@ -264,7 +283,7 @@ def wake_now(root: Path, name: str, text: str) -> bool:
     command = wake_command(root, name, text)
     if state in ("busy", "absent") or not command:
         return False
-    if state == "idle" and not stop_and_wait(root, name):
+    if state in ("idle", "stuck") and not stop_and_wait(root, name):
         return False
     out = subprocess.run(command, shell=True, capture_output=True, text=True)
     copy = re.search(r"started a copy as ([0-9a-f]+)", out.stderr + out.stdout)
@@ -753,11 +772,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
-        if entry["status"] == "in-progress" and not reasons and state in ("idle", "stopped"):
+        if entry["status"] == "in-progress" and not reasons and state in WAKEABLE:
             reasons.append("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason")
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
-        if reasons and state in ("idle", "stopped") and (wake_now(root, name, text) if run else True):
+        if reasons and state in WAKEABLE and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return woken, stalled
 
@@ -967,7 +986,7 @@ def up(root: Path, *, run: bool) -> dict:
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
     text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-    woken = [name for name in active(root) if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True)]
+    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True)]
     return {"woken": woken}
 
 
@@ -978,7 +997,7 @@ def fanout(root: Path, text: str, *, run: bool) -> dict:
     woken = []
     for name in active(root):
         text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-        if session_state(root, name) in ("idle", "stopped") and (wake_now(root, name, text) if run else True):
+        if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True):
             woken.append(name)
     return {"sent_to": "all", "woken": woken}
 
