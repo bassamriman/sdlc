@@ -6,11 +6,11 @@ import os
 
 # Outward or irreversible actions, each ask or auto. push, pr (create), merge, message, branch_delete are enforced by guard.py and isolate.py on the
 # agent's own commands; launch, wake, retire, clone_delete (retire --delete-clone) and cleanup (prune) by guard.py on the orchestrator's fleet.py commands.
-# Defaults keep today's behaviour: only merge and clone_delete are new questions, because they cannot be undone.
+# Defaults keep today's behaviour: only merge and clone_delete are new questions, because both are irreversible.
 ACTIONS = ("push", "pr", "merge", "message", "branch_delete", "launch", "wake", "retire", "clone_delete", "cleanup")
 DEFAULTS = {"commit": "check", **{a: "ask" for a in ACTIONS[:5]}, **{a: "auto" for a in ACTIONS[5:]}, "clone_delete": "ask", "diagram": "off", "record": "require", "review": "off"}
 STRICT = {**DEFAULTS, **{a: "ask" for a in ACTIONS}, "diagram": "require", "record": "require", "review": "require"}  # a misspelled value tightens to the strictest choice
-AUTOPILOT = {**DEFAULTS, **{a: "auto" for a in ACTIONS}}
+AUTOPILOT = {**DEFAULTS, **{a: "auto" for a in ACTIONS}, "review": "require"}  # nobody watches a PR in an unattended epic, so a review must precede it unless the epic says otherwise
 VALUES = {"commit": {"check", "off"}, **{a: {"ask", "auto"} for a in ACTIONS}, "diagram": {"off", "require"}, "record": {"off", "require"}, "review": {"off", "require"}}
 
 

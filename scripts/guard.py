@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -104,15 +105,63 @@ def commit_blocked(command: str, cwd: str | None) -> bool:
         return True
 
 
+KEYS = "|".join(st.RECORDS)
+STATE_FILE = r"(?:(?:\S*/)?\.sdlc/state\.json|(?<![\w./-])state\.json)"  # the record file, by its folder or bare inside it; not /tmp/state.json
+RECORD_WRITE = re.compile(
+    rf"state\.py\W+(?:(?:set|unset)\W+(?:{KEYS})\b|reviewed\b|mark-checked\b)"  # the CLI forms
+    rf"|(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?{STATE_FILE}"  # a redirect or tee into the file
+    rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*{STATE_FILE}|\b(?:cp|mv|install|ln)\b[^|;&]*(?:{STATE_FILE}|\.sdlc/?)[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file or its folder as destination
+)
+CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
+WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
+HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
+READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # no rg (--pre) and no sed (e command): either can run a program
+SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
+QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
+
+
+def only_reads_the_hook(command: str) -> bool:
+    """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
+    stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
+    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
+
+
+CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
+
+
+def forges_record(command: str) -> bool:
+    """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
+    Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
+    code = CODE_WRITE.search(command)
+    body = command[code.end():] if code else ""
+    runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
+    return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
+
+
 def review_missing(command: str, cwd: str | None) -> bool:
-    """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (state.py reviewed)."""
+    """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
     pr = PR_ACTION.search(command)
     if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
         return False
     if OTHER_HEAD.search(command[pr.end():]) or MOVES_HEAD.search(command):
         return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
-    reviewed, head = st.load(cwd).get("reviewed_head"), st.head_sha(cwd)
-    return not reviewed or not head or reviewed != head
+    state, head = st.load(cwd), st.head_sha(cwd)
+    reviewed = state.get("reviewed_head")
+    return not reviewed or not head or reviewed != head or state.get("reviewed_tree") != st.tree_hash(cwd)
+
+
+def behind_base(command: str, cwd: str | None) -> bool:
+    """A fleet agent's gh pr merge needs a branch that contains the base tip and a check run against that tip (rebase, then /sdlc:check).
+    An unknown base is not reported, so a repo without a recorded base is never blocked."""
+    pr = PR_ACTION.search(command)
+    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME") or os.environ["SDLC_AGENT_NAME"] == "orchestrator":
+        return False
+    state = st.load(cwd)
+    tip = st.base_tip(state, cwd)
+    if not tip:
+        return False
+    contains = subprocess.run(["git", "merge-base", "--is-ancestor", tip, "HEAD"], cwd=st.root(cwd), capture_output=True).returncode == 0
+    return not contains or state.get("checked_base") != tip
 
 
 def fleet_gate(command: str) -> str | None:
@@ -149,13 +198,19 @@ def confirmations(command: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or not RELEVANT.search(command):
+    if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command)):
         return 0
     if commit_blocked(command, event.get("cwd")):
         print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
         return 2
+    if forges_record(command):
+        decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
+        return 0
     if review_missing(command, event.get("cwd")):
         decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
+        return 0
+    if behind_base(command, event.get("cwd")):
+        decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
         return 0
     confirmations(command)
     return 0

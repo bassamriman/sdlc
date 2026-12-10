@@ -796,8 +796,10 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
+    behind = behind_base(root, current) if run else []
+    ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind_base(root, current) if run else [], **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -843,6 +845,24 @@ def behind_base(root: Path, current: dict) -> list[dict]:
     return [{"name": e["name"], "advice": "rebase and recheck before merge"} for e in current["running"]
             if e["status"] == "pr-open" and repo_dir(root, by_name[e["name"]]).exists()
             and not contains_base(repo_dir(root, by_name[e["name"]]), fleet.get("base", "main"))]
+
+
+def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) -> list[str]:
+    """Tell each behind agent, once per base tip, to rebase and re-check before its PR may merge, and wake it."""
+    ordered = []
+    for entry in behind:
+        marker = root / bus.ORCHESTRATOR / "behind" / entry["name"]
+        sent, woke = (root / bus.ORCHESTRATOR / "behind" / f"{entry['name']}.sent"), marker
+        if not run or not tip or (woke.exists() and woke.read_text().strip() == tip):
+            continue
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        if not (sent.exists() and sent.read_text().strip() == tip):  # the message goes out once per tip; only the wake is retried
+            bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), /sdlc:save pr-open, then tell the orchestrator on the bus.")
+            sent.write_text(tip)
+        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save."):  # a busy or absent agent is woken again next step
+            marker.write_text(tip)
+            ordered.append(entry["name"])
+    return ordered
 
 
 WATCH_INTERVAL = 60

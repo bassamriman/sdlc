@@ -49,12 +49,12 @@ class ReviewGate(unittest.TestCase):
         self.assertEqual(self.pr_create(), "deny")
 
     def test_record_of_current_head_lets_the_pr_gate_ask(self) -> None:
-        self.run_script("state.py", "reviewed")
+        self.run_script("reviewrec.py", stdin={"cwd": str(self.dir), "agent_type": "sdlc:reviewer"})
         self.assertEqual(self.pr_create(), "ask")
         self.assertEqual(self.pr_create("review=require,pr=auto"), "allow")
 
     def test_aliases_global_flags_and_other_heads_are_gated(self) -> None:
-        self.run_script("state.py", "reviewed")
+        self.run_script("reviewrec.py", stdin={"cwd": str(self.dir), "agent_type": "sdlc:reviewer"})
         for command in ("gh pr new", "gh -R o/r pr create", "gh --repo o/r pr new --draft"):
             out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": command}})
             self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "ask", command)
@@ -66,7 +66,7 @@ class ReviewGate(unittest.TestCase):
             self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
 
     def test_head_moving_or_relocating_commands_are_denied(self) -> None:
-        self.run_script("state.py", "reviewed")
+        self.run_script("reviewrec.py", stdin={"cwd": str(self.dir), "agent_type": "sdlc:reviewer"})
         for command in ('git merge x && gh pr create', "git pull && gh pr create", "cd /other && gh pr create", "env gh pr create --head x"):
             out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": command}})
             self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
@@ -77,14 +77,14 @@ class ReviewGate(unittest.TestCase):
         empty = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, empty, True)
         subprocess.run(["git", "init", "-q"], cwd=empty, check=True)
-        subprocess.run([sys.executable, str(SCRIPTS / "state.py"), "reviewed"], cwd=empty, env={**HERMETIC, "SDLC_DATA_DIR": self.data})
+        subprocess.run([sys.executable, str(SCRIPTS / "reviewrec.py")], cwd=empty, input=json.dumps({"cwd": str(empty), "agent_type": "sdlc:reviewer"}), text=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data})
         out = subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], cwd=empty, text=True, capture_output=True,
                              input=json.dumps({"cwd": str(empty), "tool_input": {"command": "gh pr create"}}),
                              env={**HERMETIC, "SDLC_DATA_DIR": self.data, "SDLC_GATES": "review=require"})
         self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_new_commit_after_review_denies_again(self) -> None:
-        self.run_script("state.py", "reviewed")
+        self.run_script("reviewrec.py", stdin={"cwd": str(self.dir), "agent_type": "sdlc:reviewer"})
         subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "two"], cwd=self.dir, check=True)
         self.assertEqual(self.pr_create(), "deny")
 

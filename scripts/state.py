@@ -185,11 +185,29 @@ TRANSITIONS = {
     "stop": lambda s, a: {k: v for k, v in s.items() if k not in TIMEBOX_KEYS},
     "phase": lambda s, a: {**s, "phase": a[0]},
     "base": lambda s, a: record_base(s),
-    "set": lambda s, a: {**s, a[0]: a[1]},
+    "set": lambda s, a: s if a[0] in RECORDS else {**s, a[0]: a[1]},
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
-    "reviewed": lambda s, a: {**s, "reviewed_head": head_sha()},
-    "mark-checked": lambda s, a: {**s, "checked_hash": tree_hash()},
 }
+
+RECORDS = ("checked_hash", "checked_base", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
+
+
+def mark_checked(cwd: str | None = None) -> None:
+    """Called by check.py once every command passed on this exact tree."""
+    state = load(cwd)
+    save({**state, "checked_hash": tree_hash(cwd), "checked_base": base_tip(state, cwd)}, cwd)
+
+
+def base_tip(state: dict, cwd: str | None = None) -> str | None:
+    """The commit the recorded base ref points at now, so a check is bound to the base it ran against."""
+    ref = state.get("base_ref")
+    out = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}^{{commit}}"], cwd=root(cwd), capture_output=True, text=True) if ref else None
+    return out.stdout.strip() if out and out.returncode == 0 else None
+
+
+def record_review(cwd: str | None = None) -> None:
+    """Called by the SubagentStop hook (reviewrec.py) when a reviewer finishes: bound to HEAD and the uncommitted tree."""
+    save({**load(cwd), "reviewed_head": head_sha(cwd), "reviewed_tree": tree_hash(cwd)}, cwd)
 
 
 def main(argv: list[str]) -> int:

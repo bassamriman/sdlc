@@ -17,5 +17,7 @@ effort: low
 7. If the repo has no linter config for a language in the pack, mention the fragment in `${CLAUDE_PLUGIN_ROOT}/stacks/lint/<language>/` and its check command. Apply it only when the user says so and owns the repo; never in an timeboxed task repo.
 
 
-Output, max 10 lines: pack, base ref, the `check` sequence with each command and its baseline result, unverified commands, tools missing, port collisions, timebox.
+On an unrecognised repo init ends with one runnable command (a Makefile `test` target) or `"mode": "docs-only"` in stack.json, reported as `mode`; check then says DOCS-ONLY instead of RED: nothing ran. Say which in your report.
+
+Output, max 10 lines: pack, mode, base ref, the `check` sequence with each command and its baseline result, unverified commands, tools missing, port collisions, timebox.
 Next: `/sdlc:orient <area>`.
