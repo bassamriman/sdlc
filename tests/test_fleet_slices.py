@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import bus  # noqa: E402
 import fleet  # noqa: E402
+import fleetpatch  # noqa: E402
 
 
 def make_root(gates=None) -> Path:
@@ -46,11 +47,19 @@ class WatchStart(unittest.TestCase):
         self.assertEqual(seen, [True])
         self.assertEqual((root / bus.ORCHESTRATOR / "watch.pid").read_text(), "4242")
 
+    def test_the_watcher_runs_fleet_py_not_the_module_that_starts_it(self) -> None:
+        root = make_root()
+        with unittest.mock.patch.object(fleet.subprocess, "Popen", return_value=unittest.mock.Mock(pid=1)) as popen:
+            fleet.start_watch(root)
+        argv = popen.call_args[0][0]
+        self.assertEqual(Path(argv[1]).name, "fleet.py")
+        self.assertEqual(argv[2], "watch")
+
 
 class LaunchedRecord(unittest.TestCase):
     def launch(self, root, *, run, code):
         done = subprocess.CompletedProcess("x", code)
-        with unittest.mock.patch.object(fleet.subprocess, "run", return_value=done), unittest.mock.patch.object(fleet, "session_state", return_value="absent"):
+        with unittest.mock.patch.object(fleet.subprocess, "run", return_value=done), fleetpatch.patch("session_state", return_value="absent"):
             return fleet.launch_new(root, ["api"], run=run)
 
     def recorded(self, root):
@@ -71,40 +80,40 @@ class LaunchedRecord(unittest.TestCase):
     def test_recorded_agent_with_no_session_and_not_started_is_relaunched(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+        with fleetpatch.patch("listed_sessions", return_value=[{"sessionId": "x"}]):
             self.assertEqual(self.launch(root, run=True, code=0), ["api"])
 
     def test_a_just_launched_agent_is_not_relaunched_before_its_session_is_listed(self) -> None:
         root = make_root()
         self.launch(root, run=True, code=0)
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+        with fleetpatch.patch("listed_sessions", return_value=[{"sessionId": "x"}]):
             self.assertEqual(self.launch(root, run=True, code=0), [])
 
     def test_failed_session_listing_never_relaunches(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
+        with fleetpatch.patch("listed_sessions", return_value=[]):
             self.assertEqual(self.launch(root, run=True, code=0), [])
 
     def test_recorded_agent_with_a_session_is_left_alone(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]), \
-                unittest.mock.patch.object(fleet, "session_state", return_value="idle"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
+        with fleetpatch.patch("listed_sessions", return_value=[{"sessionId": "x"}]), \
+                fleetpatch.patch("session_state", return_value="idle"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
             self.assertEqual(fleet.launch_new(root, ["api"], run=True), [])
         ran.assert_not_called()
 
     def test_failed_relaunch_is_not_reported_and_not_recorded_twice(self) -> None:
         root = make_root()
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+        with fleetpatch.patch("listed_sessions", return_value=[{"sessionId": "x"}]):
             self.assertEqual(self.launch(root, run=True, code=1), [])
 
     def test_saved_in_progress_agent_with_no_session_is_not_relaunched(self) -> None:
         root = make_root()
         (clone_dir(root) / "context.md").write_text("**Status**: in-progress\n")
         fleet._store(fleet.launched_file(root), ["api"])
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[{"sessionId": "x"}]):
+        with fleetpatch.patch("listed_sessions", return_value=[{"sessionId": "x"}]):
             self.assertEqual(self.launch(root, run=True, code=0), [])
 
 
@@ -117,7 +126,7 @@ class PrOpenFromState(unittest.TestCase):
         if pr:
             (d / "state.json").write_text(json.dumps({"pr_url": pr}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=False):
+        with fleetpatch.patch("merged_on_github", return_value=False):
             return fleet.read_status(root, agent)["status"]
 
     def test_pr_url_lifts_in_progress_and_not_started(self) -> None:
@@ -145,7 +154,7 @@ class PrOpenFromState(unittest.TestCase):
         (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/7"}))
         (d / "merged").write_text("https://github.com/o/r/pull/3")
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=False):
+        with fleetpatch.patch("merged_on_github", return_value=False):
             self.assertEqual(fleet.read_status(root, agent)["status"], "pr-open")
 
     def test_a_lifted_pr_that_merged_reads_done(self) -> None:
@@ -154,7 +163,7 @@ class PrOpenFromState(unittest.TestCase):
         (d / "context.md").write_text("**Status**: in-progress\n")
         (d / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/r/pull/3"}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "merged_on_github", return_value=True):
+        with fleetpatch.patch("merged_on_github", return_value=True):
             self.assertEqual(fleet.read_status(root, agent)["status"], "done")
             self.assertEqual(fleet.active(root), [])
 
@@ -183,10 +192,10 @@ class LaunchPrompt(unittest.TestCase):
         self.assertNotIn("bus.py inbox", text)
 
     def test_base_moved_wake_still_rebases(self) -> None:
-        self.assertIn("/sdlc:rebase", Path(fleet.__file__).read_text().split("def base_moved")[1].split("def orchestrate")[0])
+        self.assertIn("/sdlc:rebase", (Path(fleet.__file__).parent / "fleet_waves.py").read_text().split("def base_moved")[1].split("def orchestrate")[0])
 
     def test_no_explicit_inbox_instruction_in_scripts_or_init(self) -> None:
-        for rel in ("scripts/fleet.py", "scripts/bus.py", "skills/init/SKILL.md"):
+        for rel in ("scripts/bus.py", "skills/init/SKILL.md", *(f"scripts/{p.name}" for p in sorted((ROOT / "scripts").glob("fleet*.py")))):
             text = (ROOT / rel).read_text()
             self.assertNotIn("run bus.py inbox", text, rel)
             self.assertNotIn("(bus.py inbox)", text, rel)
@@ -197,6 +206,13 @@ class LaunchPrompt(unittest.TestCase):
             text = prompt_of(make_root(gates=gates))
             self.assertLess(text.index("/sdlc:wrap"), text.index("/sdlc:pr open"), gates)
             self.assertIn("every slice", text)
+
+    def test_prompt_wires_clarify_and_debug_in_both_push_modes(self) -> None:
+        for gates in (None, {"push": "auto"}):
+            text = prompt_of(make_root(gates=gates))
+            self.assertIn("/sdlc:clarify", text, gates)
+            self.assertIn("/sdlc:debug", text, gates)
+            self.assertLess(text.index("/sdlc:orient"), text.index("/sdlc:clarify"), gates)
 
 
 class Cli(unittest.TestCase):
@@ -219,7 +235,7 @@ class Cli(unittest.TestCase):
 
     def test_up_name_names_the_epic(self) -> None:
         cwd = Path(tempfile.mkdtemp()).resolve()
-        with unittest.mock.patch.object(fleet, "init"):
+        with fleetpatch.patch("init"):
             fleet.bootstrap(cwd, "my-epic")
         self.assertEqual(json.loads((cwd / "fleet.json").read_text())["name"], "my-epic")
 
@@ -236,7 +252,7 @@ class FollowUpPr(unittest.TestCase):
         agent = fleet.load_fleet(root)["agents"][0]
         repo = fleet.repo_dir(root, agent)
         (d / "merged").write_text("https://github.com/o/r/pull/5")
-        with unittest.mock.patch.object(fleet, "pr_merged_by_url", return_value=False) as asked:
+        with fleetpatch.patch("pr_merged_by_url", return_value=False) as asked:
             self.assertTrue(fleet.merged_on_github(repo, agent, "https://github.com/o/r/pull/5"))
             self.assertFalse(fleet.merged_on_github(repo, agent, "https://github.com/o/r/pull/7"))
         asked.assert_called_once_with(repo, "https://github.com/o/r/pull/7")
@@ -247,7 +263,7 @@ class SessionsById(unittest.TestCase):
         root = make_root()
         fleet._store(fleet.sessions_file(root), {"api": "abcdef123456"})
         rows = [{"sessionId": "abcdef123456", "name": "rebase-review-engine-contract"}]
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows), unittest.mock.patch.object(fleet, "session_id", return_value="abcdef123456"):
+        with fleetpatch.patch("listed_sessions", return_value=rows), fleetpatch.patch("session_id", return_value="abcdef123456"):
             agent = fleet.status_report(root)["agents"][0]
         self.assertEqual(agent["session"], {"id": "abcdef12", "title": "rebase-review-engine-contract", "agent": "api"})
 
@@ -278,10 +294,10 @@ class BehindBase(unittest.TestCase):
         root = make_root()
         clone_dir(root)
         current = {"running": [{"name": "api", "status": "pr-open"}, {"name": "x", "status": "in-progress"}]}
-        with unittest.mock.patch.object(fleet, "contains_base", return_value=False):
+        with fleetpatch.patch("contains_base", return_value=False):
             behind = fleet.behind_base(root, current)
         self.assertEqual(behind, [{"name": "api", "advice": "rebase and recheck before merge"}])
-        with unittest.mock.patch.object(fleet, "contains_base", return_value=True):
+        with fleetpatch.patch("contains_base", return_value=True):
             self.assertEqual(fleet.behind_base(root, current), [])
 
     def test_fleet_doc_says_branch_protection_enforces_it(self) -> None:
@@ -322,7 +338,7 @@ class WatchSignatureUnread(unittest.TestCase):
                 bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")  # arrives while the watcher sleeps
             if tick == 4:
                 raise KeyboardInterrupt
-        with unittest.mock.patch.object(fleet, "wake_now", side_effect=wake), unittest.mock.patch.object(fleet, "orchestrate", return_value={}), \
+        with fleetpatch.patch("wake_now", side_effect=wake), fleetpatch.patch("orchestrate", return_value={}), \
                 unittest.mock.patch.object(fleet.time, "sleep", side_effect=nap):
             with self.assertRaises(KeyboardInterrupt):
                 fleet.watch(root)

@@ -1,6 +1,6 @@
 # sdlc
 
-A Claude Code plugin for the software development lifecycle: planning, test-first slices, checks, review, diagrams, pull requests, rebasing and multi-agent fleets. Hooks enforce the gates and workspace isolation. Design notes: [SPEC.md](SPEC.md).
+A Claude Code plugin for fleets of agents: hand an epic to a fleet, walk away, and trust what merges. Hooks gate every outward or irreversible action (commit, push, PR, merge, message) when you want, and isolate each agent's workspace. The same plugin carries a single-agent loop: planning, test-first slices, checks, review, diagrams, pull requests, rebasing. Design notes: [SPEC.md](SPEC.md).
 
 ## Install (local)
 From the root of this checkout:
@@ -11,6 +11,12 @@ claude plugin install sdlc@sdlc-local
 Session-only: `claude --plugin-dir "$(pwd)"`, then `/reload-plugins` after edits. Hooks need any `python3` 3.9 or newer on PATH (the macOS system Python qualifies). Tests: `python3 -m unittest discover -s tests` (hook scripts are tested by piping JSON; the suite also compiles every script with an older interpreter when one is installed).
 
 ## Quick start
+**Fleet of agents on one epic:** quickest start: `mkdir <root> && cd <root> && python3 ~/dev/sdlc/scripts/fleet.py up --run`, then give the orchestrator the repo and the goal; it drafts the split, you approve, it clones and launches. Or by hand:
+1. Write `fleet.json` (agents, branches, briefs, `start`/`merge` dependencies, `gates`, `model`, `effort`); format in `skills/fleet/references/fleet.md`.
+2. `python3 scripts/fleet.py init fleet.json`, then trust each clone once with the `cd <clone> && claude` lines it prints. Drop design docs into `<root>/resources/`.
+3. `python3 scripts/fleet.py up --run` starts the orchestrator session; it launches waves, answers agents over the bus and wakes them. You merge PRs; agents rebase on their own.
+4. Watch: `claude agents --cwd <root>`, `SDLC_FLEET_ROOT=<root> python3 scripts/bus.py log`, `python3 scripts/fleet.py status`.
+
 **Single task** (in the repo, with the plugin loaded):
 ```
 /sdlc:init                # detect stack, record base (add minutes for an optional timer)
@@ -22,12 +28,6 @@ Session-only: `claude --plugin-dir "$(pwd)"`, then `/reload-plugins` after edits
 /sdlc:pr open             # concise body with diagrams per kind of change; later: address, view, done
 ```
 `/sdlc:diagram <type> <subject> --show` opens a diagram in Chrome.
-
-**Fleet of agents on one epic:** quickest start: `mkdir <root> && cd <root> && python3 ~/dev/sdlc/scripts/fleet.py up --run`, then give the orchestrator the repo and the goal; it drafts the split, you approve, it clones and launches. Or by hand:
-1. Write `fleet.json` (agents, branches, briefs, `start`/`merge` dependencies, `gates`, `model`, `effort`); format in `skills/fleet/references/fleet.md`.
-2. `python3 scripts/fleet.py init fleet.json`, then trust each clone once with the `cd <clone> && claude` lines it prints. Drop design docs into `<root>/resources/`.
-3. `python3 scripts/fleet.py up --run` starts the orchestrator session; it launches waves, answers agents over the bus and wakes them. You merge PRs; agents rebase on their own.
-4. Watch: `claude agents --cwd <root>`, `SDLC_FLEET_ROOT=<root> python3 scripts/bus.py log`, `python3 scripts/fleet.py status`.
 
 ## Verbs
 | Layer | Verb | Does | Cap |

@@ -1,6 +1,6 @@
 ---
 name: clarify
-description: Turn a vague requirement into assumptions, edge cases and questions for the requester. Use before planning when requirements are ambiguous or the task involves data modification.
+description: Turn a vague requirement or an agent's brief into assumptions, edge cases and questions for the requester (the human, or the orchestrator over the bus). Use before planning when requirements are ambiguous or the task modifies stored data.
 argument-hint: "<requirement text>"
 allowed-tools: Read, Grep
 model: sonnet

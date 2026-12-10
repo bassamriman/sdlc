@@ -11,6 +11,7 @@ import unittest.mock
 from pathlib import Path
 
 from test_fleet_slices import ROOT, clone_dir, fleet, make_root
+import fleetpatch  # noqa: E402
 
 PR = "https://github.com/o/r/pull/9"
 
@@ -32,7 +33,7 @@ class LaunchKeepsOpenSessions(unittest.TestCase):
         rows = [{"sessionId": "a" * 36, "id": "aaaaaaaa", "name": "sdlc/epic/api", "status": "waiting", "state": "blocked"},
                 {"sessionId": "b" * 36, "id": "bbbbbbbb", "name": "sdlc/epic/api", "status": "idle", "state": "done", "startedAt": 5}]
         fleet._store(fleet.sessions_file(root), {"api": "b" * 36})
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows):
+        with fleetpatch.patch("listed_sessions", return_value=rows):
             self.assertEqual(fleet.prune_victims(root, finished=False), [])
 
 
@@ -46,7 +47,7 @@ class DoneWithOpenFollowUp(unittest.TestCase):
         if pr:
             (d / "state.json").write_text(json.dumps({"pr_url": pr}))
         agent = fleet.load_fleet(root)["agents"][0]
-        with unittest.mock.patch.object(fleet, "pr_is_open", return_value=not merged and not closed):
+        with fleetpatch.patch("pr_is_open", return_value=not merged and not closed):
             return fleet.read_status(root, agent)["status"]
 
     def test_done_with_an_unmerged_follow_up_pr_is_pr_open(self) -> None:

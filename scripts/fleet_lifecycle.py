@@ -1,0 +1,211 @@
+"""Fleet lifecycle: pause, resume, retire, reset and rename an agent's session and clone."""
+from __future__ import annotations
+
+import bus
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from fleet_clean import clean_clone, clean_names, human, tree_bytes
+from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, read_status, refuse_held, repo_dir, retired, retired_file
+from fleet_launch import launch, write_settings
+from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, wake_now
+
+
+def pause(root: Path, args: list[str]) -> int:
+    """`pause <agent>`. A busy session is not killed: it is told on the bus and its stop gate lets it end."""
+    name = known_agent(root, args)
+    if name is None:
+        return 2
+    _store(held_file(root), sorted(held(root) | {name}))
+    if session_state(root, name) == "busy":
+        bus.send((root, bus.ORCHESTRATOR), name, "you are paused: finish the step in hand, /sdlc:save and end your turn.")
+    print(f"{name} is paused")
+    return 0
+
+
+def resume(root: Path, args: list[str]) -> int:
+    name = known_agent(root, args)
+    if name is None:
+        return 2
+    _store(held_file(root), sorted(held(root) - {name}))
+    print(f"{name} is resumed; the next orchestrate --run may wake or launch it")
+    return 0
+
+
+def git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout.strip()
+
+
+def landed_on(repo: Path, branch: str, base: str) -> bool:
+    """True only when the branch's work is provably on the remote base: every commit has a patch-equal commit there (rebase
+    merge), or each file the branch changed is byte-identical on the base (squash merge). Anything unproven is not landed."""
+    if not git_out(repo, "rev-parse", "--verify", "-q", base):
+        return False
+    if not any(line.startswith("+") for line in git_out(repo, "cherry", base, branch).splitlines()):
+        return True
+    point = git_out(repo, "merge-base", base, branch)
+    listed = git_out(repo, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", point, branch) if point else ""
+    files = [f for f in listed.split("\0") if f]  # NUL-separated and unquoted, so every changed path (renames included) is a real pathspec
+    return bool(files) and subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "diff", "--quiet", base, branch, "--", *files]).returncode == 0
+
+
+def unpushed(repo: Path, base: str | None = None) -> list[str]:
+    """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
+    branches whose work already landed on origin/<base> through a squash or rebase merge."""
+    lost = git_out(repo, "status", "--porcelain").splitlines()
+    for branch in git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
+        commits = git_out(repo, "log", "--oneline", branch, "--not", "--remotes").splitlines()
+        if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
+            lost += commits
+    return list(dict.fromkeys(lost))
+
+
+def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
+    repo, sid = repo_dir(root, agent), session_id(root, agent["name"])
+    lost = unpushed(repo, load_fleet(root).get("base")) if repo.exists() and "--delete-clone" in args else []
+    keep = "--delete-clone" not in args or bool(lost)
+    size = clean_clone(repo, clean_names(root), run=False) if keep else {"freed_bytes": tree_bytes(repo.parent) if repo.exists() else 0}
+    return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost,
+            "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
+
+
+def retire_run(root: Path, plan: dict) -> None:
+    if plan["session"] and os.environ.get("SDLC_AGENT_NAME") == plan["agent"]:
+        later = f"sleep 20; claude stop {plan['session']}; claude rm {plan['session']}"  # retiring itself: let this turn end first
+        subprocess.Popen(["sh", "-c", later], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif plan["session"]:
+        stop_and_wait(root, plan["agent"])
+        subprocess.run(["claude", "rm", plan["session"]], capture_output=True)
+    if plan["clone"] != "kept":
+        shutil.rmtree(Path(plan["clone"]).parent)
+    elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
+        clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
+    _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
+
+
+def retire(root: Path, args: list[str]) -> int:
+    """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session and drop it from the agent view; the
+    clone stays unless --delete-clone, which refuses while anything is unpushed; the fleet.json record stays for dependents."""
+    name = known_agent(root, args)
+    if name is None:
+        return 2
+    agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
+    status = read_status(root, agent)["status"]
+    if status != "done" and "--force" not in args:
+        print(f"{agent['name']} is {status}, not done; pass --force to retire it anyway")
+        return 2
+    plan = retire_plan(root, agent, args)
+    if "--run" in args:
+        retire_run(root, plan)
+    print(json.dumps({("retired" if "--run" in args else "would_retire"): plan}, indent=2))
+    return 0
+
+
+def backup_work(repo: Path, name: str) -> str | None:
+    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep."""
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
+    if not unpushed(repo):
+        return None
+    branch = f"backup/{name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    git("switch", "-c", branch)
+    git("add", "-A", "--", ".", ":(exclude).sdlc")
+    git("commit", "-q", "--no-verify", "-m", f"backup of {name} before fleet reset")
+    return branch
+
+
+def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
+    repo, name = repo_dir(root, agent), agent["name"]
+    if session_id(root, name):
+        stop_and_wait(root, name)
+        subprocess.run(["claude", "rm", session_id(root, name)[:8]], capture_output=True)
+    kept = backup_work(repo, name)
+    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
+    shutil.rmtree(repo / ".sdlc", ignore_errors=True)
+    for path in (launched_file(root), retired_file(root)):
+        _store(path, [n for n in _load(path, []) if n != name])
+    write_settings(root, agent, fleet)
+    return kept
+
+
+def relaunch(root: Path, name: str) -> int:
+    """Launch again and record it, so the next orchestrate step does not start a second session."""
+    code = launch(root, [name, "--run"])
+    if code == 0:
+        _store(launched_file(root), sorted(set(_load(launched_file(root), [])) | {name}))
+    return code
+
+
+RENAMED = "Fleet: your session was restarted to restore its name. /sdlc:load, rerun anything that was cut off, then continue your brief."
+
+
+def unrenamable(listing: list[dict], row: dict | None, wanted: str) -> tuple[str, int] | None:
+    """Why this session is not renamed now, with the exit code; None when it can be."""
+    if not listing:
+        return "cannot list sessions (claude agents); nothing was changed", 1
+    if row is None or row.get("name") == wanted:
+        return f"{wanted}: nothing to rename (a session without a job record gets its name back on its next wake)", 0
+    if row.get("status") == "busy":
+        return f"{wanted} is busy as {row.get('name')!r}; rename it once it is idle or stopped", 1
+    return None
+
+
+def rename_run(root: Path, name: str, sid: str, row: dict) -> int:
+    """Stop, drop the job record, wake; the wake restores the name when the record is gone."""
+    if alive(row) and not stop_and_wait(root, name):
+        print(f"{name}: its process did not stop; nothing was removed")
+        return 1
+    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    after = listed_sessions()
+    if not after:  # a bare wake here would lose the name for good; the next wake that can list restores it
+        print(f"{name}: removal unconfirmed, claude could not be listed; not woken. When `claude agents` works: fleet.py wake {name} --run")
+        return 1
+    refused = row_of(after, sid) is not None
+    outcome = {"not_renamed": name, "reason": "claude rm refused: the session is still listed"} if refused else {"renamed": name}
+    woken = wake_now(root, name, RENAMED)  # a refused removal wakes bare, so the agent is never left stopped
+    print(json.dumps({**outcome, "woken": woken}, indent=2))
+    return 0 if woken and not refused else 1
+
+
+def rename(root: Path, args: list[str]) -> int:
+    """`rename <agent|orchestrator> [--run]`: give a retitled session its fleet name back. Nothing renames a session in place, so
+    this drops its job record (`claude rm`: the conversation stays, the job's temp folder goes) and wakes it with its launch flags."""
+    name = bus.ORCHESTRATOR if args[:1] == [bus.ORCHESTRATOR] else known_agent(root, args)
+    if name is None:
+        return 2
+    if name in held(root):
+        return refuse_held(name)
+    listing = listed_sessions()
+    sid, wanted = session_id(root, name, listing), session_name(root, name)
+    row = row_of(listing, sid)
+    blocked = unrenamable(listing, row, wanted)
+    if blocked:
+        print(blocked[0])
+        return blocked[1]
+    if "--run" in args:
+        return rename_run(root, name, sid, row)
+    print(json.dumps({"would_rename": name, "from": row.get("name"), "to": wanted, "deletes": "the session's job folder and its tmp files; the conversation is kept"}, indent=2))
+    return 0
+
+
+def reset(root: Path, args: list[str]) -> int:
+    """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
+    from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
+    name = known_agent(root, args)
+    if name is None:
+        return 2
+    fleet = load_fleet(root)
+    agent = next(a for a in fleet["agents"] if a["name"] == name)
+    if "--run" not in args:
+        lost = unpushed(repo_dir(root, agent)) if repo_dir(root, agent).exists() else []
+        print(json.dumps({"would_reset": agent["name"], "backup_branch_for": lost, "relaunch_on": agent["branch"]}, indent=2))
+        return 0
+    if agent["name"] in held(root):
+        return refuse_held(agent["name"])
+    kept = reset_run(root, agent, fleet)
+    print(json.dumps({"reset": agent["name"], "work_kept_on": kept}, indent=2))
+    return relaunch(root, agent["name"])

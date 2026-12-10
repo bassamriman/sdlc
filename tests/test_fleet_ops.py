@@ -14,6 +14,7 @@ import unittest
 import unittest.mock
 
 from test_fleet_slices import ROOT, bus, clone_dir, fleet, make_root
+import fleetpatch  # noqa: E402
 from test_scripts import HERMETIC
 
 
@@ -45,8 +46,8 @@ class Watcher(unittest.TestCase):
                 raise value
             return value
 
-        with unittest.mock.patch.object(fleet, "watch_signature", side_effect=signature), unittest.mock.patch.object(fleet, "orchestrate", return_value={}) as step, \
-                unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+        with fleetpatch.patch("watch_signature", side_effect=signature), fleetpatch.patch("orchestrate", return_value={}) as step, \
+                fleetpatch.patch("wake_now", return_value=True) as wake:
             watch_ticks(root, 3)
         self.assertEqual((len(calls), step.call_count, wake.call_count), (4, 1, 1))
         log = (root / bus.ORCHESTRATOR / "watch.log").read_text()
@@ -55,9 +56,9 @@ class Watcher(unittest.TestCase):
 
     def test_a_failing_step_still_wakes_the_orchestrator_and_is_not_repeated(self) -> None:
         root = make_root()
-        with unittest.mock.patch.object(fleet, "watch_signature", side_effect=["a|x|unread=0", "b|x|unread=0", "b|x|unread=0"]), \
-                unittest.mock.patch.object(fleet, "orchestrate", side_effect=RuntimeError("gh down")) as step, \
-                unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+        with fleetpatch.patch("watch_signature", side_effect=["a|x|unread=0", "b|x|unread=0", "b|x|unread=0"]), \
+                fleetpatch.patch("orchestrate", side_effect=RuntimeError("gh down")) as step, \
+                fleetpatch.patch("wake_now", return_value=True) as wake:
             watch_ticks(root, 2)
         self.assertEqual((step.call_count, wake.call_count), (1, 1))
         self.assertIn("gh down", (root / bus.ORCHESTRATOR / "watch.log").read_text())
@@ -70,8 +71,8 @@ class Watcher(unittest.TestCase):
 
     def step(self, root, *, run: bool, done: bool) -> int:
         current = {"epic": "epic", "ready": [], "blocked": {}, "running": [], "done": ["api"] if done else []}
-        with unittest.mock.patch.object(fleet, "waves", return_value=current), unittest.mock.patch.object(fleet, "base_moved", return_value=None), \
-                unittest.mock.patch.object(fleet, "prune", return_value={}), unittest.mock.patch.object(fleet, "start_watch") as start:
+        with fleetpatch.patch("waves", return_value=current), fleetpatch.patch("base_moved", return_value=None), \
+                fleetpatch.patch("prune", return_value={}), fleetpatch.patch("start_watch") as start:
             fleet.orchestrate(root, run=run)
         return start.call_count
 
@@ -85,7 +86,7 @@ class Watcher(unittest.TestCase):
         root = make_root()
         pid_file = root / bus.ORCHESTRATOR / "watch.pid"
         pid_file.parent.mkdir()
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
+        with fleetpatch.patch("listed_sessions", return_value=[]):
             self.assertEqual(fleet.status_report(root)["watcher"], "dead")
             pid_file.write_text(str(os.getpid()))
             self.assertEqual(fleet.status_report(root)["watcher"], "alive")
@@ -148,7 +149,7 @@ def quiet_main(root, *argv):
 class Pause(unittest.TestCase):
     def paused(self, session: str = "stopped"):
         root = make_root()
-        with unittest.mock.patch.object(fleet, "session_state", return_value=session):
+        with fleetpatch.patch("session_state", return_value=session):
             code, _ = quiet_main(root, "pause", "api")
         self.assertEqual(code, 0)
         self.assertEqual(json.loads((root / bus.ORCHESTRATOR / "held.json").read_text()), ["api"])
@@ -157,8 +158,8 @@ class Pause(unittest.TestCase):
     def test_a_held_agent_is_not_woken_by_any_path(self) -> None:
         root = self.paused()
         running = {"running": [{"name": "api", "status": "in-progress", "cannot_land_until": []}]}
-        with unittest.mock.patch.object(fleet, "session_state", return_value="stopped"), \
-                unittest.mock.patch.object(fleet, "wake_command", return_value="true"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
+        with fleetpatch.patch("session_state", return_value="stopped"), \
+                fleetpatch.patch("wake_command", return_value="true"), unittest.mock.patch.object(fleet.subprocess, "run") as ran:
             self.assertEqual(fleet.wake_waiting(root, running, run=True), ([], []))
             self.assertEqual(fleet.wake_waiting(root, running, run=False), ([], []))
             self.assertFalse(fleet.wake_now(root, "api", "go"))
@@ -176,7 +177,7 @@ class Pause(unittest.TestCase):
 
     def test_status_reports_it_and_resume_lifts_the_hold(self) -> None:
         root = self.paused()
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=[]):
+        with fleetpatch.patch("listed_sessions", return_value=[]):
             self.assertTrue(fleet.status_report(root)["agents"][0]["held"])
             self.assertEqual(fleet.waves(root)["held"], ["api"])
             self.assertIn("(paused)", fleet.agents_table(root))
@@ -199,7 +200,7 @@ class Pause(unittest.TestCase):
         stop = lambda: subprocess.run([sys.executable, str(ROOT / "scripts" / "stopgate.py")], input="{}", env=env, capture_output=True, text=True, check=True).stdout
         self.assertIn("block", stop())
         (sdlc / "nudged-at").unlink()
-        with unittest.mock.patch.object(fleet, "session_state", return_value="stopped"):
+        with fleetpatch.patch("session_state", return_value="stopped"):
             quiet_main(root, "pause", "api")
         self.assertEqual(stop(), "")
 
@@ -217,7 +218,7 @@ class AgentsTable(unittest.TestCase):
 
     def test_one_row_per_session_with_status_state_title_and_pr(self) -> None:
         root, rows = self.renamed()
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows) as listing:
+        with fleetpatch.patch("listed_sessions", return_value=rows) as listing:
             code, out = quiet_main(root, "agents")
         self.assertEqual((code, listing.call_count), (0, 1))
         header, api, orchestrator = out.splitlines()
@@ -228,7 +229,7 @@ class AgentsTable(unittest.TestCase):
 
     def test_view_prints_the_table_before_the_agent_view_command(self) -> None:
         root, rows = self.renamed()
-        with unittest.mock.patch.object(fleet, "listed_sessions", return_value=rows):
+        with fleetpatch.patch("listed_sessions", return_value=rows):
             _, out = quiet_main(root, "view")
         self.assertIn("fix the payment form", out)
         self.assertEqual(out.splitlines()[-1], f"claude agents --cwd {root}")

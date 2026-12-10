@@ -1,6 +1,6 @@
 ---
 name: telemetry
-description: "/sdlc:telemetry on | off | status - local usage log for reflect. Off by default; stored in the plugin data dir; nothing is transmitted."
+description: "Turn the local usage log on or off, or show its status: /sdlc:telemetry on | off | status. Off by default, stored in the plugin data dir, nothing transmitted. Use before reflect needs data, or to stop recording."
 argument-hint: "<on | off | status>"
 disable-model-invocation: true
 allowed-tools: Bash(python3:*)

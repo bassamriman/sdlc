@@ -1,11 +1,11 @@
 # sdlc: specification
 
 ## Goal
-A Claude Code plugin for the software development lifecycle: a single-agent loop, review lenses (architecture, tail latency, database, coding standard), plus resumable context, the PR lifecycle, opt-in telemetry with a reflect loop, and a multi-agent fleet layer with an orchestrator that stays dormant in single-repo work.
+A Claude Code plugin where one person hands an epic to a fleet of agents, walks away, and trusts what merges; every outward or irreversible action (commit, push, PR, merge, message, branch delete) can be gated when the owner wants. Around the fleet layer (orchestrator, bus, waves, per-epic gates) sit a single-agent loop, review lenses (architecture, tail latency, database, coding standard), resumable context, the PR lifecycle, and opt-in telemetry with a reflect loop. The fleet layer stays dormant in single-repo work.
 
 ## Design constraints
 1. Few words per verb: every SKILL.md under 30 lines, hard output caps, detail in `references/`.
-2. The human stays in control: small diffs, `why` after any diff, expectations set by the human in `red`; gates per epic decide what an agent may do without a human.
+2. The human controls policy (gates, merge rule), not each diff: gates per epic decide what an agent may do without a human. In the single-agent loop the human also keeps small diffs, `why` after a diff, and the expectations set in `red`.
 3. Core never hard-codes a tool: skills read `.sdlc/stack.json`; `init` prefers repo-declared commands and confirms any command copied from repo text.
 4. Tiny changes skip the plan. No mandatory phases. The fleet layer is inert unless `SDLC_AGENT_WORKSPACE` or `.sdlc/fleet.json` exists.
 5. Evidence gate: no "done" claim without a fresh `check`; the commit hook enforces it on the exact working tree and fails closed.
