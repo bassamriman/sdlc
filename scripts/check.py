@@ -63,6 +63,9 @@ def run_checks(stack: dict, root) -> bool:
         ran += 1
         if not run_one(name, commands[name], root):
             return False
+    if stack.get("mode") == "docs-only":
+        print("DOCS-ONLY: this repo has no runnable test command (init recorded mode docs-only); only the checks above ran. Add a command to .sdlc/stack.json and drop mode once code lands")
+        return True
     if ran == 0:
         print("RED: nothing ran; fill commands in .sdlc/stack.json")
     return ran > 0

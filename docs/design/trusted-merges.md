@@ -55,3 +55,13 @@ Pitfalls:
 |---|---|---|
 | The orchestrator's own `gh pr merge` is not judged: its clone is not the PR's branch | scripts/guard.py behind_base | deferred: the orchestrator merges only agents it reported green; behind agents are ordered to rebase first |
 | origin/base is a local ref; a stale fetch hides a moved base | scripts/guard.py behind_base | deferred: orchestrate fetches before reporting, guard does not (30 s hook budget) |
+
+## State: init on an unrecognised repo
+```mermaid
+stateDiagram-v2
+    [*] --> Generic: no marker matches
+    Generic --> Runnable: Makefile has a test target (commands.test = make test)
+    Generic --> DocsOnly: otherwise (stack.json mode = docs-only)
+    DocsOnly --> Runnable: owner adds a command and drops mode
+```
+Pitfall: docs-only passes check, so a repo that later gains code but keeps `mode` never runs tests (deferred: init reports the mode on every run and check prints DOCS-ONLY each time, so it stays visible).

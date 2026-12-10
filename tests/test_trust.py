@@ -153,5 +153,40 @@ class BehindBaseOrdersTheRebase(unittest.TestCase):
         self.assertIn("/sdlc:check", send.call_args[0][2])
 
 
+class EmptyRepoEndsWithACommandOrDocsOnly(Repo):
+    def init(self) -> dict:
+        out = self.run_script("init.py")
+        return json.loads(out.stdout)
+
+    def stack(self) -> dict:
+        return json.loads((self.dir / ".sdlc" / "stack.json").read_text())
+
+    def test_empty_repo_is_explicitly_docs_only(self) -> None:
+        report = self.init()
+        self.assertEqual(self.stack()["mode"], "docs-only")
+        self.assertEqual(report["mode"], "docs-only")
+
+    def test_a_make_test_target_becomes_the_one_command(self) -> None:
+        (self.dir / "Makefile").write_text("test:\n\ttrue\n")
+        report = self.init()
+        self.assertEqual(self.stack()["commands"]["test"], "make test")
+        self.assertNotIn("mode", self.stack())
+        self.assertEqual(report["mode"], "runnable")
+
+    def test_check_passes_docs_only_and_says_so(self) -> None:
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps({"mode": "docs-only", "commands": {"test": None}, "check": ["test"]}))
+        out = self.run_script("check.py")
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("DOCS-ONLY", out.stdout)
+
+    def test_check_without_the_mode_stays_red_when_nothing_ran(self) -> None:
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps({"commands": {"test": None}, "check": ["test"]}))
+        out = self.run_script("check.py")
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("RED", out.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
