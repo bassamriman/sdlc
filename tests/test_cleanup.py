@@ -8,6 +8,8 @@ import unittest.mock
 
 from test_fleet_slices import clone_dir, fleet, make_root
 
+import check  # noqa: E402  (scripts/ is on sys.path once test_fleet_slices is imported)
+
 
 def git(repo, *args: str) -> None:
     subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True)
@@ -146,6 +148,29 @@ class AlreadyOnBase(unittest.TestCase):
         self.assertEqual(len(self.plan(root)["unpushed"]), 2, "cannot prove it landed")
         (repo / "wip.txt").write_text("x")
         self.assertIn("?? wip.txt", self.plan(root)["unpushed"])
+
+
+class DefaultSlots(unittest.TestCase):
+    def limit(self, agents: int, cores, **extra):
+        root = make_root()
+        spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
+        spec["agents"] = [{"name": f"a{i}", "repo": "r", "branch": "b"} for i in range(agents)]
+        (root / ".sdlc" / "fleet.json").write_text(json.dumps({**spec, **extra}))
+        with unittest.mock.patch.object(check.os, "cpu_count", return_value=cores):
+            return check.slot_limit(root)
+
+    def test_a_fleet_of_more_than_three_agents_gets_cores_divided_by_four(self) -> None:
+        self.assertEqual(self.limit(4, 10), 2)
+        self.assertEqual(self.limit(9, 16), 4)
+
+    def test_at_least_one_slot_and_none_for_small_fleets(self) -> None:
+        self.assertEqual(self.limit(5, 2), 1)
+        self.assertEqual(self.limit(5, None), 1, "unknown core count tightens to one")
+        self.assertIsNone(self.limit(3, 16), "three agents or fewer stay unlimited")
+
+    def test_an_explicit_key_always_wins(self) -> None:
+        self.assertEqual(self.limit(9, 40, check_slots=3), 3)
+        self.assertEqual(self.limit(9, 40, check_slots="x"), 1)
 
 
 if __name__ == "__main__":

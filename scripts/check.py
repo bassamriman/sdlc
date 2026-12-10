@@ -72,10 +72,12 @@ HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check th
 
 
 def slot_limit(fleet_root: Path) -> int | None:
-    """fleet.json "check_slots": None (unlimited) when unset; a value that is not a positive number tightens to one."""
-    value = fleet._load(fleet_root / ".sdlc" / "fleet.json", {}).get("check_slots")
+    """fleet.json "check_slots": a value that is not a positive number tightens to one. Unset: a fleet of more than three agents
+    gets cores divided by four (at least one), a smaller fleet is unlimited."""
+    spec = fleet._load(fleet_root / ".sdlc" / "fleet.json", {})
+    value = spec.get("check_slots")
     if value is None:
-        return None
+        return max(1, (os.cpu_count() or 1) // 4) if len(spec.get("agents", [])) > 3 else None
     return value if type(value) is int and value > 0 else 1
 
 
