@@ -76,6 +76,8 @@ def run_one(name: str, check: Callable[[], int], raw: str) -> tuple[int, str, st
             code = result if isinstance(result, int) else 0
         except SystemExit as stop:
             code = stop.code if isinstance(stop.code, int) else (0 if stop.code is None else 1)
+            if isinstance(stop.code, str):
+                print(stop.code, file=sys.stderr)
         except Exception as exc:
             print(f"sdlc: {name} could not run ({exc})", file=sys.stderr)
             code = 1
@@ -95,14 +97,14 @@ def merge(event_name: str, outputs: list) -> str:
             decisions.append(body)
         if "additionalContext" in body:
             contexts.append(body["additionalContext"])
-    lines = list(texts)
+    body = {}
     if decisions:
         best = max(decisions, key=lambda d: RANK.get(d["permissionDecision"], 0))
         reasons = [d.get("permissionDecisionReason", "") for d in decisions if d["permissionDecision"] == best["permissionDecision"]]
-        lines.append(json.dumps({"hookSpecificOutput": {**best, "permissionDecisionReason": "; ".join(r for r in reasons if r)}}) + "\n")
+        body = {**best, "permissionDecisionReason": "; ".join(r for r in reasons if r)}
     if contexts:
-        lines.append(json.dumps({"hookSpecificOutput": {"hookEventName": event_name, "additionalContext": "\n".join(contexts)}}) + "\n")
-    return "".join(lines)
+        body = {"hookEventName": event_name, **body, "additionalContext": "\n".join(contexts)}
+    return "".join(t if t.endswith("\n") else t + "\n" for t in texts if t) + (json.dumps({"hookSpecificOutput": body}) + "\n" if body else "")
 
 
 def log(name: str, began: float) -> None:
@@ -115,11 +117,13 @@ def log(name: str, began: float) -> None:
 
 def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
     try:
-        event = json.loads(raw) if raw.strip() else {}
+        event = json.loads(raw) if raw.strip() else {}  # an empty PreToolUse event has no tool and is refused below
         if not isinstance(event, dict):
             raise ValueError("event is not an object")
     except ValueError as exc:
         return (2, "", f"sdlc: {event_name} hook could not read its event ({exc})\n") if event_name == "PreToolUse" else (0, "", "")
+    if event_name == "PreToolUse" and not event.get("tool_name"):
+        return 2, "", "sdlc: PreToolUse event names no tool; blocked\n"
     codes, outs, errs = [], [], []
     for name, check in checks_for(event_name, str(event.get("tool_name", ""))):
         began = time.perf_counter()

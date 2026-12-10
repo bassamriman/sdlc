@@ -147,10 +147,16 @@ def set_status(args: list[str]) -> int:
     if not args or args[0] not in STATUSES:
         print(f"usage: state.py status {'|'.join(STATUSES)} [--pr <url|none>]", file=sys.stderr)
         return 2
-    status, pr = args[0], (args[args.index("--pr") + 1] if "--pr" in args[1:] and args.index("--pr") + 1 < len(args) else None)
+    status, pr = args[0], None
+    if "--pr" in args[1:]:
+        at = args.index("--pr") + 1
+        if at >= len(args):
+            print("state.py status: --pr needs a url or none", file=sys.stderr)
+            return 2
+        pr = args[at]
     file = root() / ".sdlc" / "context.md"
     text = file.read_text() if file.exists() else "# Saved context\n**Status**: not-started\n**PR**: none\n"
-    text = re.sub(r"(\*\*Status\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{status}", text, count=1) if "**Status**" in text else f"**Status**: {status}\n" + text
+    text = re.sub(r"(?m)^(\*\*Status\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{status}", text, count=1) if re.search(r"(?m)^\*\*Status\*\*", text) else f"**Status**: {status}\n" + text
     if pr:
         if re.search(r"\*\*PR\*\*:?[ \t]*[^\n]*", text):
             text = re.sub(r"(\*\*PR\*\*:?[ \t]*)[^\n]*", lambda m: f"{m.group(1)}{pr}", text, count=1)
@@ -159,14 +165,17 @@ def set_status(args: list[str]) -> int:
     file.parent.mkdir(exist_ok=True)
     file.write_text(text)
     current_pr = re.search(r"\*\*PR\*\*:?[ \t]*([^*\n]+)", text)
-    shown_pr = current_pr.group(1).strip() if current_pr else "none"
+    shown_pr = (current_pr.group(1).strip() if current_pr else "") or "none"
     import notify
     import record
     try:
         record.on_status(status, shown_pr)
     except Exception:  # telemetry never breaks the report
         pass
-    notify.notify(f"status {status}; pr {shown_pr}")
+    try:
+        notify.notify(f"status {status}; pr {shown_pr}")
+    except Exception as exc:  # the saved line is the truth; a failed report must not undo it
+        print(f"state.py status: saved, but the orchestrator was not told ({exc})", file=sys.stderr)
     print(f"status {status}; pr {shown_pr}")
     return 0
 

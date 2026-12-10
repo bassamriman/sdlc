@@ -53,3 +53,7 @@ Under that load the figures sit within about 25 ms of the interpreter's own star
 |---|---|---|
 | The orchestrator notification used to fire from an Edit hook; a Bash script does not trigger it | state.set_status calls notify directly | tested |
 | Status values drifted from fleet.py's reading | STATUSES matches the save template | fixed |
+
+## Review fixes
+
+A PreToolUse event with no tool now exits 2 (it used to match no checks and allow); a check's `sys.exit("msg")` reaches stderr; the merged stdout is one JSON object; `status` anchors on the line start, refuses `--pr` without a value, and survives a failed orchestrator report. Left: `state.root` ignores GIT_DIR/GIT_WORK_TREE (no hook sets them); `bench` does not check exit codes.

@@ -49,6 +49,20 @@ class Dispatch(unittest.TestCase):
     def test_a_pre_tool_event_that_cannot_be_read_fails_closed(self) -> None:
         self.assertEqual(self.dispatch("PreToolUse", "{bad").returncode, 2)
 
+    def test_a_pre_tool_event_without_a_tool_fails_closed(self) -> None:
+        self.assertEqual(self.dispatch("PreToolUse", "").returncode, 2)
+        self.assertEqual(self.dispatch("PreToolUse", {"tool_input": {}}).returncode, 2)
+
+    def test_a_decision_and_extra_context_travel_in_one_json_object(self) -> None:
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import dispatch
+        ask = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "r"}})
+        note = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "c"}})
+        merged = dispatch.merge("PreToolUse", [ask, note, "plain"])
+        self.assertEqual(len([l for l in merged.splitlines() if l.startswith("{")]), 1)
+        self.assertEqual(json.loads(merged.splitlines()[-1])["hookSpecificOutput"]["additionalContext"], "c")
+
     def test_isolation_still_denies_a_write_outside_the_workspace(self) -> None:
         env = {"SDLC_AGENT_WORKSPACE": str(self.dir)}
         event = {"tool_name": "Write", "tool_input": {"file_path": "/etc/elsewhere/x.txt"}}

@@ -61,6 +61,17 @@ class Status(unittest.TestCase):
         self.assertIn("**Status**: blocked", text)
         self.assertIn("**PR**: none", text)
 
+    def test_prose_mentioning_status_is_not_rewritten_in_place_of_the_field(self) -> None:
+        self.context.write_text("- note: **Status**: is the field below\n" + CONTEXT)
+        self.status("done")
+        self.assertIn("- note: **Status**: is the field below", self.context.read_text())
+        self.assertIn("\n**Status**: done\n", self.context.read_text())
+
+    def test_pr_flag_without_a_value_is_refused(self) -> None:
+        self.context.write_text(CONTEXT)
+        self.assertEqual(self.status("pr-open", "--pr").returncode, 2)
+        self.assertEqual(self.context.read_text(), CONTEXT)
+
     def test_a_context_with_no_pr_field_gets_one(self) -> None:
         self.context.write_text("# Saved context\n**Status**: in-progress\n**Next**: x\n")
         self.status("pr-open", "--pr", "https://github.com/o/r/pull/3")
