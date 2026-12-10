@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -124,6 +125,20 @@ def review_missing(command: str, cwd: str | None) -> bool:
     return not reviewed or not head or reviewed != head or state.get("reviewed_tree") != st.tree_hash(cwd)
 
 
+def behind_base(command: str, cwd: str | None) -> bool:
+    """A fleet agent's gh pr merge needs a branch that contains the base tip and a check run against that tip (rebase, then /sdlc:check).
+    An unknown base is not reported, so a repo without a recorded base is never blocked."""
+    pr = PR_ACTION.search(command)
+    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME") or os.environ["SDLC_AGENT_NAME"] == "orchestrator":
+        return False
+    state = st.load(cwd)
+    tip = st.base_tip(state, cwd)
+    if not tip:
+        return False
+    contains = subprocess.run(["git", "merge-base", "--is-ancestor", tip, "HEAD"], cwd=st.root(cwd), capture_output=True).returncode == 0
+    return not contains or state.get("checked_base") != tip
+
+
 def fleet_gate(command: str) -> str | None:
     """The gate an orchestrator's fleet.py command acts under; a dry run (no --run) acts on nothing."""
     found = FLEET.search(command)
@@ -168,6 +183,9 @@ def _main() -> int:
         return 0
     if review_missing(command, event.get("cwd")):
         decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
+        return 0
+    if behind_base(command, event.get("cwd")):
+        decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
         return 0
     confirmations(command)
     return 0

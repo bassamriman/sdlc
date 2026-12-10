@@ -35,3 +35,23 @@ Pitfalls:
 | Any finished reviewer (a refuter too) records the review, not only a clean one | scripts/reviewrec.py | deferred: the hook sees no verdict; a fix commit moves HEAD and needs a new reviewer |
 | SubagentStop payload field `agent_type` | scripts/reviewrec.py | inferred, not verified against a live session |
 | `state.py reviewed` and `mark-checked` removed | scripts/state.py | fixed: tests in test_gates_review.py now call reviewrec.py |
+
+## Flow: behind the base
+```mermaid
+sequenceDiagram
+    participant O as orchestrate step
+    participant B as bus
+    participant A as agent (pr-open)
+    participant G as guard.py
+    O->>O: behind_base (branch lacks origin/base tip)
+    O->>B: once per base tip: rebase, /sdlc:check, /sdlc:save pr-open
+    O->>A: wake
+    A->>A: /sdlc:rebase, /sdlc:check (records checked_base = tip)
+    A->>G: gh pr merge
+    G->>G: branch contains tip and checked_base == tip? else deny
+```
+Pitfalls:
+| Hazard | Where | Status |
+|---|---|---|
+| The orchestrator's own `gh pr merge` is not judged: its clone is not the PR's branch | scripts/guard.py behind_base | deferred: the orchestrator merges only agents it reported green; behind agents are ordered to rebase first |
+| origin/base is a local ref; a stale fetch hides a moved base | scripts/guard.py behind_base | deferred: orchestrate fetches before reporting, guard does not (30 s hook budget) |

@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import fleet  # noqa: E402
 import gates  # noqa: E402
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
@@ -100,6 +102,55 @@ class RecordsAreNotWritableByTheAgent(Repo):
         target = self.dir / ".sdlc" / "state.json"
         out = self.run_script("isolate.py", stdin={"tool_name": "Write", "tool_input": {"file_path": str(target)}}, env={"SDLC_AGENT_WORKSPACE": str(self.dir)})
         self.assertEqual(out.returncode, 2)
+
+
+class MergeNeedsTheCurrentBase(Repo):
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "base moves")
+        self.tip = self.git("rev-parse", "HEAD")
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        self.git("update-ref", "refs/remotes/origin/main", self.tip)
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps({"commands": {"test": "true"}, "check": ["test"]}))
+        self.run_script("state.py", "set", "base_ref", "origin/main")
+
+    def merge(self) -> str:
+        out = self.run_script("guard.py", stdin={"cwd": str(self.dir), "tool_input": {"command": "gh pr merge 5 --merge"}}, gate="merge=auto,review=off",
+                              env={"SDLC_AGENT_NAME": "api"})
+        return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"] if out.stdout else "allow"
+
+    def test_merge_denied_while_the_branch_lacks_the_base_tip(self) -> None:
+        self.assertEqual(self.merge(), "deny")
+
+    def test_merge_denied_after_a_rebase_until_a_fresh_check(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", self.git("rev-parse", "HEAD"))
+        self.run_script("check.py")  # green against the old base tip
+        self.git("update-ref", "refs/remotes/origin/main", self.tip)
+        self.git("-c", "user.email=a@b", "-c", "user.name=a", "rebase", "-q", "origin/main")
+        self.assertEqual(self.merge(), "deny")  # the branch contains the new tip, but nothing was checked against it
+        self.run_script("check.py")
+        self.assertEqual(self.merge(), "allow")
+
+    def test_merge_allowed_after_rebase_and_check(self) -> None:
+        self.git("-c", "user.email=a@b", "-c", "user.name=a", "rebase", "-q", "origin/main")
+        self.run_script("check.py")
+        self.assertEqual(self.merge(), "allow")
+
+
+class BehindBaseOrdersTheRebase(unittest.TestCase):
+    def test_behind_agent_is_told_once_per_base_tip(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        behind = [{"name": "api", "advice": "rebase and recheck before merge"}]
+        with unittest.mock.patch.object(fleet.bus, "send") as send, unittest.mock.patch.object(fleet, "wake_now", return_value=True) as wake:
+            first = fleet.order_rebase(root, behind, "abc123", run=True)
+            again = fleet.order_rebase(root, behind, "abc123", run=True)
+            moved = fleet.order_rebase(root, behind, "def456", run=True)
+        self.assertEqual((first, again, moved), (["api"], [], ["api"]))
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(wake.call_count, 2)
+        self.assertIn("/sdlc:check", send.call_args[0][2])
 
 
 if __name__ == "__main__":
