@@ -54,7 +54,8 @@ def well_formed(row: object) -> bool:
     if not isinstance(row, dict) or not isinstance(row.get("kind"), str) or not isinstance(row.get("ts"), str):
         return False
     try:
-        dt.datetime.fromisoformat(row["ts"])
+        if dt.datetime.fromisoformat(row["ts"]).tzinfo is None:  # windows compare against an aware time
+            return False
     except ValueError:
         return False
     return row["kind"] != "skill" or isinstance(row.get("skill"), str)
@@ -133,20 +134,22 @@ def minutes(a: dict, b: dict) -> float:
 def mission(rows: list[dict]) -> dict:
     """The owner's measures: how often a human steps in, how long agents wait on one, how often they are woken, how long a PR takes."""
     rows = sorted(rows, key=lambda r: r["ts"])
-    merged = [r for r in rows if r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False]
-    human = [r for r in rows if r.get("by") == "human" and isinstance(r.get("agent"), str)]
-    blocked = {}
-    for i, r in enumerate(rows):
+    in_fleet = [r for r in rows if isinstance(r.get("agent"), str)]
+    human = [r for r in in_fleet if r.get("by") == "human"]
+    blocked, since, opened, merged, spans = {}, {}, {}, set(), []
+    for r in in_fleet:
+        agent = r["agent"]
         if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
-            end = next((n for n in rows[i + 1:] if n.get("agent") == r["agent"] and (n.get("by") == "human" or (n["kind"] == "status" and not str(n.get("status")).startswith("blocked")))), None)
-            if end:
-                blocked[r["agent"]] = round(blocked.get(r["agent"], 0) + minutes(r, end), 1)
-    spans, used = [], set()
-    for o in (r for r in rows if r["kind"] == "pr" and r.get("event") == "open"):
-        done = next((m for m in merged if m.get("agent") == o.get("agent") and id(m) not in used and m["ts"] > o["ts"]), None)
-        if done:
-            used.add(id(done))
-            spans.append(minutes(o, done))
+            since.setdefault(agent, r)  # later saves of the same spell do not restart it
+        elif agent in since and (r.get("by") == "human" or r["kind"] == "status"):
+            blocked[agent] = round(blocked.get(agent, 0) + minutes(since.pop(agent), r), 1)
+        if r["kind"] == "pr" and r.get("event") == "open":
+            opened[agent] = r
+        elif r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False:
+            start = opened.get(agent)
+            if (agent, start and start.get("url")) not in merged:  # a repeated `done` is the same merge
+                merged.add((agent, start and start.get("url")))
+                spans += [minutes(start, r)] if start else []
     wakes = Counter(r["agent"] for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
     return {"merged_prs": len(merged), "human_interventions": len(human),
             "interventions_per_merged_pr": round(len(human) / len(merged), 2) if merged else None,
@@ -177,8 +180,15 @@ def option(name: str, default: str | None) -> str | None:
     return args[args.index(name) + 1] if name in args and args.index(name) + 1 < len(args) else default
 
 
+def window_days() -> float:
+    try:
+        return float(option("--days", str(DAYS)))
+    except ValueError:
+        return float(DAYS)
+
+
 def main() -> int:
-    days, fleet = float(option("--days", str(DAYS))), option("--fleet", None)
+    days, fleet = window_days(), option("--fleet", None)
     rows, feedback, hooks = only_fleet(read("usage", days), fleet), read("feedback", None), read("hooks", days)
     if not rows and not feedback and not hooks:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))

@@ -119,3 +119,16 @@ Version is 0.2.0 and CHANGELOG.md covers PRs 1 to 8 (0.1.0) plus this branch (0.
 | the line reflects the last fetch, so it can lag one hour behind origin | scripts/drift.py refresh() | accepted: session start must not wait on the network |
 | a checkout with no upstream or outside git prints nothing | scripts/drift.py behind() | fixed, verified |
 | another agent bumping the version in a parallel PR will conflict on plugin.json and CHANGELOG.md | .claude-plugin/plugin.json | deferred, the second PR to merge rebases |
+
+## Review fixes (wrap)
+
+| Pitfall | Where | Status |
+|---|---|---|
+| `--fleet` dropped status and pr rows, which had no cwd | scripts/record.py on_status, on_pr | fixed, verified |
+| one blocked spell counted once per save | scripts/reflect.py mission() | fixed, verified (one open spell per agent) |
+| merges overcounted: repeat `pr done`, sessions outside a fleet | scripts/reflect.py mission() | fixed, verified (one per agent and PR url); a `done` run that found the PR not merged still counts, deferred |
+| session start crashed when git or the data folder was unusable | scripts/session.py | fixed, guarded |
+| drift judged a parent repo when the plugin sits in a cache folder | scripts/drift.py behind() | fixed, verified (toplevel must equal the plugin root) |
+| prlink aborted before its context when recording failed | scripts/prlink.py | fixed, guarded |
+| a timestamp with no timezone crashed the window compare | scripts/reflect.py well_formed() | fixed, verified |
+| `--days abc` crashed reflect | scripts/reflect.py window_days() | fixed, verified |

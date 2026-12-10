@@ -2,6 +2,7 @@
 """Is the plugin checkout behind its origin? Local refs only, so session start never waits on the network; a detached `git fetch` refreshes them at most hourly."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -22,6 +23,8 @@ def git(root: Path, *args: str) -> str | None:
 
 def behind(root: Path) -> int | None:
     """Commits on the upstream branch that HEAD lacks; None when this is no repo or the branch tracks nothing."""
+    if git(root, "rev-parse", "--show-toplevel") not in (str(root), str(root.resolve())):
+        return None  # a plugin cache folder inside some other repo (a dotfiles checkout) is not the plugin's own checkout
     counted = git(root, "rev-list", "--count", "HEAD..@{upstream}")
     return int(counted) if counted and counted.isdigit() else None
 
@@ -32,7 +35,7 @@ def refresh(root: Path) -> None:
         return
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()
-    subprocess.Popen(["git", "-C", str(root), "fetch", "-q"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(["git", "-C", str(root), "fetch", "-q"], env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def line(root: Path) -> str | None:

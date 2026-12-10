@@ -21,6 +21,9 @@ if created and created.group("verb") != "merge":
     if found:
         st.main(["state.py", "set", "pr_url", found.group(0)])
         notify.notify(f"pr opened {found.group(0)}")
-        record.on_pr(found.group(0))
+        try:
+            record.on_pr(found.group(0))
+        except Exception:  # telemetry never breaks the PR record
+            pass
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
                                                  "additionalContext": f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending."}}))

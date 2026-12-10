@@ -123,6 +123,17 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(fleets["atlas"], {"records": 4, "human": 1, "fleet": 1, "model": 2, "failures": 1, "skills": [["sdlc:save", 2]]})
         self.assertEqual(fleets["sdlc"]["records"], 1)
 
+    def test_a_timestamp_without_a_timezone_is_dropped_not_a_crash(self) -> None:
+        self.write([{"kind": "cmd", "ts": "2026-01-01T00:00:00", "sig": "x"}, {"kind": "cmd", "ts": stamp(0), "sig": "y"}])
+        self.assertEqual([r["sig"] for r in reflect.read("usage", days=3)], ["y"])
+
+    def test_a_bad_days_value_falls_back_to_the_default(self) -> None:
+        self.write([{"kind": "cmd", "ts": stamp(1), "sig": "x"}])
+        for argv in (["reflect.py", "--days", "abc"], ["reflect.py", "--days"]):
+            with unittest.mock.patch.object(sys, "argv", argv), unittest.mock.patch("builtins.print") as shown:
+                self.assertEqual(reflect.main(), 0)
+            self.assertEqual(json.loads(shown.call_args[0][0])["days"], reflect.DAYS)
+
     def test_a_fleet_filter_keeps_only_its_rows(self) -> None:
         rows = [{"kind": "cmd", "ts": stamp(0), "cwd": "a", "sig": "x"}, {"kind": "cmd", "ts": stamp(0), "cwd": "b", "sig": "y"}]
         self.assertEqual([r["cwd"] for r in reflect.only_fleet(rows, "b")], ["b"])
@@ -161,6 +172,30 @@ class MissionMetricTests(unittest.TestCase):
         m = reflect.mission([at(0, kind="intent", by="human", agent="a", text="x")])
         self.assertIsNone(m["interventions_per_merged_pr"])
         self.assertEqual(m["pr_open_to_merge_minutes"], {"median": None, "each": []})
+
+    def test_a_blocked_status_outside_a_fleet_has_no_agent_and_is_ignored(self) -> None:
+        m = reflect.mission([at(0, kind="status", status="blocked"), at(5, kind="intent", by="human", text="x")])
+        self.assertEqual(m["blocked_on_human_minutes"], {})
+
+    def test_one_blocked_spell_counts_once_however_many_saves_it_had(self) -> None:
+        rows = [at(0, kind="status", agent="a", status="blocked"), at(3, kind="status", agent="a", status="blocked"),
+                at(6, kind="status", agent="a", status="blocked: waiting"), at(10, kind="intent", by="human", agent="a", text="go")]
+        self.assertEqual(reflect.mission(rows)["blocked_on_human_minutes"], {"a": 10.0})
+
+    def test_repeat_done_runs_and_sessions_outside_a_fleet_are_not_extra_merges(self) -> None:
+        done = dict(kind="skill", skill="sdlc:pr", args="done", ok=True, by="model")
+        rows = [at(0, kind="pr", event="open", agent="a", url="u"), at(5, agent="a", **done), at(6, agent="a", **done), at(7, **done)]
+        m = reflect.mission(rows)
+        self.assertEqual((m["merged_prs"], m["pr_open_to_merge_minutes"]["each"]), (1, [5.0]))
+
+    def test_status_and_pr_rows_carry_cwd_so_a_fleet_filter_keeps_them(self) -> None:
+        data = tempfile.mkdtemp()
+        (Path(data) / "telemetry.on").touch()
+        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": data, "SDLC_AGENT_NAME": "a"}):
+            record.on_status("blocked", "none")
+            record.on_pr("https://github.com/o/r/pull/1")
+            rows = reflect.only_fleet(reflect.read("usage"), os.path.basename(os.getcwd()))
+        self.assertEqual(len(rows), 2)
 
     def test_summary_carries_the_metrics(self) -> None:
         self.assertEqual(reflect.summary(self.rows, [])["mission"]["merged_prs"], 2)
@@ -210,6 +245,12 @@ class VersionTests(unittest.TestCase):
         self.git(clone, "fetch", "-q")
         self.assertEqual(drift.behind(clone), 2)
         self.assertIn("2 commits behind", drift.line(clone))
+
+    def test_a_folder_inside_someone_elses_repo_is_not_judged(self) -> None:
+        _, clone = self.pair()
+        inner = clone / "cache" / "plugin"
+        inner.mkdir(parents=True)
+        self.assertIsNone(drift.behind(inner))
 
     def test_no_upstream_or_not_a_repo_is_silent(self) -> None:
         self.assertIsNone(drift.line(Path(tempfile.mkdtemp())))

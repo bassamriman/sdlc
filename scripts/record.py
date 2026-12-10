@@ -158,11 +158,11 @@ def fleet_identity() -> dict:
 
 def on_status(status: str, pr: str) -> None:
     """An agent saved its status: the start and end of a blocked spell are what reflect measures."""
-    append({"kind": "status", "status": status[:40], "pr": pr[:ARGS_MAX], **fleet_identity()})
+    append({"kind": "status", "status": status[:40], "pr": pr[:ARGS_MAX], "cwd": os.path.basename(os.getcwd()), **fleet_identity()})
 
 
 def on_pr(url: str) -> None:
-    append({"kind": "pr", "event": "open", "url": url, **fleet_identity()})
+    append({"kind": "pr", "event": "open", "url": url, "cwd": os.path.basename(os.getcwd()), **fleet_identity()})
 
 
 def switch_on(rest: list[str]) -> str:
