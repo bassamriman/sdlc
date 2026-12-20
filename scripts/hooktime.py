@@ -11,17 +11,18 @@ def timed(name: str, hook: Callable[[], int]) -> int:
     began = time.perf_counter()
     code = hook()
     try:
-        log(name, (startup + time.perf_counter() - began) * 1000)
+        log(name, (startup + time.perf_counter() - began) * 1000, how="process")
     except Exception:  # telemetry must never turn a gate's answer into a crash
         pass
     return code
 
 
-def log(name: str, ms: float) -> None:
+def log(name: str, ms: float, *, how: str = "dispatch") -> None:
+    """how: "process" includes interpreter start-up, "dispatch" is one check inside the shared process; reflect never compares the two."""
     import record  # imported here so a broken logger cannot stop a gate from loading
 
     if record.enabled():
-        record.append({"kind": "hook", "hook": name, "ms": round(ms, 1)}, log="hooks")
+        record.append({"kind": "hook", "hook": name, "how": how, "ms": round(ms, 1)}, log="hooks")
 
 
 SAMPLES = {

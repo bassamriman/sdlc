@@ -106,7 +106,8 @@ def p95(values: list[float]) -> float:
 
 
 def timing(rows: list[dict]) -> dict:
-    """One hook's latest plugin version against its budget and against the version before it."""
+    """One hook's latest plugin version against its budget and against the version before it, both timed the way the newest row was."""
+    rows = [r for r in rows if r.get("how") == rows[-1].get("how")]
     versions = list(dict.fromkeys(str(r.get("v")) for r in rows))
     current, previous = ([r["ms"] for r in rows if str(r.get("v")) == v] for v in (versions[-1], versions[-2] if len(versions) > 1 else None))
     now, before = p95(current), p95(previous) if previous else None

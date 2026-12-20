@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -35,10 +36,30 @@ def version() -> str:
         return "?"
 
 
+@functools.lru_cache(maxsize=None)
+def commit_of(root: Path) -> str | None:
+    """The checkout's HEAD, read from git's files: starting git would cost every hook more than the hook itself. None outside a checkout."""
+    try:
+        git = root / ".git"
+        if git.is_file():  # a worktree: its refs live in the main repository
+            git = (root / git.read_text().split(":", 1)[1].strip()).resolve()
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref: "):
+            return head[:12]
+        common = (git / (git / "commondir").read_text().strip()) if (git / "commondir").exists() else git
+        ref = head[5:]
+        if (common / ref).exists():
+            return (common / ref).read_text().strip()[:12]
+        return next(line.split()[0][:12] for line in (common / "packed-refs").read_text().splitlines() if line.endswith(" " + ref))
+    except (OSError, IndexError, StopIteration):
+        return None
+
+
 def append(record: dict, log: str = "usage") -> dict | None:
     if log == "usage" and not enabled():
         return None
-    stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **record}
+    sha = commit_of(Path(__file__).resolve().parent.parent)
+    stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **({"sha": sha} if sha else {}), **record}
     data_dir().mkdir(parents=True, exist_ok=True)
     with (data_dir() / f"{log}.jsonl").open("a") as f:
         f.write(json.dumps(stamped) + "\n")

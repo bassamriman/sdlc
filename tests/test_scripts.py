@@ -322,7 +322,7 @@ class TelemetryTests(Repo):
         path.write_text("# TODO later\nx = 1\n")
         run("scan.py", cwd=self.dir, stdin={"cwd": str(self.dir), "tool_input": {"file_path": str(path)}}, env=self.env)
         rows = [json.loads(l) for l in (Path(self.data) / "usage.jsonl").read_text().splitlines()]
-        self.assertEqual(rows[-1]["rules"], ["TODO without a ticket id"])
+        self.assertEqual(rows[-1]["rules"], ["todo-no-ticket"])
 
 
 class FleetTests(unittest.TestCase):
