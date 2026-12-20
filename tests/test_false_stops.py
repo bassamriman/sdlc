@@ -112,12 +112,13 @@ class ReviewFindings(Hook):
 class WritesFromAnotherFolder(Hook):
     def test_a_bare_name_written_from_outside_the_workspace_is_stopped(self) -> None:
         for command in ("cd /etc && touch f", "(cd /etc; touch f)", "(cd /etc && rm f) ; ls", "cd /etc && ls > f", "if true; then cd /etc; rm f; fi",
-                        "cd /etc && sh -c 'touch f'"):
+                        "cd /etc && sh -c 'touch f'", "cd /etc && cp /tmp/a b", "cd /etc && sed -i s/a/b/ hosts", "cd /etc && mv a /tmp/a"):
             self.assertEqual(self.bash(command), "ask", command)
 
     def test_reading_there_or_writing_after_the_subshell_ends_passes(self) -> None:
         for command in ("cd /etc && cat hosts", "cd /etc && ls 2>/dev/null", "(cd /etc; ls) && touch f", "(cd /etc) ; echo x > f",
-                        "cd . && touch f", "(cd .; touch f)"):
+                        "cd . && touch f", "(cd .; touch f)", "cd /etc && cat hosts > /tmp/out 2>&1", "cd /etc && mkdir -p /tmp/build",
+                        "cd /etc && cp hosts /tmp/x", "cd /etc && sed -i s/a/b/ /tmp/x", "cd /etc && chmod 755 /tmp/x"):
             self.assertIsNone(self.bash(command), command)
 
 

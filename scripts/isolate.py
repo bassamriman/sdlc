@@ -52,6 +52,7 @@ def real_place(path: str) -> bool:
 
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
 VERB = re.compile(r"[\"']?(?:\S*/)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed[\"']?\s+-i|perl[\"']?\s+-p?i)\b")
+WORD = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s()]+")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
 GIT_WRITE = re.compile(r"[\"']?(?:\S*/)?git[\"']?\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+|-c\s+\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
 BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose"}  # list modifiers: read-only alone, but they do not force list mode
@@ -128,10 +129,22 @@ def walk(line: str, cwd: str):
             cwd = outer.pop() if outer else cwd
 
 
-def writes_files(segment: str, shown: str) -> bool:
-    """A write verb or a file redirect, here or in what this command hands to a shell: a bare name lands in the folder it runs in."""
+def written_names(segment: str, shown: str) -> list[str]:
+    """The words a redirect or write verb writes to: a copy writes its last word, and sed, perl, chmod and chown take a script or mode first."""
+    names = [segment[m.start(1):m.end(1)] for m in REDIRECT.finditer(shown)]
     verb = VERB.match(shown, shellread.AT_COMMAND.match(shown).end())
-    if verb or any(not segment[m.start(1):].startswith("/dev/") for m in REDIRECT.finditer(shown)):
+    if not verb:
+        return names
+    words = [w for w in WORD.findall(REDIRECT.sub(" ", segment[verb.end():])) if not w.startswith("-")]
+    command = verb.group(1).split()[0].strip("\"'")
+    if command in ("cp", "ln", "rsync", "install"):
+        return names + words[-1:]
+    return names + (words[1:] if command in ("sed", "perl", "chmod", "chown") else words)
+
+
+def writes_files(segment: str, shown: str) -> bool:
+    """A relative name is written, here or in what this command hands to a shell: it lands in the folder the command runs in."""
+    if any(not name.lstrip("\"'").startswith(("/", "~", "$")) for name in written_names(segment, shown)):
         return True
     return any(line_writes(inner) for inner in shell_strings(segment, shown) + shellread.substitutions(segment))
 
