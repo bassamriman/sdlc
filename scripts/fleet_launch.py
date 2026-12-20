@@ -43,13 +43,17 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
             "End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
     where = publish_remote(root, agent)
     target = f"the remote named {where[0]} ({where[1]}; origin is the local checkout)" if where else "origin"
+    remote, branch = where[0] if where else "origin", agent["branch"]
+    alone = (f"Run each gated action (git push, gh pr create, gh pr merge, branch delete) on its own as one command, with git -C {shlex.quote(str(repo))} "
+             f"and no cd prefix, so the gate can approve it. The one force push allowed is after a rebase onto a moved base: git push --force-with-lease={branch}:<sha of "
+             f"{remote}/{branch} before the rebase> {remote} {branch}; if it is refused, merge {base} into your branch and push normally.")
     if gates.parse(gates.encode(fleet))["push"] == "auto":
-        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; never force-push. {work} "
+        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {remote} {branch}; never force-push except as said below. {work} "
                 "When every slice is done, run /sdlc:wrap, then open the draft PR with /sdlc:pr open. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
     else:
-        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open, pushing to {target} with git push -u {where[0] if where else 'origin'} {agent['branch']}; the push and PR gates ask the human, "
+        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open, pushing to {target} with git push -u {remote} {branch}; the push and PR gates ask the human, "
                 "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
-    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
+    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {alone} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. "
               "If the brief is ambiguous or touches stored data, run /sdlc:clarify and put its questions to the orchestrator over the bus before planning; "
               "when a test or command fails for a reason you cannot see in one look, run /sdlc:debug instead of retrying. "
@@ -60,13 +64,30 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
 
 
-def orchestrator_command(root: Path, fleet: dict) -> str:
-    """The orchestrator is a session whose workspace is <root>/orchestrator: it may write only there, and coordinates through fleet.py and bus.py."""
+def pin_orchestrator(root: Path, fleet: dict) -> dict:
+    """The orchestrator's environment, pinned in its folder: a wake via --resume does not re-pass inline env."""
     workspace = root / bus.ORCHESTRATOR
     workspace.mkdir(exist_ok=True)
     env = {**{k: str(v) for k, v in fleet.get("env", {}).items()}, "SDLC_AGENT_WORKSPACE": str(workspace), "SDLC_FLEET_ROOT": str(root),
            "SDLC_EPIC": fleet["name"], "SDLC_AGENT_NAME": bus.ORCHESTRATOR, "SDLC_GATES": gates.encode(fleet)}
-    pin_settings(workspace, env, shared_dir(root))  # a wake via --resume does not re-pass inline env; the folder's own settings must carry it
+    pin_settings(workspace, env, shared_dir(root))
+    return env
+
+
+def sync(root: Path) -> dict:
+    """Re-pin every existing clone and the orchestrator's folder from fleet.json, so settings and allow rules match the gates of now."""
+    fleet = load_fleet(root)
+    agents = [a for a in fleet["agents"] if repo_dir(root, a).exists()]
+    for agent in agents:
+        write_settings(root, agent, fleet)
+    pin_orchestrator(root, fleet)
+    return {"pinned": [a["name"] for a in agents] + [bus.ORCHESTRATOR]}
+
+
+def orchestrator_command(root: Path, fleet: dict) -> str:
+    """The orchestrator is a session whose workspace is <root>/orchestrator: it may write only there, and coordinates through fleet.py and bus.py."""
+    workspace = root / bus.ORCHESTRATOR
+    env = pin_orchestrator(root, fleet)
     prompt = (f"You are the orchestrator of epic {fleet['name']} at {root}. You own {shared_dir(root)}, the epic's resources (design, spec, "
               f"contracts, decisions): read it to split the epic, keep it current. Run /sdlc:orchestrate and keep going until every agent is done "
               f"or you are blocked on a human; /sdlc:save before you stop.")

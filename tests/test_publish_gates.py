@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import fleetpatch  # noqa: E402
@@ -18,8 +19,12 @@ import gates  # noqa: E402
 ACTIONS = ("push", "pr", "merge", "message", "branch_delete", "launch", "wake", "retire", "clone_delete", "cleanup")
 
 
+SCRATCH_DATA = tempfile.mkdtemp()
+
+
 def guard(command: str, spec: str) -> str:
-    env = {**os.environ, "SDLC_GATES": spec}
+    hermetic = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}  # a fleet session's fleet.json would outrank the spec under test
+    env = {**hermetic, "SDLC_DATA_DIR": SCRATCH_DATA, "SDLC_GATES": spec}
     out = subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], input=json.dumps({"cwd": "/", "tool_input": {"command": command}}),
                          capture_output=True, text=True, env=env).stdout
     return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "allow"

@@ -3,6 +3,7 @@
 line to the orchestrator. Library: notify(text) posts to the orchestrator's inbox and wakes it when idle. Inert outside a fleet."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -36,6 +37,28 @@ def notify(text: str) -> bool:
     bus.send((root, me), bus.ORCHESTRATOR, text)
     wake_orchestrator(root)
     return True
+
+
+def gate_blocked(gate: str, what: str) -> None:
+    """A gate refused an unattended session: tell the orchestrator and the owner once per refused action. Never raises: the refusal stands."""
+    if not os.environ.get("SDLC_FLEET_ROOT"):
+        return
+    try:
+        import fleet_watch  # only a refusal needs it
+
+        root, me = bus.identity()
+        marker = root / me / "gates-told"
+        key = f"{gate}:{hashlib.sha1(what.encode()).hexdigest()[:12]}"
+        told = marker.read_text().split() if marker.exists() else []
+        if key in told:
+            return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("\n".join(told + [key]))
+        text = f"{me} is stopped at the {gate} gate (ask, nobody attached): {what[:160]}. Do it yourself, or set gates.{gate} to auto in fleet.json and run fleet.py sync."
+        notify(text)
+        fleet_watch.tell_owner(root, text)
+    except Exception as exc:
+        print(f"sdlc: the gate refusal could not be reported ({exc})", file=sys.stderr)
 
 
 def main() -> int:
