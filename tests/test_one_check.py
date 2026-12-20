@@ -98,5 +98,47 @@ class Definition(Repo):
             self.assertIn("sdlc.check.json", out.stdout)
 
 
+class Record(Repo):
+    COMMIT = 'git commit -m "x" -m "Assumptions: none. Pitfalls: none."'
+
+    def define(self, **definition) -> None:
+        (self.dir / "sdlc.check.json").write_text(json.dumps(definition))
+
+    def commit(self):
+        event = {"cwd": str(self.dir), "tool_name": "Bash", "tool_input": {"command": self.COMMIT}}
+        return subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], cwd=self.dir, input=json.dumps(event), text=True,
+                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data})
+
+    def record(self) -> dict:
+        return json.loads((self.dir / ".sdlc" / "state.json").read_text())
+
+    def test_the_green_record_holds_the_definition_hash_and_each_verdict(self) -> None:
+        self.define(check=["test", "lint"], commands={"test": "true", "lint": findings(1)}, ratchet={"lint": 1})
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(self.record()["checked_steps"], {"test": "pass", "lint": "ratchet"})
+        self.assertRegex(self.record()["checked_definition"], r"^[0-9a-f]{40}$")
+
+    def test_a_changed_definition_blocks_the_commit_until_checked_again(self) -> None:
+        self.stack(check=["test"], commands={"test": "true"})
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(self.commit().returncode, 0)
+        self.stack(check=["test"], commands={"test": "true # weaker"})  # .sdlc is outside the tree hash
+        self.assertEqual(self.commit().returncode, 2)
+        self.assertEqual(self.check().returncode, 0)
+        self.assertEqual(self.commit().returncode, 0)
+
+    def test_a_record_without_a_definition_hash_does_not_open_the_gate(self) -> None:
+        self.stack(check=["test"], commands={"test": "true"})
+        self.assertEqual(self.check().returncode, 0)
+        old = {k: v for k, v in self.record().items() if k != "checked_definition"}
+        (self.dir / ".sdlc" / "state.json").write_text(json.dumps(old))
+        self.assertEqual(self.commit().returncode, 2)
+
+    def test_the_cli_cannot_write_the_new_records(self) -> None:
+        subprocess.run([sys.executable, str(SCRIPTS / "state.py"), "set", "checked_definition", "abc"], cwd=self.dir, check=True, capture_output=True)
+        state = self.dir / ".sdlc" / "state.json"
+        self.assertNotIn("checked_definition", state.read_text() if state.exists() else "")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -28,3 +28,21 @@ flowchart LR
 ```
 
 A declared step with no command is red under `sdlc.check.json`; `stack.json` keeps SKIP for a step the pack leaves empty.
+
+## Green record (state.json) and commit gate
+
+```mermaid
+sequenceDiagram
+  participant C as check.py
+  participant S as .sdlc/state.json
+  participant G as guard.py
+  C->>S: checked_hash (tree), checked_base, checked_definition, checked_steps {step: pass, ratchet or skip}
+  G->>S: on git commit
+  alt tree differs, definition fingerprint differs, or no fingerprint recorded
+    G-->>G: deny (run /sdlc:check)
+  else
+    G-->>G: allow
+  end
+```
+
+The fingerprint covers only the keys that change what green means. A record written before this change has none, so one re-check is needed.

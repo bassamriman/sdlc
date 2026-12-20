@@ -35,13 +35,15 @@ def decide(decision: str, reason: str) -> None:
 
 
 def gate_open(cwd: str | None) -> bool:
-    """True only in a repo never initialised (no .sdlc/) or when the tree equals the last green check."""
-    sdlc = st.root(cwd) / ".sdlc"
-    if not sdlc.exists():
+    """True only in a repo never initialised (no .sdlc/) or when the tree and the check definition equal the last green check's."""
+    root = st.root(cwd)
+    if not (root / ".sdlc").exists():
         return True
-    if not (sdlc / "stack.json").exists():
-        raise RuntimeError("no .sdlc/stack.json: run /sdlc:init")  # an initialised repo without its stack is a closed gate
-    return st.load(cwd).get("checked_hash") == st.tree_hash(cwd)
+    definition = st.definition(root)
+    if isinstance(definition, str):
+        raise RuntimeError(definition)  # an initialised repo without a usable definition is a closed gate
+    state = st.load(cwd)
+    return state.get("checked_hash") == st.tree_hash(cwd) and state.get("checked_definition") == st.fingerprint(definition)
 
 
 def diagram_missing(cwd: str | None) -> bool:
@@ -201,7 +203,7 @@ def _main() -> int:
     if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command)):
         return 0
     if commit_blocked(command, event.get("cwd")):
-        print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
+        print("sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit.", file=sys.stderr)
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2

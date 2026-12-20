@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import re
@@ -60,8 +59,7 @@ def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = Non
 
 def definition_hash(stack: dict) -> str:
     """Names what "green" ran: the commands and their order, as loaded."""
-    chosen = {name: stack.get("commands", {}).get(name) for name in stack.get("check", [])}
-    return hashlib.sha1(json.dumps([stack.get("check", []), chosen], sort_keys=True).encode()).hexdigest()[:12]
+    return st.fingerprint(stack)[:12]
 
 
 def run_one(name: str, stack: dict, root) -> str:
@@ -76,33 +74,34 @@ def run_one(name: str, stack: dict, root) -> str:
     return verdict
 
 
-def run_checks(stack: dict, root) -> bool:
-    """True only when at least one command ran and every one passed; stops at the first failure."""
+def run_checks(stack: dict, root) -> dict | None:
+    """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran."""
     verdicts: dict = {}
     green = run_sequence(stack, root, verdicts)
     events.check(str(root), {"definition": definition_hash(stack), "steps": verdicts, "green": green})
-    return green
+    return verdicts if green else None
 
 
 def run_sequence(stack: dict, root, verdicts: dict) -> bool:
-    commands, ran = stack.get("commands", {}), 0
+    commands = stack.get("commands", {})
     for name in stack.get("check", []):
         if not commands.get(name) and (root / st.DEFINITION).exists():
             print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
             return False
         if not commands.get(name):
             print(f"SKIP {name}: no command in stack.json")
+            verdicts[name] = "skip"
             continue
-        ran += 1
         verdicts[name] = run_one(name, stack, root)
         if verdicts[name] not in ("pass", "ratchet"):
             return False
     if stack.get("mode") == "docs-only":
         print("DOCS-ONLY: this repo has no runnable test command (init recorded mode docs-only); only the checks above ran. Add a command to .sdlc/stack.json and drop mode once code lands")
         return True
-    if ran == 0:
-        print("RED: nothing ran; fill commands in .sdlc/stack.json")
-    return ran > 0
+    if any(verdict != "skip" for verdict in verdicts.values()):
+        return True
+    print("RED: nothing ran; fill commands in .sdlc/stack.json")
+    return False
 
 
 HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check they run does not wait on its parent's slot
@@ -166,10 +165,11 @@ def main() -> int:
         print(stack)
         return 2
     with check_slot():
-        green = run_checks(stack, root) and perf.gate(stack, root)
+        verdicts = run_checks(stack, root)
+        green = verdicts is not None and perf.gate(stack, root)
     if not green:
         return 1
-    st.mark_checked()
+    st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
     print("GREEN: tree recorded, commit is unblocked")
     print(f"commit record template: {RECORD}")
     return 0
