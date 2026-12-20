@@ -14,6 +14,7 @@ from fleet_core import _store
 from fleet_standing_sources import Report, SourceError
 
 ATTEMPTS = 2
+SETTLED_FOR = dt.timedelta(days=14)
 
 
 class State(str, Enum):
@@ -26,7 +27,15 @@ class State(str, Enum):
     PROPOSED = "proposed"
 
 
-LIVE = {State.SEEN, State.TRIAGED, State.WORKING, State.PR_OPEN, State.PROPOSED}
+def hides(entry: dict, now: dt.datetime) -> bool:
+    """Whether a new report on the same thing is a duplicate: while this one is being worked on, or for two weeks once it
+    has been looked at. One that was given up on hides nothing."""
+    state = entry["state"]
+    if state == State.SEEN:
+        return entry.get("attempts", 0) < ATTEMPTS
+    if state in (State.TRIAGED, State.PROPOSED):
+        return now - dt.datetime.fromisoformat(entry["first_seen"]) < SETTLED_FOR
+    return state in (State.WORKING, State.PR_OPEN)
 
 
 @dataclass
@@ -39,10 +48,10 @@ class Ledger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         _store(self.path, self.entries)
 
-    def twin(self, report: Report) -> str | None:
+    def twin(self, report: Report, now: dt.datetime) -> str | None:
         for ident, entry in self.entries.items():
             same = any(getattr(report, key) and entry.get(key) == getattr(report, key) for key in ("target", "fingerprint"))
-            if same and entry["state"] in LIVE:
+            if same and hides(entry, now):
                 return ident
         return None
 
@@ -50,7 +59,7 @@ class Ledger:
         for report in reports:
             if report.id in self.entries:
                 continue
-            original = None if report.id in open_ids else self.twin(report)
+            original = None if report.id in open_ids else self.twin(report, now)
             state = State.PR_OPEN if report.id in open_ids else State.CLOSED if original else State.SEEN
             self.entries[report.id] = {**asdict(report), "state": state.value, "first_seen": now.isoformat(),
                                        **({"duplicate_of": original} if original else {})}
@@ -66,6 +75,20 @@ class Ledger:
         for ident in ids:
             self.entries[ident].update(batch=batch_id, claimed=now.isoformat())
 
+    def flights(self) -> dict:
+        """Batch id to the report ids still waiting on its session; this file alone says what is in flight."""
+        found: dict = {}
+        for ident, entry in self.entries.items():
+            if entry["state"] == State.SEEN and entry.get("batch"):
+                found.setdefault(entry["batch"], []).append(ident)
+        return found
+
+    def unclaim(self, ids: list) -> None:
+        """Give reports back without costing them a try: nothing was launched for them, or the owner stopped it."""
+        for ident in ids:
+            self.entries[ident].pop("batch", None)
+            self.entries[ident].pop("claimed", None)
+
     def release(self, ids: list) -> None:
         """A triage that produced nothing: its reports go back, and each is tried at most twice."""
         for ident in ids:
@@ -80,8 +103,8 @@ def load(path: Path) -> Ledger:
         return Ledger(path, {})
     try:
         return Ledger(path, json.loads(path.read_text()))
-    except (OSError, ValueError):
-        raise SourceError(f"the ledger {path} cannot be read; repair or move it")
+    except (OSError, ValueError) as error:
+        raise SourceError(f"the ledger {path} cannot be read; repair or move it") from error
 
 
 def open_reports(repo: str, name: str) -> set:

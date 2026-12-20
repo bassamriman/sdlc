@@ -32,3 +32,11 @@ A standing agent is not in `agents`, so waves, `epic_done`, `retire` and `prune`
 
 ## Compatibility
 Python 3.9 is supported, so `timezone.utc` and the runtime `Union` of sources keep a `noqa` naming that reason instead of the newer spelling ruff prefers.
+
+## Review outcomes
+- The ledger alone records what is in flight: a claim is saved before the session starts, so a crash waits out the 2 h limit instead of launching twice. A launch that fails gives the reports back without using a try.
+- Dedupe by target or fingerprint applies while a report is being worked on, and for 14 days after it was triaged or proposed. A given-up report hides nothing.
+- Only entries that parse are standing agents, so a refused one cannot shadow an epic agent of the same name.
+- Outside input is bounded: ids over 64 characters are hashed, only plain ids appear in messages, a jsonl file over 20 MB is refused, and the SQL runs in one read-only transaction.
+
+Follow-ups, not done: no retention for the ledger, batches and logs; `config.json` is written without a lock; `Poll` and `Ledger` are mutable.

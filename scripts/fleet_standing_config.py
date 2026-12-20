@@ -101,6 +101,11 @@ def entry(spec: dict, taken: set) -> Standing:
         review=spec.get("review", True) is not False, model=str(spec.get("model", "sonnet")))
 
 
+def names(fleet: dict) -> list[str]:
+    """The standing agents there are: a refused entry is nobody, so it cannot shadow an epic agent."""
+    return [agent.name for agent in parse(fleet)[0]]
+
+
 def parse(fleet: dict) -> tuple[list[Standing], list[str]]:
     """(valid standing agents, one line per refused entry)."""
     found, errors = [], []

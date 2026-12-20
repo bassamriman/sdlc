@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import fleet_standing_config
 import gates
 import json
 import os
@@ -262,7 +263,7 @@ def parked(root: Path) -> set[str]:
 
 def standing_names(root: Path) -> list[str]:
     """Standing agents live beside "agents", so nothing that walks the epic ever counts them."""
-    return [s["name"] for s in _load(root / ".sdlc" / "fleet.json", {}).get("standing", []) if isinstance(s, dict) and s.get("name")]
+    return fleet_standing_config.names(_load(root / ".sdlc" / "fleet.json", {}))
 
 
 def known_agent(root: Path, args: list[str]) -> str | None:

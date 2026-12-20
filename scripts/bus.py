@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import fleet_standing_config
+
 ORCHESTRATOR = "orchestrator"
 
 
@@ -81,7 +83,7 @@ def newest_unread(root: Path, me: str) -> str:
 
 def standing(root: Path, name: str) -> bool:
     try:
-        return any(s.get("name") == name for s in json.loads((root / ".sdlc" / "fleet.json").read_text()).get("standing", []))
+        return name in fleet_standing_config.names(json.loads((root / ".sdlc" / "fleet.json").read_text()))
     except (OSError, ValueError, AttributeError, TypeError):
         return False
 

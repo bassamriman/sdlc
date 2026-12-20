@@ -51,12 +51,21 @@ def reading_copy(job: Job) -> Path:
     if local.is_dir():
         return local.resolve()
     copy = job.root / ".sdlc" / "standing-repos" / job.agent.name
-    command = ["git", "-C", str(copy), "pull", "--ff-only", "-q"] if copy.exists() else ["git", "clone", "-q", "--depth", "1", job.agent.repo, str(copy)]
-    copy.parent.mkdir(parents=True, exist_ok=True)
-    if subprocess.run(command, capture_output=True, text=True, timeout=300, check=False).returncode != 0:
-        raise SourceError(f"the repo of standing agent {job.agent.name} could not be cloned or updated")
+    command = ["git", "-C", str(copy), "pull", "--ff-only", "-q"] if copy.exists() else ["git", "clone", "-q", "--depth", "1", "--", job.agent.repo, str(copy)]
+    fetch_copy(command, copy, job.agent.name)
     trust.mark_new(job.root, job.fleet, copy)
     return copy
+
+
+def fetch_copy(command: list, copy: Path, name: str) -> None:
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    failure = f"the repo of standing agent {name} could not be cloned or updated"
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise SourceError(failure) from error
+    if out.returncode != 0:
+        raise SourceError(failure)
 
 
 def secretless(fleet: dict) -> dict:
@@ -81,9 +90,13 @@ def pin(job: Job, repo: Path) -> None:
     trust.mark_new(job.root, job.fleet, job.workspace)
 
 
+def batch_folder(job: Job, batch_id: str) -> Path:
+    return job.workspace / ".sdlc" / "batches" / batch_id
+
+
 def write_batch(job: Job, batch_id: str, reports: dict) -> Path:
     """reports: id to ledger entry. The file is the only place report text goes."""
-    folder = job.workspace / ".sdlc" / "batches" / batch_id
+    folder = batch_folder(job, batch_id)
     folder.mkdir(parents=True, exist_ok=True)
     rows = [{"id": i, **{k: entry.get(k) for k in REPORT_FIELDS}, "proposal": proposal_name(i),
              "wanted": "fix" if entry.get("reason") in job.agent.fix else "proposal"} for i, entry in reports.items()]
@@ -112,7 +125,7 @@ def start(job: Job, text: str) -> None:
     try:
         out = subprocess.run(command(job, text), cwd=job.workspace, env=env, capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise SourceError(f"the triage session could not start ({type(error).__name__})")
+        raise SourceError(f"the triage session could not start ({type(error).__name__})") from error
     if out.returncode != 0:
         raise SourceError(f"the triage session did not start: {(out.stderr or out.stdout).strip()[:300]}")
 

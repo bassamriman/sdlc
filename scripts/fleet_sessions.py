@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import bus
 import events
+import contextlib
 import json
 import os
 import re
@@ -110,7 +111,8 @@ def stop_named(root: Path, name: str) -> None:
     wanted = session_name(root, name)
     for row in listed_sessions():
         if row.get("name") == wanted and row.get("sessionId") and alive(row):
-            subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True, check=False)
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):  # a hung CLI must not hang the poller
+                subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True, check=False, timeout=30)
 
 
 def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
