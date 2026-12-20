@@ -12,6 +12,7 @@ import tempfile
 import textwrap
 import unittest
 
+import test_0hermetic  # noqa: E402,F401
 import fleetpatch  # noqa: E402
 import unittest.mock
 from pathlib import Path
