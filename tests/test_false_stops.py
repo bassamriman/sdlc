@@ -32,6 +32,7 @@ class Hook(unittest.TestCase):
         out = io.StringIO()
         with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
                 redirect_stdout(out), redirect_stderr(io.StringIO()):
+            os.environ.pop("SDLC_FLEET_ROOT", None)  # a real fleet's live gates must not steer the test
             isolate.main()
         return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"] if out.getvalue() else None
 

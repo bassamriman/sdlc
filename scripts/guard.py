@@ -7,11 +7,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
+import allow
 import gates
+import notify
 import state as st
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
@@ -20,9 +23,11 @@ GIT = AT_COMMAND + rf"git\b(?:\s+(?:-C|-c|--git-dir|--work-tree)\s+{VALUE}|\s+-\
 COMMIT = re.compile(GIT + r"commit(?![\w-])")
 PUSH = re.compile(GIT + r"push\b(?P<rest>[^|&;]*)")
 BRANCH_DELETE = re.compile(GIT + r"branch\b[^|&;]*\s(-d|-D|--delete)\b")
+DELETES_BRANCH = re.compile(r"(^|\s)(--delete-branch|-d)(\s|=|$)")
 REMOTE_DELETE = re.compile(r"(^|\s)(--delete|-d|:\S+)(\s|$)")
 PR_ACTION = re.compile(AT_COMMAND + r"gh\b(?:\s+(?:-R|--repo)\s+\S+|\s+-\S+)*\s+pr\s+(?P<verb>create|new|merge)\b")  # new is gh's alias of create
-OTHER_HEAD = re.compile(r"(^|\s)(-H|--head)(\s|=|$)")
+CD = re.compile(r"""(?:^|(?<=[;&|(\n]))\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)""")
+PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`]|\\.)*")""")  # text gh only prints; a $(...) in it still runs
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|trust)\b(?P<rest>[^|&;]*)""")
@@ -30,8 +35,15 @@ RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
 
 
 def decide(decision: str, reason: str) -> None:
-    """Gate prompts stay prompts in every mode: a human attached to a background session approves them there."""
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason}}))
+
+
+def ask(gate: str, text: str, mode: str | None, command: str) -> None:
+    """A gate set to ask: a prompt where a human is there; in an unattended fleet session a refusal that names the next step."""
+    if not gates.unattended(mode):
+        return decide("ask", text)
+    notify.gate_blocked(gate, command)
+    decide("deny", text + gates.next_step(gate))
 
 
 def gate_open(cwd: str | None) -> bool:
@@ -135,7 +147,35 @@ def forges_record(command: str) -> bool:
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
     runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
+    if code and "fleet.json" in body and WRITE_SIGN.search(body):
+        return True  # the live gates: an agent does not write what it is gated by
     return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
+
+
+def other_head(arguments: str, cwd: str | None) -> bool:
+    """gh is asked to open the PR from a branch other than the one checked out. Unreadable arguments count as another."""
+    try:
+        words = shlex.split(arguments)
+    except ValueError:
+        return True
+    named = [w.partition("=")[2] for w in words if w.startswith(("--head=", "-H="))]
+    named += [words[i + 1] if i + 1 < len(words) else "" for i, w in enumerate(words) if w in ("--head", "-H")]
+    named += [w[2:] for w in words if w.startswith("-H") and len(w) > 2 and w[2] != "="]
+    if not named:
+        return False
+    current = st.git(st.root(cwd), "rev-parse", "--abbrev-ref", "HEAD").strip()
+    return any(n != current for n in named)
+
+
+def without_own_cd(command: str, cwd: str | None) -> str:
+    """One `cd` into this same repository moves nothing the review record speaks for; any other `cd` stays, and counts as a move."""
+    found = list(CD.finditer(command))
+    if len(found) != 1:
+        return command
+    target = Path(cwd or ".") / os.path.expanduser(found[0].group(1).strip("'\""))
+    if not target.is_dir() or st.root(str(target)) != st.root(cwd):
+        return command
+    return command[:found[0].start()] + " true " + command[found[0].end():]
 
 
 def review_missing(command: str, cwd: str | None) -> bool:
@@ -143,7 +183,7 @@ def review_missing(command: str, cwd: str | None) -> bool:
     pr = PR_ACTION.search(command)
     if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
         return False
-    if OTHER_HEAD.search(command[pr.end():]) or MOVES_HEAD.search(command):
+    if other_head(command[pr.end():], cwd) or MOVES_HEAD.search(PROSE.sub(r"\1''", without_own_cd(command, cwd))):
         return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
     state, head = st.load(cwd), st.head_sha(cwd)
     reviewed = state.get("reviewed_head")
@@ -177,24 +217,47 @@ def fleet_gate(command: str) -> str | None:
     return {"prune": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
 
 
-def confirmations(command: str) -> None:
-    """Human gates per SDLC_GATES; the bare force-push denial never relaxes."""
-    gate = gates.current()
+def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
+    """The first gate set to ask that this command acts under, with the question to put; None when none does."""
     acting = fleet_gate(command)
     if acting and (acting == "trust" or gate[acting] == "ask"):
-        return decide("ask", f"sdlc: confirm fleet action ({acting} gate)")
+        return acting, f"sdlc: confirm fleet action ({acting} gate)"
     push = PUSH.search(command)
-    rest = re.sub(r"(^|\s)--force-with-lease(=\S*)?(?=\s|$)", " ", push.group("rest")) if push else ""
-    if push and FORCE.search(rest):
-        decide("deny", "sdlc: bare force-push denied; use --force-with-lease")
-    elif push and REMOTE_DELETE.search(push.group("rest")) and gate["branch_delete"] == "ask":
-        decide("ask", "sdlc: confirm remote branch delete")
-    elif push and gate["push"] == "ask":
-        decide("ask", "sdlc: confirm push")
-    elif (pr := PR_ACTION.search(command)) and gate["merge" if pr.group("verb") == "merge" else "pr"] == "ask":
-        decide("ask", "sdlc: confirm PR merge" if pr.group("verb") == "merge" else "sdlc: confirm PR action (gh may push the branch first)")
-    elif BRANCH_DELETE.search(command) and gate["branch_delete"] == "ask":
-        decide("ask", "sdlc: confirm branch delete")
+    if push and REMOTE_DELETE.search(push.group("rest")) and gate["branch_delete"] == "ask":
+        return "branch_delete", "sdlc: confirm remote branch delete"
+    if push and gate["push"] == "ask":
+        return "push", "sdlc: confirm push"
+    pr = PR_ACTION.search(command)
+    merging = bool(pr) and pr.group("verb") == "merge"
+    if merging and DELETES_BRANCH.search(command) and gate["merge"] != "ask" and gate["branch_delete"] == "ask":
+        return "branch_delete", "sdlc: confirm branch delete (gh pr merge --delete-branch)"
+    if pr and gate["merge" if merging else "pr"] == "ask":
+        return ("merge", "sdlc: confirm PR merge") if merging else ("pr", "sdlc: confirm PR action (gh may push the branch first)")
+    if BRANCH_DELETE.search(command) and gate["branch_delete"] == "ask":
+        return "branch_delete", "sdlc: confirm branch delete"
+    return None
+
+
+def forced(command: str) -> bool:
+    push = PUSH.search(command)
+    return bool(push) and bool(FORCE.search(re.sub(r"(^|\s)--force-with-lease(=\S*)?(?=\s|$)", " ", push.group("rest"))))
+
+
+def confirmations(command: str, mode: str | None, cwd: str) -> None:
+    """Human gates, from fleet.json or SDLC_GATES; the bare force-push denial never relaxes."""
+    gate, acting = gates.current(), fleet_gate(command)
+    if forced(command) and not (acting and gate[acting] == "ask"):
+        return decide("deny", "sdlc: bare force-push denied; use --force-with-lease")
+    push = PUSH.search(command)
+    problem = push and allow.lease_problem(command, push.group("rest"), cwd)
+    if problem:
+        return decide("deny", problem)
+    asked = gate_asked(command, gate)
+    if asked:
+        return ask(asked[0], asked[1], mode, command)
+    cleared = allow.actions(command, cwd) if gates.live() else None
+    if cleared and all(gate[action] == "auto" for action in cleared):
+        decide("allow", f"sdlc: {' and '.join(cleared)} is auto in {os.environ['SDLC_FLEET_ROOT']}/.sdlc/fleet.json")
 
 
 def _main() -> int:
@@ -216,7 +279,7 @@ def _main() -> int:
     if behind_base(command, event.get("cwd")):
         decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
         return 0
-    confirmations(command)
+    confirmations(command, event.get("permission_mode"), event.get("cwd") or os.getcwd())
     return 0
 
 

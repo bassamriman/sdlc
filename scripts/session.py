@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import drift
+import gates
 import state as st
 
 event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
@@ -26,7 +27,11 @@ try:
 except Exception:  # a missing git or an unwritable data folder must not cost the rest of the session start
     pass
 if workspace := os.environ.get("SDLC_AGENT_WORKSPACE"):
-    print(f"Fleet agent workspace: {workspace} (edits outside it are denied; gates: {os.environ.get('SDLC_GATES', 'default')}).")
+    pinned, live = os.environ.get("SDLC_GATES", ""), gates.live()
+    shown = ",".join(f"{k}={v}" for k, v in live.items()) if live else pinned or "default"
+    print(f"Fleet agent workspace: {workspace} (edits outside it are denied; gates: {shown}).")
+    if live and gates.parse(pinned) != live:
+        print("sdlc: the gates pinned in this folder differ from fleet.json; the hooks use fleet.json. Run fleet.py sync to re-pin.")
     if os.environ.get("SDLC_FLEET_ROOT"):
         import bus
         fleet_root, me = bus.identity()

@@ -9,6 +9,11 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - `SendMessage` to the session's own subagents is no longer asked about.
 - Each clone's local settings allow Read and Edit on the agent's folder and `.sdlc/**`; `state.py context set <field> <value>` updates one saved field.
 - `fleet.py trust --run` trusts a fleet once, and later clones are marked trusted; `launch` and `orchestrate` refuse an untrusted clone with the way out. New gate `trust` (`ask` or `off`).
+- Fleet gates are read live from `fleet.json`; `fleet.py sync` re-pins every folder and `up`, `orchestrate` and `wake` run it.
+- An unattended fleet session is denied at an `ask` gate, with the next step (`status blocked:<gate>`), instead of prompting into a dead session.
+- A command that is exactly one gated action under an `auto` gate is explicitly allowed. `gh pr merge --delete-branch` now also meets the `branch_delete` gate.
+- One sanctioned rebase push, `--force-with-lease=<branch>:<sha>` to the agent's own branch.
+- The review gate no longer reads `--head <own branch>` or a `cd` within the same repository as another HEAD.
 
 ## 0.3.0
 

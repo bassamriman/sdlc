@@ -162,11 +162,21 @@ class OnlyTheOwnerTrusts(unittest.TestCase):
         self.assertEqual(gates.parse("trust=off")["trust"], "off")
         self.assertEqual(gates.parse("trust=auto")["trust"], "ask")
 
-    def test_an_agent_running_trust_is_asked_even_in_autopilot(self) -> None:
+    def confirmation(self, mode: str, env: dict) -> dict:
         out = io.StringIO()
-        with unittest.mock.patch.dict(os.environ, {"SDLC_GATES": gates.encode({"autopilot": True})}), redirect_stdout(out):
-            guard.confirmations("python3 /p/scripts/fleet.py trust --run")
-        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "ask")
+        with unittest.mock.patch.dict(os.environ, {"SDLC_GATES": gates.encode({"autopilot": True}), **env}), \
+                unittest.mock.patch.object(guard.notify, "gate_blocked"), redirect_stdout(out):
+            os.environ.pop("SDLC_FLEET_ROOT", None)
+            guard.confirmations("python3 /p/scripts/fleet.py trust --run", mode, os.getcwd())
+        return json.loads(out.getvalue())["hookSpecificOutput"]
+
+    def test_an_agent_running_trust_is_asked_even_in_autopilot(self) -> None:
+        self.assertEqual(self.confirmation("default", {})["permissionDecision"], "ask")
+
+    def test_an_unattended_session_is_denied_with_the_next_step(self) -> None:
+        answer = self.confirmation("auto", {"SDLC_AGENT_WORKSPACE": "/w"})
+        self.assertEqual(answer["permissionDecision"], "deny")
+        self.assertIn("status blocked:trust", answer["permissionDecisionReason"])
 
 
 if __name__ == "__main__":
