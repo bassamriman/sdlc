@@ -144,7 +144,7 @@ def outcome(event: dict) -> bool | None:
 
 
 TYPED_SKILL = re.compile(r"(?:<command-name>|^)/(sdlc:[\w-]+)(?:</command-name>)?\s*(.*)", re.S)
-AUTOMATED = ("Fleet:", "Fleet orchestrator:", "You are fleet agent ", "You are the orchestrator of epic ")  # wake and launch prompts written by fleet.py, not by a human
+AUTOMATED = ("Fleet:", "Fleet orchestrator:", "Fleet hourly tick", "Fleet tick", "Merge check", "You are fleet agent ", "You are the orchestrator of epic ")  # wake, launch and scheduled-tick prompts written by the fleet, not by a human
 
 
 def from_prompt(base: dict, prompt: str) -> dict | None:
@@ -164,6 +164,9 @@ def from_event(event: dict) -> dict | None:
     base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id"),
             **fleet_identity()}
     tool, tool_input = event.get("tool_name"), event.get("tool_input", {})
+    import events  # events imports this module for the log itself
+    if found := events.lifecycle(event):
+        return {**base, **found}
     if event.get("hook_event_name") == "UserPromptSubmit":
         return from_prompt(base, event.get("prompt", "").strip())
     if tool == "Skill":

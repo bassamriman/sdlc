@@ -6,7 +6,7 @@ allowed-tools: Bash(python3:*), Read
 model: sonnet
 effort: low
 ---
-Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reflect.py"` (last 7 days; `--days N` widens it, `--fleet <folder>` keeps one project's rows; `fleets` in the JSON splits every project) and reason from its JSON only; do not read the raw logs. If it says insufficient data, say so and stop. Also suggest the user runs `/skill-doctor` for the built-in context-cost view; do not duplicate it.
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/reflect.py"` (last 7 days; `--days N` widens it, `--fleet <epic or folder>` keeps one's rows; `fleets` in the JSON splits by epic/agent) and reason from its JSON only; do not read the raw logs. If it says insufficient data, say so and stop. Also suggest the user runs `/skill-doctor` for the built-in context-cost view; do not duplicate it.
 
 Pattern to mechanic:
 - feedback entry: only open ones are listed (pass `--all` to the script to see resolved ones with their `resolved_by`); top of the list, verbatim, with the change it implies.
@@ -17,6 +17,7 @@ Pattern to mechanic:
 - a scan rule firing far more than the others: suspect noise; propose a precision change, with examples to collect.
 - `hook_latency`: hooks run on every tool call. A hook `over_budget` or `regressed` is a proposal near the top, with its p95 and count; never propose skipping a check to get faster.
 - `mission`: the owner's measures (human interventions per merged PR, minutes blocked on a human, wakes per agent, PR open to merge). Report them first, one line, and name the agent with the worst number; they are the epic's success measures, not a proposal source on their own.
+- `loop`: gate answers, turns lost to API errors (`deaths`), auto-mode `denials`, `wakes` by result, `checks`. A repeated deny or death reason, or wakes that are not `sent`, is a proposal.
 - `unused` lists skills with no use in the window: propose deleting each, or a description change if it should be found.
 
 Output, hard cap 12 lines: ranked proposals, each `evidence (counts) - change (file) - confidence strong|weak`. Scope to `$ARGUMENTS` when given. End by asking which proposal to draft; draft only on a yes, as a diff for review, never applied.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import merges
 import os
 import subprocess
 import sys
@@ -135,6 +136,8 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     started = launch_new(root, current["ready"], run=run)
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
+    if run:
+        merges.sweep(root, current["done"])  # before prune: a removed clone can no longer be asked
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
     behind = behind_base(root, current) if run else []

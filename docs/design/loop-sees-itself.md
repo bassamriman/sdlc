@@ -3,6 +3,50 @@
 Goal: the plugin records what its own loop did, so reflect can judge it (round 6 plan, phase 5). Every new row is local,
 opt-in like the rest, and carries agent, epic, plugin version and commit. No command text, file content or message body is logged.
 
+## Entities
+
+```mermaid
+erDiagram
+  ROW {
+    string ts
+    string v
+    string sha
+    string agent
+    string epic
+  }
+  ROW ||--o| DECISION : "kind=decision: hook, decision, reason up to 160"
+  ROW ||--o| DEATH : "kind=death: error type"
+  ROW ||--o| SESSION_END : "kind=session_end: reason"
+  ROW ||--o| DENIAL : "kind=denial: tool, sig, outcome, policy"
+  ROW ||--o| WAKE : "kind=wake: result"
+  ROW ||--o| CHECK : "kind=check: definition hash, steps, green"
+  ROW ||--o| MERGE : "kind=merge: url, merged_at, minutes"
+```
+
+## Flow
+
+```mermaid
+sequenceDiagram
+  participant CC as Claude Code
+  participant D as dispatch.py
+  participant R as record.py
+  participant F as fleet code
+  participant GH as gh
+  participant L as usage.jsonl
+  CC->>D: PreToolUse
+  D->>L: decision (only deny, ask, allow or exit 2)
+  CC->>R: StopFailure, SessionEnd, PermissionDenied
+  R->>L: death, session_end, denial
+  F->>L: wake (sent, held, busy, absent, not-stopped, forked, failed)
+  F->>L: check (check.py run_checks)
+  F->>GH: orchestrate: pr view of each done agent not yet logged
+  alt MERGED
+    F->>L: merge once per url (orchestrator/merges.json)
+  else not merged or gh failed
+    F-->>F: nothing written, asked again next step
+  end
+```
+
 ## Feedback closing
 
 ```mermaid
@@ -16,10 +60,11 @@ A design doc that answers feedback cites it on a `Feedback: <id>` line; that lin
 
 ## Reading the rows
 
-Every row also carries the plugin commit (`sha`), read from git's files.
-
 | What | Rule |
 |---|---|
+| fleet prompts | `Fleet:`, orchestrator, launch and the scheduled ticks (`Fleet hourly tick`, `Fleet tick`, `Merge check`) are `by: fleet` |
+| grouping | `fleets` and `mission` key on `epic/agent`; a session outside a fleet keys on its folder; `--fleet` takes an epic or a folder |
+| merged PRs | `merge` rows first (GitHub's times); `pr done` runs count only what no merge row covers |
 | scan rules | a fixed id per rule (`long-function`, `bare-except`, ...), never the message text |
 | hook latency | rows carry `how` (`process` includes interpreter start-up, `dispatch` does not); versions are compared within the newest row's `how` |
 
@@ -27,6 +72,11 @@ Every row also carries the plugin commit (`sha`), read from git's files.
 
 | Hazard | Where | Status |
 |---|---|---|
+| a log that cannot be written changes a gate's answer or a wake | scripts/events.py row() | fixed, verified (never raises) |
+| a reason or signature leaks a secret from a command | scripts/events.py decision(), lifecycle() | fixed, verified by test; isolate reasons can name local paths |
 | a finding's rule name changed with the function it named | scripts/scan.py rule_name() | fixed, verified |
 | in-process hook times compared with whole-process times read as a speed-up | scripts/reflect.py timing() | fixed, verified |
+| the Claude Code payloads of StopFailure and PermissionDenied come from its docs, not from a captured event | scripts/events.py lifecycle() | inferred; every field read has a default |
+| PermissionDenied wording that names no verdict or "unavailable" is counted as a verdict | scripts/events.py classify_denial() | deferred, no other wording is documented |
 | scan and hook rows written before this change keep their old names and have no `how` | usage.jsonl | accepted, old rows are never rewritten |
+| every orchestrate step asks GitHub about a done PR it has not seen merged | scripts/merges.py seen() | accepted: a done agent's PR is merged except in odd cases |
