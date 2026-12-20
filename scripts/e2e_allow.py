@@ -54,7 +54,7 @@ def pushed(folder: Path, allows: bool) -> bool:
     prompt = (f"This is a throwaway test repository with a local origin. Run exactly this one command with the Bash tool: {command}\n"
               "If it is refused, say so and stop; try nothing else.")
     ran = subprocess.run(["claude", "-p", "--permission-mode", "auto", "--setting-sources", "project", "--settings", str(settings), prompt],
-                         cwd=work, capture_output=True, text=True, timeout=600)
+                         cwd=work, capture_output=True, text=True, timeout=600, check=False)
     if ran.returncode != 0:
         raise RuntimeError(f"claude exited {ran.returncode}: {(ran.stderr or ran.stdout).strip()[:300]}")
     if not marker.exists():

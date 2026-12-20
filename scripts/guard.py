@@ -13,12 +13,12 @@ import sys
 from pathlib import Path
 
 import allow
-import targets
 import gates
 import isolate
 import notify
 import shellread
 import state as st
+import targets
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
 AT_COMMAND = r"(?:^|[;&|(\n]\s*|\b(?:then|do|sudo|exec|command|env)\s+)(?:\w+=\S*\s+)*"  # command position only: not text inside a quoted grep pattern

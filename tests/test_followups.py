@@ -1,9 +1,7 @@
 """Fleet follow-ups: own-branch-only pushes, merge_by, merge the base after a push, the hook-allow probe. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
-import os
 import subprocess
-import sys
 import unittest
 
 from test_auto import SCRIPTS, Fleet

@@ -34,3 +34,5 @@ Probe (`scripts/e2e_allow.py --run`): a lease push to a throwaway local origin, 
 It has been tested only against a stub `claude`; it has not been run against the real classifier.
 
 Open: guard.py still allows an agent's own-branch lease push (PR 19), although prompts and skills now leave it to the owner.
+
+The new code adds no `ty` or `ruff` finding (the ratchets in `sdlc.check.json`) and runs on 3.9, so it avoids `itertools.pairwise`.

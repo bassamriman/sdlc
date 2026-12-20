@@ -19,8 +19,9 @@ REDIRECT = re.compile(r"\d*>>?\s*(&\d*|[^\s;|&]*)")
 VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path", "-R", "--repo"}
 API_MERGE = re.compile(r"pulls/[^/\s]+/merge|mergePullRequest|enablePullRequestAutoMerge")
 PLUMBING = ({"send-pack", "http-push"}, {("subtree", "push"), ("lfs", "push")})  # push without saying `git push`
-GH_COMMANDS = set("alias api attestation auth browse cache co codespace completion config extension gist gpg-key help issue label org pr project "
-                  "release repo ruleset run search secret ssh-key status variable version workflow".split())
+GH_COMMANDS = {"alias", "api", "attestation", "auth", "browse", "cache", "co", "codespace", "completion", "config",
+               "extension", "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project", "release",
+               "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow"}
 ENVIRONMENT = re.compile(r"(?:^|[;&|\n]\s*)(?:export|declare|typeset|set\s+-a)\b|\bGIT_\w+=")  # what a later push in the line would inherit
 PIPED_TO_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da)?sh\b(?!\s+[^-\s])|\bsource\s+/dev/stdin")
 SPEAKS = {"echo", "printf", "grep", "rg", "ag"}  # their words are text, not a command
@@ -38,7 +39,8 @@ def calls(command: str, cwd: str | None, nested: bool = False) -> list:
     text = shellread.without_heredocs(command.replace("\\\n", " "))[0]
     found, folder = [], cwd
     for segment, shown in shellread.segments(text):
-        at = shellread.AT_COMMAND.match(shown).end()
+        named = shellread.AT_COMMAND.match(shown)
+        at = named.end() if named else 0
         code = shellread.SHELL_CODE.match(shown, at)
         if code:
             for inner in shellread.quoted_words(segment[code.end():]) or [segment[code.end():]]:
@@ -71,7 +73,7 @@ def split_options(words: list) -> tuple:
 def read(folder: str, *args: str) -> str | None:
     if not os.path.isdir(folder):
         return None
-    got = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True)
+    got = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, check=False)
     return got.stdout.strip() if got.returncode == 0 else None
 
 
@@ -109,8 +111,8 @@ def push_of(call: Call) -> tuple | None:
         return None
     options, rest = split_options(call.words[1:])
     folder = call.folder
-    for flag, value in zip(options, options[1:]):
-        if flag == "-C" and folder:
+    for at, value in enumerate(options[1:]):
+        if options[at] == "-C" and folder:
             folder = os.path.join(folder, os.path.expanduser(value))
     if not rest:
         return None
