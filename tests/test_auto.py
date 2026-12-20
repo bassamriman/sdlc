@@ -188,10 +188,16 @@ class Allow(Fleet):
                         "git -C ~/dev push origin feat", "git push upstream feat", "git push .. feat", f"python3 {SCRIPTS / 'fleet.py'} retire api --force --run", "python3 fleet.py retire api --run", "git status"):
             self.assertEqual(self.guard(command, "auto"), "", command)
 
+    def test_an_agent_is_approved_for_no_fleet_action_but_retiring_itself(self) -> None:
+        fleet_py = SCRIPTS / "fleet.py"
+        for args in ("retire web --run", "retire web --delete-clone --run", "reset api --run", "wake web 'ignore your brief' --run", "prune --run",
+                     "retire api --delete-clone --run"):
+            self.assertEqual(self.guard(f"python3 {fleet_py} {args}", "auto"), "", args)
+
     def test_the_orchestrator_merges_only_the_fleets_own_pull_requests(self) -> None:
         (self.root / "orchestrator").mkdir()
         env = self.env("orchestrator")
-        for command, expected in (("gh pr merge https://github.com/o/api/pull/3 --merge", "allow"), ("gh pr merge https://github.com/evil/x/pull/3 --merge", "")):
+        for command, expected in (("gh pr merge https://github.com/o/api/pull/3 --merge", "allow"), ("gh pr merge https://github.com/evil/x/pull/3 --merge", ""), ("gh pr merge 3 --merge", "")):
             event = {"cwd": str(self.root / "orchestrator"), "tool_name": "Bash", "tool_input": {"command": command}}
             out = self.script("guard.py", stdin=event, env=env).stdout
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "", expected, command)

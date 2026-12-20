@@ -107,14 +107,12 @@ def create_actions(args: list[str], refs: Refs) -> list[str] | None:
 
 
 def own_pull_request(words: list[str], cwd: str, refs: Refs) -> bool:
-    """An agent merges the PR of the branch it is on, its own; the orchestrator merges a PR of a repository in the fleet."""
+    """An agent merges the PR of the branch it is on, its own; the orchestrator merges a PR given by the URL of a repository in the fleet."""
     if refs.own:
         current = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True).stdout.strip()
         return not words and current == refs.own
     if os.environ.get("SDLC_AGENT_NAME") != "orchestrator" or len(words) != 1:
         return False
-    if words[0].isdigit():
-        return True
     found = re.fullmatch(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/\d+", words[0])
     agents = json.loads((Path(os.environ["SDLC_FLEET_ROOT"]) / ".sdlc" / "fleet.json").read_text())["agents"]
     slugs = {re.sub(r"\.git$", "", a["repo"]).replace(":", "/").split("github.com/")[-1] for a in agents if a.get("repo")}
@@ -140,7 +138,9 @@ def fleet_actions(words: list[str], cwd: str) -> list[str] | None:
     """The plugin's own fleet.py, never a file that only shares its name. The text of wake and fanout is free."""
     if len(words) < 3 or os.path.realpath(os.path.join(cwd, words[1])) != FLEET_PY or words[2] not in FLEET_VERBS or "--run" not in words[3:]:
         return None
-    verb, args = words[2], words[3:]
+    verb, args, me = words[2], words[3:], os.environ.get("SDLC_AGENT_NAME")
+    if me != "orchestrator" and (verb != "retire" or sorted(args) != sorted([str(me), "--run"])):
+        return None  # running the fleet is the orchestrator's; an agent only retires itself, as `/sdlc:pr done` does
     if verb not in ("wake", "fanout") and any(a not in ("--run", "--done", "--delete-clone") and (a.startswith("-") or not NAME.fullmatch(a)) for a in args):
         return None
     if verb == "retire":

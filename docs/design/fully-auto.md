@@ -65,4 +65,8 @@ Whether a PreToolUse `allow` is honoured ahead of the auto-mode classifier is no
 | `scripts/guard.py` `review_missing` | masking quotes hid `sh -c 'git switch x'`; `-Hother` was missed | fixed: only title and body text is masked; verified |
 | `scripts/gates.py` `live` | deleting fleet.json falls back to the pinned gates (the brief asks for that fallback) | deferred: the file is now protected from agent writes; inferred |
 | `scripts/guard.py` `confirmations` | a chained bare force-push under an `ask` fleet gate asks instead of denying (as before this change) | deferred: pre-existing |
+| `scripts/allow.py` `fleet_actions` | any agent was approved to retire, reset or wake another | fixed: orchestrator only, plus self-retire; verified |
+| `scripts/allow.py` `own_pull_request` | a bare PR number merges in whatever repo gh resolves | fixed: URL only for the orchestrator; verified |
+| `scripts/fleet_launch.py` `GATED_RULES` | the pinned `Bash(git push:*)` rules still approve pushes the hook gives no decision on, the base included | deferred: predates this change; needs the owner's call (drop the rules, or deny such pushes) |
+| `scripts/guard.py` `MOVES_HEAD` | `sh -c 'git switch x'`, `if git switch`, `timeout 9 git switch` hide a HEAD move from the review gate | deferred: predates this change |
 | hook `allow` | may not outrank the classifier | deferred: needs the live probe above; unverified |
