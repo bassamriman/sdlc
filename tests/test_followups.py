@@ -28,6 +28,25 @@ class PushTarget(Fleet):
                 self.assertEqual(decision, "deny", command)
                 self.assertIn("feat", reason)
 
+    def test_review_findings_are_refused(self) -> None:
+        for command in ("git push origin feat\ngit push origin main", "timeout 60 git push origin main", "env -i git push origin main",
+                        "/usr/bin/git push origin main", "nice git push origin main", "bash -c 'git push origin main'",
+                        "git --config-env=remote.origin.push=PU push origin feat", "git -c alias.p=push p origin main", "pushd .. && git push origin feat",
+                        "git config remote.origin.push refs/heads/feat:refs/heads/main && git push origin feat", "echo $(git push origin main)"):
+            self.assertEqual(self.guard(command, "default"), "deny", command)
+        for command in ("git config alias.p push", "git config remote.origin.push refs/heads/feat:refs/heads/main"):
+            self.git(*command.split()[1:])
+            self.assertEqual(self.guard("git p origin main" if "alias" in command else "git push origin feat"), "deny", command)
+
+    def test_text_that_only_mentions_a_push_is_not_one(self) -> None:
+        for command in ("echo git push origin main", "git log --grep push", "git commit -m 'git push origin main'",
+                        "cat > notes <<'EOF'\ngit push origin main\nEOF", "git status\ngit push origin feat"):
+            self.assertNotIn("publish remote", self.hook("guard.py", "Bash", {"command": command})[1], command)
+
+    def test_another_agents_worktree_is_not_the_own_clone(self) -> None:
+        self.git("worktree", "add", "-q", "-b", "web", str(self.tmp / "web"))
+        self.assertEqual(self.guard(f"git -C {self.tmp / 'web'} push origin HEAD:feat"), "deny")
+
     def test_its_own_branch_still_goes_through(self) -> None:
         for command in ("git push -u origin feat", "git push origin --delete feat"):
             self.assertEqual(self.guard(command, "auto"), "allow", command)
@@ -42,6 +61,13 @@ class PushTarget(Fleet):
     def test_the_orchestrator_is_not_an_agent(self) -> None:
         (self.root / "orchestrator").mkdir()
         self.assertNotEqual(self.guard("git push origin main", "default", self.env("orchestrator")), "deny")
+
+
+class NoFleetFile(Fleet):
+    def test_an_agent_without_fleet_json_neither_pushes_nor_merges(self) -> None:
+        (self.root / ".sdlc" / "fleet.json").unlink()
+        for command in ("git push origin feat", "gh pr merge --merge"):
+            self.assertEqual(self.guard(command, env=self.env(SDLC_GATES="push=auto,merge=auto")), "deny", command)
 
 
 class MergeBy(Fleet):
@@ -66,6 +92,13 @@ class MergeBy(Fleet):
         self.assertIn("merge your own PR", self.prompt())
         self.assertNotIn("draft PR", self.prompt())
 
+    def test_a_merge_anywhere_in_the_line_is_seen(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        self.fleet(autopilot=True, gates={"review": "off"})
+        for command in ("gh pr create --fill && gh pr merge --merge", "gh -R o/api pr merge 3", "timeout 9 gh pr merge --merge",
+                        "gh api -X PUT repos/o/api/pulls/3/merge", "sh -c 'gh pr merge --merge'"):
+            self.assertEqual(self.guard(command, "default"), "deny", command)
+
     def test_a_typo_and_an_explicit_orchestrator_tighten(self) -> None:
         for value in ("agnet", "orchestrator"):
             self.fleet(autopilot=True, merge_by=value)
@@ -89,10 +122,18 @@ class MergeAfterPush(Fleet):
         self.assertLess(skill.count("\n"), 30)
 
 
-STUB = """#!/bin/sh
-# stands in for claude: with MODE=honoured the push happens only when a hook settings file is passed
-case "$*" in *--settings*) hooked=1;; *) hooked=0;; esac
-if [ "$MODE" = always ] || { [ "$MODE" = honoured ] && [ $hooked = 1 ]; }; then git push -q --force origin probe; fi
+STUB = """#!/usr/bin/env python3
+# stands in for claude: asks the settings' hook about the command, then pushes as MODE says
+import json, os, subprocess, sys
+mode = os.environ["MODE"]
+if mode == "broken":
+    sys.exit(1)
+if mode != "absent":
+    hooks = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"]
+    command = sys.argv[-1].split("Bash tool: ")[1].split("\\n")[0]
+    out = subprocess.run(hooks[0]["command"], shell=True, input=json.dumps({"tool_input": {"command": command}}), capture_output=True, text=True).stdout
+    if mode == "always" or (mode == "honoured" and "allow" in out):
+        subprocess.run(command, shell=True, capture_output=True)
 """
 
 
@@ -102,7 +143,7 @@ class Probe(Fleet):
         return self.script("e2e_allow.py", *args, env=self.env(MODE=mode))
 
     def test_the_verdict_comes_from_what_reached_the_remote(self) -> None:
-        for mode, verdict, code in (("honoured", "HONOURED", 0), ("never", "NOT HONOURED", 1), ("always", "INCONCLUSIVE", 2)):
+        for mode, verdict, code in (("honoured", "HONOURED", 0), ("never", "NOT HONOURED", 1), ("always", "INCONCLUSIVE", 2), ("absent", "INCONCLUSIVE", 2), ("broken", "INCONCLUSIVE", 2)):
             out = self.probe(mode, "--run")
             self.assertEqual((out.stdout.split(":")[0], out.returncode), (verdict, code), out.stderr)
 

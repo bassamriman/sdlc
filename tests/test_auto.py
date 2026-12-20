@@ -74,8 +74,8 @@ class LiveGates(Fleet):
 
     def test_env_is_the_fallback_without_a_fleet_file(self) -> None:
         (self.root / ".sdlc" / "fleet.json").unlink()
-        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=ask")), "ask")
-        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=auto")), "")
+        self.assertEqual(self.guard("git branch -D old", env=self.env(SDLC_GATES="branch_delete=ask")), "ask")
+        self.assertEqual(self.guard("git branch -D old", env=self.env(SDLC_GATES="branch_delete=auto")), "")
 
     def test_an_unreadable_fleet_file_is_the_strictest(self) -> None:
         (self.root / ".sdlc" / "fleet.json").write_text("{half")

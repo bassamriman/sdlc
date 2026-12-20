@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import allow
+import targets
 import gates
 import notify
 import state as st
@@ -219,28 +220,6 @@ def fleet_gate(command: str) -> str | None:
     return {"prune": "cleanup", "cleanup": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
 
 
-def pushed_from(command: str, at: int, cwd: str) -> str:
-    """The folder the push at this position runs in: the hook's cwd moved by every cd before it."""
-    for moved in CD.finditer(command[:at]):
-        cwd = os.path.join(cwd, os.path.expanduser(moved.group(1).strip("\"'")))
-    return cwd
-
-
-def wrong_target(command: str, cwd: str) -> str | None:
-    if not gates.agent_session():
-        return None
-    found = (allow.push_target_problem(p.group(0), p.group("rest"), pushed_from(command, p.start(), cwd)) for p in PUSH.finditer(command))
-    return next((problem for problem in found if problem), None)
-
-
-def merge_not_mine(command: str) -> str | None:
-    pr = PR_ACTION.search(command)
-    if not pr or pr.group("verb") != "merge" or not gates.agent_session() or gates.live_merge_by() == "agent":
-        return None
-    return ("sdlc: the orchestrator merges in this fleet (merge_by in fleet.json): leave the PR ready, run "
-            f"python3 {Path(__file__).with_name('state.py')} status pr-open, and tell the orchestrator on the bus")
-
-
 def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     """The first gate set to ask that this command acts under, with the question to put; None when none does."""
     acting = fleet_gate(command)
@@ -273,7 +252,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
     if forced(command) and not (acting and gate[acting] == "ask"):
         return decide("deny", "sdlc: bare force-push denied; use --force-with-lease")
     push = PUSH.search(command)
-    problem = (push and allow.lease_problem(command, push.group("rest"), cwd)) or wrong_target(command, cwd) or merge_not_mine(command)
+    problem = (push and allow.lease_problem(command, push.group("rest"), cwd)) or targets.problem(command, cwd)
     if problem:
         return decide("deny", problem)
     asked = gate_asked(command, gate)

@@ -58,8 +58,6 @@ def live_merge_by() -> str:
     root = Path(os.environ["SDLC_FLEET_ROOT"])
     try:
         return merge_by(json.loads((root / ".sdlc" / "fleet.json").read_text()), root)
-    except FileNotFoundError:
-        return merge_by({}, root)
     except (OSError, ValueError, TypeError, AttributeError):
         return "orchestrator"
 

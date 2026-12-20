@@ -78,54 +78,6 @@ def push_actions(args: list[str], own: str) -> list[str] | None:
     return ["branch_delete"] if "--delete" in flags else ["push"]
 
 
-TARGET_FLAGS = PUSH_FLAGS | {"-d", "-v", "--verbose", "-n", "--dry-run", "--porcelain", "--progress"}  # none of these changes what is pushed where
-REDIRECT = re.compile(r"\d*>>?\s*(&\d*|[^\s;|&]*)")
-
-
-def push_target_problem(prefix: str, push_args: str, folder: str) -> str | None:
-    """Why a fleet agent's push is not `git push <publish remote> <own branch>` from its own clone; None when it is. A missing fleet.json has
-    no branch to hold anyone to; any other doubt refuses."""
-    root = Path(os.environ["SDLC_FLEET_ROOT"])
-    if not (root / ".sdlc" / "fleet.json").exists():
-        return None
-    from fleet_core import repo_dir
-
-    me = os.environ["SDLC_AGENT_NAME"]
-    try:
-        own = fleet_refs().own
-        agent = next((a for a in json.loads((root / ".sdlc" / "fleet.json").read_text())["agents"] if a.get("name") == me), None)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        return "sdlc: fleet.json cannot be read, so there is no own branch to hold this push to; tell the orchestrator"
-    if not own or not agent:
-        return f"sdlc: {me} has no branch of its own in fleet.json, so it pushes nothing; tell the orchestrator"
-    remote = publish_target()
-    problem = f"sdlc: a fleet agent pushes only its own branch to its publish remote. From your clone, on its own: git push {remote} {own}"
-    if re.search(r"(^|\s)(-c|--git-dir|--work-tree)[\s=]|\b(GIT_\w+|HOME|XDG_CONFIG_HOME)=", prefix):
-        return problem
-    for found in re.findall(r"""\s-C\s+("[^"]*"|'[^']*'|\S+)""", prefix):
-        folder = os.path.join(folder, os.path.expanduser(found.strip("\"'")))
-    if "$" in folder or "`" in folder or common_dir(folder) != common_dir(str(repo_dir(root, agent))):
-        return problem
-    line = push_args.replace("\\\n", " ").split("\n")[0]
-    try:
-        words = shlex.split(REDIRECT.sub(" ", line).rstrip(" )}"))
-    except ValueError:
-        return problem
-    flags = [w.split("=")[0] for w in words if w.startswith("-")]
-    targets = [w for w in words if not w.startswith("-")]
-    if any(f not in TARGET_FLAGS and not FORCING.fullmatch(f) for f in flags) or len(targets) != 2 or targets[0] != remote:
-        return problem
-    source, colon, destination = targets[1].partition(":")
-    destination = destination if colon else source
-    mine = (own, f"refs/heads/{own}")
-    return None if destination in mine and source in (*mine, "HEAD" if colon else own, "") else problem
-
-
-def common_dir(folder: str) -> str | None:
-    got = subprocess.run(["git", "-C", folder, "rev-parse", "--git-common-dir"], capture_output=True, text=True) if os.path.isdir(folder) else None
-    return os.path.realpath(os.path.join(folder, got.stdout.strip())) if got and got.returncode == 0 else None
-
-
 def git_actions(words: list[str], cwd: str, refs: Refs) -> list[str] | None:
     args, (own, base) = words[1:], refs
     if args[:1] == ["-C"] and len(args) > 2:

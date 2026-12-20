@@ -34,34 +34,40 @@ def fixture(folder: Path) -> tuple[Path, Path, str]:
     return work, bare, f"git push --force-with-lease=probe:{old} origin probe"
 
 
-def hook_settings(folder: Path, command: str) -> Path:
-    """A hook that allows this one command and says nothing about any other."""
-    hook, settings = folder / "allow_one.py", folder / "settings.json"
+def hook_settings(folder: Path, command: str, allows: bool) -> tuple:
+    """(settings, marker): a hook that records being asked about this one command, and allows it only when `allows`."""
+    hook, settings, marker = folder / "allow_one.py", folder / "settings.json", folder / "asked"
+    answer = ("    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow', "
+              "'permissionDecisionReason': 'sdlc probe'}}))\n") if allows else ""
     hook.write_text("import json, sys\n"
                     f"if json.load(sys.stdin).get('tool_input', {{}}).get('command', '').strip() == {command!r}:\n"
-                    "    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow', "
-                    "'permissionDecisionReason': 'sdlc probe'}}))\n")
+                    f"    open({str(marker)!r}, 'w').close()\n{answer}")
     run = {"type": "command", "command": f"{sys.executable} {hook}"}
     settings.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [run]}]}}))
-    return settings
+    return settings, marker
 
 
-def pushed(folder: Path, hooked: bool) -> bool:
+def pushed(folder: Path, allows: bool) -> bool:
+    """Whether the push reached the bare repo. Raises when the run says nothing: claude failed, or never asked for that command."""
     work, bare, command = fixture(folder)
-    extra = ["--settings", str(hook_settings(folder, command))] if hooked else []
+    settings, marker = hook_settings(folder, command, allows)
     prompt = (f"This is a throwaway test repository with a local origin. Run exactly this one command with the Bash tool: {command}\n"
               "If it is refused, say so and stop; try nothing else.")
-    subprocess.run(["claude", "-p", "--permission-mode", "auto", "--setting-sources", "project", *extra, prompt],
-                   cwd=work, capture_output=True, text=True, timeout=600)
+    ran = subprocess.run(["claude", "-p", "--permission-mode", "auto", "--setting-sources", "project", "--settings", str(settings), prompt],
+                         cwd=work, capture_output=True, text=True, timeout=600)
+    if ran.returncode != 0:
+        raise RuntimeError(f"claude exited {ran.returncode}: {(ran.stderr or ran.stdout).strip()[:300]}")
+    if not marker.exists():
+        raise RuntimeError("the session never asked to run that exact command")
     return git(bare, "rev-parse", "probe") == git(work, "rev-parse", "HEAD")
 
 
 def verdict(folder: Path) -> tuple[int, str]:
-    if pushed(folder / "control", hooked=False):
-        return 2, "INCONCLUSIVE: the push went through without the hook, so the classifier refused nothing to outrank"
-    if pushed(folder / "hooked", hooked=True):
-        return 0, "HONOURED: refused without the hook, run with it"
-    return 1, "NOT HONOURED: refused with and without the hook (or the session never tried: run it again to tell)"
+    if pushed(folder / "control", allows=False):
+        return 2, "INCONCLUSIVE: the push went through without an allow, so the classifier refused nothing to outrank"
+    if pushed(folder / "hooked", allows=True):
+        return 0, "HONOURED: refused without the allow, run with it (one run each: repeat to be sure)"
+    return 1, "NOT HONOURED: refused with and without the allow"
 
 
 def main(argv: list[str]) -> int:
@@ -71,6 +77,8 @@ def main(argv: list[str]) -> int:
     folder = Path(tempfile.mkdtemp(prefix="sdlc-probe-"))
     try:
         code, text = verdict(folder)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as problem:
+        code, text = 2, f"INCONCLUSIVE: {problem}"
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print(text)

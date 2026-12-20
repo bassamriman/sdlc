@@ -19,9 +19,12 @@ flowchart TD
 | `--all`, `--mirror`, `--tags`, `--repo` widen the target | flags are a whitelist |
 | `merge_by` misspelled | reads as orchestrator |
 | fleet.json unreadable | push and merge denied |
-| fleet.json missing | neither rule applies, as with the env gate fallback |
-| Remote URL rewritten by an earlier `git remote set-url` | not caught: the guard reads the command, not remote config |
-| `sh -c 'git push ...'` or a script | not caught, like the other gates |
+| fleet.json missing | push and merge denied to an agent |
+| Stored alias, `remote.<r>.push`, `pushurl` or `mirror` redirect a clean-looking push | read from the clone and refused; `git config`/`remote` in the same command too |
+| Remote URL rewritten by an earlier `git remote set-url` | not caught |
+| A push on a later line, behind a wrapper (`timeout`, `env`), by full path, or in another agent's worktree | read command by command (shellread); the worktree must be the agent's own |
+| `sh -c`, `eval`, `$(...)` | a push inside is refused |
+| A script file, or a program name held in a variable | not caught |
 
 Probe (`scripts/e2e_allow.py --run`): a lease push to a throwaway local origin, without and with an allowing hook. Verdict read from the bare repo.
 It has been tested only against a stub `claude`; it has not been run against the real classifier.
