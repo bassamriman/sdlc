@@ -19,6 +19,8 @@ import state as st
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
 NOT_STARTED = (126, 127)  # the shell could not execute the command
+# tests that never loaded did not run, so their count says nothing about the ratchet
+NOT_RUN = re.compile(r"Interrupted:|during collection|Failed to import test module|ImportError while importing")
 # how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
 SUMMARIES = (
     (r"^Found \d+ (?:errors?|diagnostics?)\b.*", r"Found (\d+)"),
@@ -33,11 +35,11 @@ def findings(text: str, pattern: str | None) -> int | None:
     if pattern:
         found = re.findall(pattern, text, re.MULTILINE)
         return int(found[-1]) if found else None
-    for line, number in SUMMARIES:
-        lines = re.findall(line, text, re.MULTILINE)
-        if lines:
-            return sum(map(int, re.findall(number, lines[-1])))
-    return None
+    matches = [(m.start(), m.group(0), number) for line, number in SUMMARIES for m in re.finditer(line, text, re.MULTILINE)]
+    if not matches:
+        return None
+    _, line, number = max(matches)  # the latest summary in the output is the tool's own; earlier ones may be printed by the code under test
+    return sum(map(int, re.findall(number, line)))
 
 
 def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, int | None]:
@@ -49,7 +51,7 @@ def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, in
         return "pass", tail, None
     if out.returncode in NOT_STARTED:
         return "missing", tail, None
-    count = findings(text, pattern)  # findings quote source, so with a count the text does not say what started
+    count = None if NOT_RUN.search(text) else findings(text, pattern)  # findings quote source, so with a count the text does not say what started
     return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
 
 

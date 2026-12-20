@@ -199,7 +199,7 @@ class Init(Repo):
         sys.path.insert(0, str(SCRIPTS))
         self.addCleanup(sys.path.remove, str(SCRIPTS))
         import init
-        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": self.data}), unittest.mock.patch.object(init, "settle_generic", lambda root, pack: pack):
+        with unittest.mock.patch.dict(os.environ, {**HERMETIC, "SDLC_DATA_DIR": self.data}, clear=True), unittest.mock.patch.object(init, "settle_generic", lambda root, pack: pack):
             return init.write_stack(self.dir, self.pack(**commands))
 
     def test_a_command_that_cannot_start_is_not_written_and_its_step_is_red(self) -> None:
@@ -221,6 +221,14 @@ class Init(Repo):
 
     def test_a_dirty_tree_is_not_the_base_so_nothing_is_ratcheted(self) -> None:
         (self.dir / "edited.py").write_text("x\n")
+        self.assertEqual(self.write(lint=findings(7))["ratchet"], {})
+
+    def test_a_branch_with_commits_over_the_base_is_not_the_base(self) -> None:
+        git = lambda *a: subprocess.run(["git", "-c", "user.email=t@t.t", "-c", "user.name=t", *a], cwd=self.dir, check=True, capture_output=True)
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        git("branch", "-M", "main")
+        git("checkout", "-q", "-b", "work")
+        git("commit", "-q", "--allow-empty", "-m", "mine")
         self.assertEqual(self.write(lint=findings(7))["ratchet"], {})
 
     def test_a_tool_installed_later_is_picked_up_by_the_next_init(self) -> None:
@@ -245,6 +253,30 @@ class ThisRepo(unittest.TestCase):
         self.assertTrue(all(found["commands"].get(name) for name in found["check"]))
         self.assertIn("/usr/bin/python3", found["commands"]["test39"])
         self.assertEqual(sorted(found["ratchet"]), ["lint", "types"])
+
+
+class ReviewFindings(Repo):
+    def test_a_run_that_could_not_load_its_tests_is_never_ratcheted(self) -> None:
+        for output in ("!!! Interrupted: 1 error during collection !!!\n1 error in 0.1s", "ImportError: Failed to import test module: t\nFAILED (errors=1)"):
+            self.assertEqual(self.lint(f"printf '%s\\n' '{output}'; exit 1", ratchet={"lint": 4}).returncode, 1, output)
+
+    def test_the_last_summary_line_of_the_output_is_the_one_counted(self) -> None:
+        out = self.lint("echo 'Found 0 errors'; echo '9 failed in 0.1s'; exit 1", ratchet={"lint": 4})
+        self.assertEqual(out.returncode, 1, out.stdout)
+
+    def test_a_count_regex_needs_exactly_one_group(self) -> None:
+        for pattern in (r"bad: \d+", r"(bad): (\d+)", "("):
+            out = self.lint("true", count={"lint": pattern})
+            self.assertEqual(out.returncode, 2, pattern + out.stdout + out.stderr)
+
+
+class ReviewDenials(Protected):
+    def test_guard_denies_the_other_ways_to_write(self) -> None:
+        for command in (
+            "bash -c 'echo {} > sdlc.check.json'", 'sh -c "rm .sdlc/stack.json"', "eval 'echo x > sdlc.check.json'",
+            "git checkout origin/main -- sdlc.check.json", "git restore --source=HEAD~3 sdlc.check.json", "dd if=x of=sdlc.check.json",
+        ):
+            self.assertTrue(self.denied(command), command)
 
 
 if __name__ == "__main__":

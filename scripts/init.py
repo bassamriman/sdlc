@@ -39,10 +39,16 @@ def first_startable(root, command: str) -> tuple[str, str, int | None]:
     return command, "missing", None
 
 
+def on_base(root) -> bool:
+    """No uncommitted change and no commit over the base; a repo with no known base is judged by its changes alone."""
+    base = st.base_ref(root)
+    return not st.changed_paths(root) and (base is None or base[1] == st.head_sha(str(root)))
+
+
 def probe(root, stack: dict, candidates: dict) -> dict:
     """Run each candidate on the tree as it is. One that cannot start is not written (its step is listed as unavailable, and
     check holds it red); one red on the untouched base is ratcheted at its count."""
-    untouched = not st.changed_paths(root)  # findings in edited files are the session's own, never a baseline
+    untouched = on_base(root)  # findings in the session's own edits or commits are never a baseline
     commands, ratchet, unavailable = dict(stack.get("commands", {})), dict(stack.get("ratchet", {})), {}
     with check.check_slot():
         for name, candidate in candidates.items():

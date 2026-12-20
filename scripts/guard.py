@@ -150,7 +150,12 @@ def shell_writes(name: str) -> str:
     target = rf"""["']?(?:{name})(?![\w.-])["']?"""
     return (rf"(?:>>?\|?|\btee\b(?:\s+-a)?)\s*{target}"
             rf"|\b(?:rm|mv|truncate|sed\s+-i|perl\s+-p?i)\b[^;&|\n]*?{target}"
-            rf"|\b(?:cp|install|ln)\b[^;&|\n]*\s{target}\s*(?:[;&|\n]|$)")
+            rf"|\b(?:cp|install|ln)\b[^;&|\n]*\s{target}\s*(?:[;&|\n]|$)"
+            rf"|\bgit\b[^;&|\n]*?\s(?:checkout|restore)\b[^;&|\n]*?{target}"
+            rf"|\bof={target}")
+
+
+SHELL_BODY = re.compile(r"""(?:\b(?:ba|z|da)?sh(?:\s+-\w+)*\s+-\w*c|\beval)\s+(["'])(.*?)\1""", re.DOTALL)  # a quoted string a shell will run
 
 
 def writes_definition(command: str) -> bool:
@@ -158,6 +163,7 @@ def writes_definition(command: str) -> bool:
     shown = isolate.without_heredoc_bodies(command)
     names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in shown else [])
     unquoted = isolate.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), shown)
+    unquoted = "\n".join([unquoted] + [body for _, body in SHELL_BODY.findall(shown)])
     code = CODE_WRITE.search(shown)
     body = shown[code.end():] if code else ""
     return any(re.search(shell_writes(n), unquoted) or bool(re.search(n, body) and WRITE_SIGN.search(body)) for n in names)

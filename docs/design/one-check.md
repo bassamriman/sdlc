@@ -95,3 +95,15 @@ Steps: `test`, `test39` (`/usr/bin/python3` when present), `typecheck` (`claude 
 |---|---|---|
 | Other merges can raise a count before this lands | sdlc.check.json | re-measure at the last rebase |
 | `uvx` needs the network the first time | sdlc.check.json | accepted |
+
+## Review fixes
+
+| Pitfall | Where | State |
+|---|---|---|
+| A suite that failed to load counted as one finding and passed the ratchet | check.py NOT_RUN | fixed |
+| A summary line printed by the code under test outranked the tool's | check.py findings | fixed: the latest summary wins |
+| `sh -c`, `eval`, `git checkout/restore`, `dd of=` rewrote the definition | guard.py writes_definition | fixed |
+| A branch's own committed failures became the ratchet | init.py on_base | fixed |
+| A bad `count` regex crashed check | state.py definition | fixed: the gate stops with a message |
+| A ratcheted test step stays green if tests are deleted | check.py | deferred: only findings are counted; the diff shows it |
+| Read-only interpreter snippets that also write elsewhere are denied | guard.py | deferred: fails closed |

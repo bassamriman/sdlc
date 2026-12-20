@@ -48,6 +48,13 @@ def definition_file(r: Path) -> Path:
     return tracked if tracked.exists() else r / ".sdlc" / "stack.json"
 
 
+def one_group(pattern: object) -> bool:
+    try:
+        return isinstance(pattern, str) and re.compile(pattern).groups == 1
+    except re.error:
+        return False
+
+
 def definition(r: Path) -> dict | str:
     """The check definition, or the line to print when it cannot be used."""
     target = definition_file(r)
@@ -60,7 +67,8 @@ def definition(r: Path) -> dict | str:
     except (OSError, ValueError) as exc:
         return f"malformed {name} ({exc}): {fix}"
     shaped = isinstance(found, dict) and isinstance(found.get("check", []), list) and all(isinstance(found.get(k, {}), dict) for k in ("commands", "ratchet", "count"))
-    return found if shaped else f"malformed {name} (check is a list; commands, ratchet and count are objects): {fix}"
+    shaped = shaped and isinstance(found.get("unavailable", {}), dict) and all(one_group(p) for p in found.get("count", {}).values())
+    return found if shaped else f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"
 
 
 DEFINING = ("check", "commands", "ratchet", "count", "budgets", "perf_timeout_s", "mode", "unavailable")  # the keys that change what "green" means
