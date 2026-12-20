@@ -14,7 +14,6 @@ FLEET_PY = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file_
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 SHELL_SYNTAX = re.compile(r"[;&|<>(){}\\*?\[\]~]")  # unquoted, these chain, redirect or expand: not one plain command
 NAME = re.compile(r"[\w.-]+")
-LEASE = re.compile(r"--force-with-lease=([^:=]+):([0-9a-f]{7,64})")
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "--delete"}
 CREATE_VALUES = {"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "file", "-F": "file",
                  "--base": "base", "-B": "base", "--head": "head", "-H": "head"}
@@ -67,13 +66,10 @@ def publish_target() -> str:
 
 
 def push_actions(args: list[str], own: str) -> list[str] | None:
-    """`git push [-u] [--force-with-lease=<own>:<sha>] <remote> <own>`, or `git push <remote> --delete <own>`."""
+    """`git push [-u] <remote> <own>`, or `git push <remote> --delete <own>`. No forced push is ever approved."""
     flags = [a for a in args if a.startswith("-")]
     words = [a for a in args if not a.startswith("-")]
-    leases = [LEASE.fullmatch(f) for f in flags if f not in PUSH_FLAGS]
-    if any(not found or found.group(1) != own for found in leases):
-        return None
-    if len(words) != 2 or words != [publish_target(), own]:
+    if any(f not in PUSH_FLAGS for f in flags) or words != [publish_target(), own]:
         return None
     return ["branch_delete"] if "--delete" in flags else ["push"]
 
@@ -160,7 +156,6 @@ def actions(command: str, cwd: str) -> list[str] | None:
     return gh_actions(words, cwd, fleet_refs()) if words[0] == "gh" else None
 
 
-LEASE_FORM = "git push --force-with-lease={own}:<sha of origin/{own} before the rebase> <remote> {own}"
 FORCING = re.compile(r"--fo[a-z-]*(=.*)?")  # git accepts any unambiguous prefix of a long option
 
 
@@ -172,14 +167,12 @@ def forcing(push_args: str) -> bool:
     return any(FORCING.fullmatch(w) for w in words)
 
 
-def lease_problem(command: str, push_args: str, cwd: str) -> str | None:
-    """Why this forced push is not the sanctioned one: an agent may rewrite its own fleet branch, and no session without one rewrites anything."""
+def lease_problem(push_args: str) -> str | None:
+    """Why no fleet session forces a push, lease or not, and what to do instead. Outside a fleet the push gate asks the human."""
     if not os.environ.get("SDLC_FLEET_ROOT") or not forcing(push_args):
         return None
-    own = fleet_refs().own
+    own, base = fleet_refs()
     if not own:
         return "sdlc: a session with no fleet branch of its own never force-pushes, with or without a lease"
-    if actions(command, cwd) == ["push"] and LEASE.search(command):
-        return None
-    return (f"sdlc: after a push, merge the base into {own} and push without force (never rebase a pushed branch). The only force push "
-            f"that passes here is, on its own: {LEASE_FORM.format(own=own)}")
+    return (f"sdlc: no force push here, with or without a lease. Next: git merge origin/{base}, then push normally: "
+            f"git push {publish_target()} {own}")

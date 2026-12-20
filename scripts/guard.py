@@ -155,7 +155,18 @@ def only_reads_the_hook(command: str) -> bool:
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
-def forges_record(command: str) -> bool:
+# a state.json with no folder of its own in front: a search, a join or a bare open can all reach the record by it
+BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+")
+
+
+def names_record(command: str, body: str, cwd: str) -> bool:
+    """Whether code that writes may be writing the record. Only a name that is plainly the project's own (data/state.json, game_state.json) is not."""
+    if ".sdlc" in command or ".sdlc" in cwd:
+        return bool(re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body))
+    return bool(BARE_RECORD.search(body))
+
+
+def forges_record(command: str, cwd: str = "") -> bool:
     """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
     code = CODE_WRITE.search(command)
@@ -163,7 +174,7 @@ def forges_record(command: str) -> bool:
     runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
     if code and "fleet.json" in body and WRITE_SIGN.search(body):
         return True  # the live gates: an agent does not write what it is gated by
-    return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
+    return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (names_record(command, body, cwd) and WRITE_SIGN.search(body))))
 
 
 DEFINITION_PATH = r"""(?:[^\s;&|<>"']*/)?(?:sdlc\.check\.json|\.sdlc/stack\.json)"""
@@ -290,9 +301,9 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
     """Human gates, from fleet.json or SDLC_GATES; the bare force-push denial never relaxes."""
     gate, acting = gates.current(), fleet_gate(command)
     if forced(command) and not (acting and gate[acting] == "ask"):
-        return decide("deny", "sdlc: bare force-push denied; use --force-with-lease")
-    push = PUSH.search(command)
-    problem = (push and allow.lease_problem(command, push.group("rest"), cwd)) or targets.problem(command, cwd)
+        return decide("deny", allow.lease_problem("--force") or "sdlc: bare force-push denied; use --force-with-lease")
+    leased = next(filter(None, (allow.lease_problem(p.group("rest")) for p in PUSH.finditer(command))), None)
+    problem = leased or targets.problem(command, cwd)
     if problem:
         return decide("deny", problem)
     asked = gate_asked(command, gate)
@@ -306,14 +317,14 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command)):
+    if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
         return 0
     if commit_blocked(command, event.get("cwd")):
         print("sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit.", file=sys.stderr)
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
-    if forges_record(command):
+    if forges_record(command, event.get("cwd") or ""):
         decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
         return 0
     if os.environ.get("SDLC_AGENT_NAME") and writes_definition(command):
