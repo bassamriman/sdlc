@@ -180,6 +180,48 @@ def set_status(args: list[str]) -> int:
     return 0
 
 
+CONTEXT_LINES = {"branch": "Branch", "base": "Base", "pr": "PR", "uncommitted": "Uncommitted", "next": "Next"}
+CONTEXT_SECTIONS = {"progress": "Progress", "decisions": "Decisions", "references": "References", "open-questions": "Open questions"}
+NEW_CONTEXT = "# Saved context\n**Status**: not-started\n"
+
+
+def with_line(text: str, key: str, value: str) -> str:
+    """Replace one `**Key**: value`, leaving any field that shares its line; add it above the sections when absent."""
+    found = re.search(rf"(\*\*{key}\*\*:?[ \t]*)[^\n]*?(?=[ \t]+\*\*|[ \t]*$)", text, re.M)
+    if found:
+        return text[:found.end(1)] + value + text[found.end():]
+    head, mark, rest = text.partition("\n## ")
+    return head.rstrip("\n") + f"\n**{key}**: {value}\n" + mark + rest
+
+
+def with_section(text: str, title: str, body: str) -> str:
+    block = f"## {title}\n{body.strip()}\n"
+    found = re.search(rf"^## {title}[ \t]*\n.*?(?=^## |\Z)", text, re.M | re.S)
+    if found:
+        return text[:found.start()] + block + text[found.end():]
+    return text.rstrip("\n") + "\n" + block
+
+
+def set_context(args: list[str]) -> int:
+    """`context set <field> <value|->`: rewrite one field of .sdlc/context.md, so a save needs no hand-written file."""
+    field, words = (args[1], args[2:]) if len(args) > 2 and args[0] == "set" else ("", [])
+    value = sys.stdin.read() if words == ["-"] else " ".join(words)
+    if field == "status":
+        return set_status([value])
+    if field not in CONTEXT_LINES and field not in CONTEXT_SECTIONS:
+        print(f"usage: state.py context set status|{'|'.join([*CONTEXT_LINES, *CONTEXT_SECTIONS])} <value|->", file=sys.stderr)
+        return 2
+    file = root() / ".sdlc" / "context.md"
+    text = file.read_text() if file.exists() else NEW_CONTEXT
+    one_line = " ".join(value.split())
+    updated = with_line(text, CONTEXT_LINES[field], one_line) if field in CONTEXT_LINES else with_section(text, CONTEXT_SECTIONS[field], value)
+    file.parent.mkdir(exist_ok=True)
+    exclude_from_git(file.parent.parent)
+    file.write_text(updated)
+    print(f"{field} saved")
+    return 0
+
+
 TRANSITIONS = {
     "start": lambda s, a: {**s, "started": time.time(), "budget_min": int(a[0]), "phase": "orient"},
     "stop": lambda s, a: {k: v for k, v in s.items() if k not in TIMEBOX_KEYS},
@@ -216,6 +258,8 @@ def main(argv: list[str]) -> int:
         return phase_hook()
     if cmd == "status":
         return set_status(args)
+    if cmd == "context":
+        return set_context(args)
     state = load()
     if cmd in TRANSITIONS:
         save(TRANSITIONS[cmd](state, args))

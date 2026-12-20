@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
 from __future__ import annotations
 
 import json
@@ -15,6 +15,7 @@ from pathlib import Path
 
 import bus  # noqa: F401
 import gates  # noqa: F401
+import trust
 from fleet_core import (  # noqa: F401
     EXISTS, PERMISSION_MODES, PR_URL, RUNNING, SHARED, STARTED, _load, _merged_marker, _store, active, agent_env, classify, deps,
     find_root, gh_out, held, held_file, known_agent, launched_file, load_fleet, merged_on_github, model_flags, parked, pr_is_open,
@@ -72,6 +73,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return rename(root, args)
     if cmd == "retire":
         return retire(root, args)
+    if cmd == "trust":
+        return trust.command(root, args)
     if cmd == "ide":
         return ide(root, args)
     if cmd == "agents":

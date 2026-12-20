@@ -28,4 +28,4 @@ One clone and one named background session per agent; waves from start and merge
 ## Known limits
 - Skill auto-triggering and `SendMessage` as a sole channel are untested; the bus and the resume are the reliable paths.
 - The agent view may drop finished sessions from its listing; the fleet keeps session ids by name and resumes them regardless.
-- Trust records and bulk session removal are the human's actions (the `cd <clone> && claude` lines `fleet init` prints as `trust_once`, and `python3 scripts/fleet.py prune --run` from a shell).
+- Trust and bulk session removal are the human's actions (`fleet.py trust --run` once per fleet, or the `cd <clone> && claude` lines `fleet init` prints as `trust_once`, and `python3 scripts/fleet.py prune --run` from a shell).

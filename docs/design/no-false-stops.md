@@ -1,6 +1,6 @@
 # No false stops
 
-Phase 2 of the round 6 plan. The isolation hook stops a fleet agent only on a real write,.
+Phase 2 of the round 6 plan. The isolation hook stops a fleet agent only on a real write, the plugin's own saves stop prompting, and trust is asked for once per fleet.
 
 ## Flow: one Bash command through isolate.py
 
@@ -34,12 +34,32 @@ flowchart LR
   C -- no --> Q[ask]
 ```
 
+## State and flow: trust
+
+```mermaid
+stateDiagram-v2
+  [*] --> Untrusted
+  Untrusted --> Trusted: owner runs fleet.py trust --run (fleet sessions are refused)
+  Trusted --> Trusted: init clones, plugin marks the clone in .claude.json
+  Untrusted --> Untrusted: launch refused with the report, nothing recorded as launched
+```
+
+## API
+
+- `fleet.py trust [--run]`: dry run prints `would_trust` and `file`; `--run` prints `trusted`. Exit 2: gate off, or .claude.json unreadable (left as it is).
+- `fleet.py launch <agent> --run`: exit 3 when the clone is untrusted.
+- `state.py context set <field> <value|->`: exit 2 on an unknown field or status, nothing written.
+- Gate `trust`: `ask` (default) or `off`.
+
 ## Pitfalls
 
 | Hazard | Where | Status |
 |---|---|---|
 | Masking hides a command another shell runs | `scripts/isolate.py` command_targets | fixed: sh/bash/zsh -c, eval, ssh, $(...) and backticks are still judged; verified by test |
+| Replacing Claude Code's .claude.json | `scripts/trust.py` write_atomically | fixed: atomic replace, unparseable file never written; verified by test |
+| Claude Code writes .claude.json between our read and replace | `scripts/trust.py` mark | deferred: no lock is shared with Claude Code; a lost mark shows as a launch refusal; inferred |
 | A subshell `cd` moved later targets out of sight | `scripts/isolate.py` CD | fixed: only a bare cd moves; verified by test |
 | Quoted parentheses made substitutions recurse exponentially | `scripts/shellread.py` closing_paren | fixed: quote-aware, outermost only; verified by test |
 | A launcher or quoted shell string not on the list hides a write | `scripts/shellread.py` AT_COMMAND, SHELL_CODE | deferred: the lists are finite; the ones review found are covered |
+| A session gives itself trust | `scripts/isolate.py` grants_trust, `scripts/trust.py` | fixed for the direct, shell and module routes; a hook reading text cannot close every route |
 | Code that builds a path at run time evades the hook | `scripts/isolate.py` writes_protected | deferred: the hook reads text, it is not a sandbox; inferred |

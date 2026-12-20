@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import bus
 import merges
+import trust
 import os
 import subprocess
 import sys
@@ -41,8 +42,12 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
     for name in started:
-        command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
-        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        agent = next(a for a in fleet["agents"] if a["name"] == name)
+        command = launch_command(root, agent, fleet)
+        untrusted = run and trust.refusal(repo_dir(root, agent))
+        if untrusted:
+            print(f"{name} {untrusted}", file=sys.stderr)
+        elif run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
     _store(path, sorted(launched | set(ran)))
     if ran:
