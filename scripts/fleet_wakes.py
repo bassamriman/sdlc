@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from fleet_core import _load, _store, deps, load_fleet, read_status, repo_dir
+from fleet_core import _load, _store, deps, load_fleet, read_status, repo_dir, saved_status
 
 
 RING_GRACE = 180
@@ -75,6 +75,16 @@ def keys_of(reasons: list) -> list[str]:
 def agent_head(root: Path, name: str) -> str:
     agent = next((a for a in load_fleet(root)["agents"] if a["name"] == name), None)
     return head(repo_dir(root, agent)) if agent else ""
+
+
+def done_reasons(root: Path, name: str) -> list[str]:
+    """What a finished agent still owes: unread messages, and /sdlc:pr done when its own saved line does not say done."""
+    agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
+    key = unread_key(root, name)
+    reasons = [Reason("you have unread fleet messages", key)] if key else []
+    if not saved_status(repo_dir(root, agent)).startswith("done"):
+        reasons.append(Reason("your PR merged: run /sdlc:pr done", f"landed:{read_status(root, agent)['pr']}"))
+    return reasons
 
 
 def _used(entry: dict | None, state: str) -> bool:

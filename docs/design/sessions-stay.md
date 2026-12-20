@@ -56,7 +56,7 @@ replied; its process id was the same before and after.
 | Pitfall | Where | State |
 |---|---|---|
 | a waiting session was stopped, dropping its prompt | `session_state` | fixed, verified by test |
-| the sender ignores the SendMessage line, or the message is held | `fleet_wakes.ring` | deferred: the fallback needs a later wake; the watcher retry for it is not built yet |
+| the sender ignores the SendMessage line, or the message is held | `fleet_wakes.ring` | fixed: the watcher retries owed wakes (slice 5), verified by test |
 
 ## Slice 4: a merged PR reads as done
 A blocked or in-progress agent reads as done when its own PR (hook record or `**PR**` line) merged and its clone holds
@@ -75,3 +75,34 @@ flowchart TD
 |---|---|---|
 | a dependency's URL in context.md marked a working agent done | `own_pr` | fixed, verified by test |
 | follow-up work after a merge read as done | `nothing_newer` | fixed, verified by test |
+
+## Slice 5: owed wakes, alarms, resting
+
+```mermaid
+sequenceDiagram
+  participant W as watcher (60 s)
+  participant L as ledger
+  participant A as agent or orchestrator
+  W->>L: every running and done agent's reasons
+  alt key unused (busy last time, or ring older than 180 s)
+    W->>A: wake
+  else used
+    L-->>W: no-op
+  end
+  W->>W: waiting on a human over 10 min, orchestrator included: tell the owner
+```
+
+A done agent that never saved done is woken once to run `/sdlc:pr done`. A session with no process shows as `resting`.
+
+| Pitfall | Where | State |
+|---|---|---|
+| a crash and Claude Code retiring an idle session look alike | `agent_row` | deferred: both resume on the next wake, deaths are in telemetry, inferred |
+| the watcher calls `gh` for pr-open agents more often | `retry_owed` | deferred: once a minute per such agent, inferred |
+
+## Upstream ask to Claude Code
+1. **Send text to an idle background session from the shell** (`claude send <id> "<text>"`), starting a turn in the same process.
+2. Failing that, **resume in place**: `claude --resume <id> --bg` on a live idle session continues it instead of forking a copy.
+3. Keep a retired idle session listed with its name, marked as resting, and tell a hook when the daemon retires it.
+
+Why: today a script can only stop and resume, which drops whatever the process held; `SendMessage` works but needs a Claude
+session to call it and the receiver can hold or refuse it.

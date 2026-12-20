@@ -108,6 +108,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
         if reasons and state in RECOVERABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
             woken.append(name)
+    for name in (n for n in current.get("done", []) if n not in gone):
+        reasons = fleet_wakes.done_reasons(root, name)
+        text = "Fleet orchestrator: " + "; ".join(reasons) + "."
+        if reasons and session_state(root, name) in RECOVERABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+            woken.append(name)
     return woken, stalled
 
 

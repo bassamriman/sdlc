@@ -217,5 +217,41 @@ class MergedReadsDone(unittest.TestCase):
         self.assertEqual(self.status("blocked", context=f"waiting on {PR}\n"), "blocked")
 
 
+class WatcherRetries(unittest.TestCase):
+    def tick(self, root, rows):
+        with fleetpatch.patch("listed_sessions", return_value=rows), fleetpatch.patch("alive", return_value=True), \
+                fleetpatch.patch("base_sha", return_value=None), fleetpatch.patch("merged_on_github", return_value=True), \
+                fleetpatch.patch("wake_now", return_value=True) as wake:
+            last = fleet.watch_signature(root)
+            fleet.watch_tick(root, last, False)
+        return [(c.args[1], c.args[3] if len(c.args) > 3 else []) for c in wake.call_args_list]
+
+    def test_owed_wakes_are_retried_on_a_quiet_tick(self) -> None:
+        root = agent_root("in-progress")
+        bus.send((root, "orchestrator"), "api", "still unread")
+        self.assertEqual([name for name, _ in self.tick(root, [row()])], ["api"])
+        orchestrator = make_root()
+        bus.send((orchestrator, "api"), "orchestrator", "report")
+        idle = {**row(), "sessionId": "bbbbbbbb-1", "name": "sdlc/epic/orchestrator"}
+        self.assertIn("orchestrator", [name for name, _ in self.tick(orchestrator, [idle])])
+
+    def test_a_merged_agent_that_never_saved_done_is_told_to_finish(self) -> None:
+        root = agent_root("pr-open")
+        (clone_dir(root) / "context.md").write_text(f"**Status**: pr-open\n**PR**: {PR}\n")
+        self.assertEqual(self.tick(root, [row()]), [("api", [f"landed:{PR}"])])
+        self.assertEqual(self.tick(agent_root("done"), [row()]), [])
+
+    def test_the_orchestrator_waiting_on_a_human_raises_the_alarm(self) -> None:
+        root = make_root()
+        waiting = {**row("waiting"), "name": "sdlc/epic/orchestrator", "waitingFor": "permission"}
+        with fleetpatch.patch("quiet_seconds", return_value=fleet.STALL_SECONDS + 1), fleetpatch.patch("tell_owner") as told:
+            self.assertEqual(fleet.stall_alarms(root, [waiting]), ["orchestrator"])
+        told.assert_called_once()
+
+    def test_a_session_with_no_process_shows_as_resting(self) -> None:
+        with fleetpatch.patch("listed_sessions", return_value=[row(pid=None)]):
+            self.assertIn("resting", fleet.agents_table(make_root()))
+
+
 if __name__ == "__main__":
     unittest.main()

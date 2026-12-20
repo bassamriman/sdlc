@@ -44,7 +44,9 @@ def agent_row(root: Path, name: str, status: dict, listing: list[dict]) -> list[
     """One table line: the session is found by its recorded id, so a retitled one still reads as its agent."""
     row = row_of(listing, session_id(root, name, listing))
     label = status.get("status", "-") + (" (paused)" if name in held(root) else "") + (" (retired)" if name in retired(root) else "")
-    return [name, label, session_state(root, name, listing), ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
+    state = session_state(root, name, listing)
+    shown = "resting" if state == "stopped" else state  # no process (Claude Code retires idle ones): the next wake resumes it
+    return [name, label, shown, ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
 
 
 def agents_table(root: Path) -> str:
