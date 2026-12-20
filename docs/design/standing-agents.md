@@ -10,3 +10,6 @@ A `standing` array in `fleet.json` sits beside `agents`. Code that walks `agents
 
 - `jsonl`: generic rows, or the plugin's feedback log, where resolved entries are skipped and `about` is not a target key.
 - `supabase-sql`: the configured select runs through `psql`, wrapped in `row_to_json`, capped at 5000 rows, so the query should return the newest first. The session is read-only with a statement and connect timeout whatever the role allows. Admin roles (`postgres`, `supabase_admin`, `service_role`), an unset variable and a missing `psql` are refusals that name the fix. The connection string reaches `psql` as `PG*` variables; `psql` errors are reported by exit code only.
+
+## Ledger and dedupe
+`<root>/.sdlc/standing/<name>/ledger.json` maps report id to state (`seen`, `triaged`, `working`, `pr-open`, `merged`, `closed`, `proposed`) and the report's fields. Layers: a known id is never added again; an id named `Report: <id>` in an open PR labelled `standing:<name>` is `pr-open`; a report with the target key or fingerprint of a live one is `closed` with `duplicate_of`. If `gh` cannot list PRs, or the ledger is unreadable, the poll stops and nothing is triaged.
