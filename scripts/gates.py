@@ -41,6 +41,27 @@ def current() -> dict:
     return parse(os.environ.get("SDLC_GATES", "")) if found is None else found
 
 
+def agent_session() -> bool:
+    """A fleet agent, not the orchestrator."""
+    return bool(os.environ.get("SDLC_FLEET_ROOT")) and os.environ.get("SDLC_AGENT_NAME") not in (None, "", "orchestrator")
+
+
+def merge_by(fleet: dict, root: Path) -> str:
+    """Who merges an agent's PR. Unset: the orchestrator when the fleet has one, else the agent; any other word than agent is the orchestrator."""
+    chosen = fleet.get("merge_by")
+    if chosen is None and not (root / "orchestrator").is_dir():
+        return "agent"
+    return "agent" if chosen == "agent" else "orchestrator"
+
+
+def live_merge_by() -> str:
+    root = Path(os.environ["SDLC_FLEET_ROOT"])
+    try:
+        return merge_by(json.loads((root / ".sdlc" / "fleet.json").read_text()), root)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "orchestrator"
+
+
 def current_of(fleet: dict) -> dict:
     return parse(encode(fleet))
 

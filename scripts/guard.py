@@ -18,6 +18,7 @@ import isolate
 import notify
 import shellread
 import state as st
+import targets
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
 AT_COMMAND = r"(?:^|[;&|(\n]\s*|\b(?:then|do|sudo|exec|command|env)\s+)(?:\w+=\S*\s+)*"  # command position only: not text inside a quoted grep pattern
@@ -291,7 +292,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
     if forced(command) and not (acting and gate[acting] == "ask"):
         return decide("deny", "sdlc: bare force-push denied; use --force-with-lease")
     push = PUSH.search(command)
-    problem = push and allow.lease_problem(command, push.group("rest"), cwd)
+    problem = (push and allow.lease_problem(command, push.group("rest"), cwd)) or targets.problem(command, cwd)
     if problem:
         return decide("deny", problem)
     asked = gate_asked(command, gate)

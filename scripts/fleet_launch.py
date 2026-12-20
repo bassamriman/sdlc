@@ -36,9 +36,13 @@ def start_contract(root: Path, agent: dict, fleet: dict) -> str:
             "once it merges; otherwise build against the PR's contract and the artifact it publishes.")
 
 
-def merge_rule(fleet: dict) -> str:
-    """The merge gate, said in words, so an agent neither guesses nor refuses."""
-    if gates.parse(gates.encode(fleet))["merge"] == "auto":
+def self_merges(root: Path, fleet: dict) -> bool:
+    return gates.merge_by(fleet, root) == "agent" and gates.parse(gates.encode(fleet))["merge"] == "auto"
+
+
+def merge_rule(root: Path, fleet: dict) -> str:
+    """Who merges, said in words, so an agent neither guesses nor refuses."""
+    if self_merges(root, fleet):
         return "Merge rule: once your check is green and the /sdlc:wrap review is done, merge your own PR with gh pr merge --merge without asking."
     return "Merge rule: Do not merge your PR; when check is green and the wrap review is done, save Status pr-open and tell the orchestrator on the bus: the human or orchestrator merges."
 
@@ -53,15 +57,17 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     target = f"the remote named {where[0]} ({where[1]}; origin is the local checkout)" if where else "origin"
     remote, branch = where[0] if where else "origin", agent["branch"]
     alone = (f"Run each gated action (git push, gh pr create, gh pr merge, branch delete) on its own as one command, with git -C {shlex.quote(str(repo))} "
-             f"and no cd prefix, so the gate can approve it. The one force push allowed is after a rebase onto a moved base: git push --force-with-lease={branch}:<sha of "
-             f"{remote}/{branch} before the rebase> {remote} {branch}; if it is refused, merge {base} into your branch and push normally.")
+             f"and no cd prefix, so the gate can approve it. Push only {branch}, only to {remote}. After a push, merge the base in (git merge origin/{base}) and "
+             f"push normally: never rebase a pushed branch; a lease push is a last resort the owner runs.")
+    ready = self_merges(root, fleet) or gates.merge_by(fleet, root) == "orchestrator"  # whoever merges it, a draft cannot be merged
+    pr = "a ready PR (/sdlc:pr open, then gh pr ready)" if ready else "the draft PR with /sdlc:pr open"
     if gates.parse(gates.encode(fleet))["push"] == "auto":
-        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {remote} {branch}; never force-push except as said below. {work} "
-                "When every slice is done, run /sdlc:wrap, then open the draft PR with /sdlc:pr open. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
+        push = (f"Pushing this branch ({agent['branch']}) is expected and approved for this epic: push to {target} with git push -u {remote} {branch}; never force-push. {work} "
+                f"When every slice is done, run /sdlc:wrap, then open {pr}. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
     else:
-        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open the draft PR with /sdlc:pr open, pushing to {target} with git push -u {remote} {branch}; the push and PR gates ask the human, "
+        push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open {pr}, pushing to {target} with git push -u {remote} {branch}; the push and PR gates ask the human, "
                 "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
-    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {alone} {merge_rule(fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
+    prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {alone} {merge_rule(root, fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. "
               "If the brief is ambiguous or touches stored data, run /sdlc:clarify and put its questions to the orchestrator over the bus before planning; "
               "when a test or command fails for a reason you cannot see in one look, run /sdlc:debug instead of retrying. "

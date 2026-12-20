@@ -186,8 +186,8 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             continue
         marker.parent.mkdir(parents=True, exist_ok=True)
         if not (sent.exists() and sent.read_text().strip() == tip):  # the message goes out once per tip; only the wake is retried
-            bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), push with "
-                                                         "git push --force-with-lease=<branch>:<sha> (on its own, your branch only), /sdlc:save pr-open, then tell the orchestrator on the bus.")
+            bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase (a pushed branch merges the base in: never rebase a pushed branch), /sdlc:check "
+                                                         "(a merge is denied until a check ran against that base), push normally, /sdlc:save pr-open, then tell the orchestrator on the bus.")
             sent.write_text(tip)
         if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
             marker.write_text(tip)

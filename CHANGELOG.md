@@ -5,6 +5,10 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 ## 0.4.0
 
 - Standing agents, step 1: a `standing` array in `fleet.json` polls a jsonl file or a read-only Postgres select, dedupes against a ledger and open PRs, and starts one locked-down triage session that writes a digest and proposals, never code. `fleet.py standing [status|once|run|plist]`; `pause` or a stop file is the kill switch. They never count toward the epic.
+- A fleet agent can push only its own branch to its publish remote: any other target, a bare `git push` included, is denied.
+- `merge_by` in fleet.json (`orchestrator` or `agent`): an agent's `gh pr merge` is denied unless it says `agent`. Unset means `orchestrator` when the fleet has one.
+- A pushed branch takes its base by merge, never by rebase; a lease push is the owner's last resort.
+- `scripts/e2e_allow.py --run` probes whether a hook allow is honoured ahead of the auto-mode classifier.
 - One git store per fleet with a worktree per agent (fallback `clone --reference`); dependencies installed once per lockfile hash and copied copy-on-write; fleet-level build and browser caches.
 - `fleet.py du`, a free-space launch gate (20 GB by default) and `limits.disk_gb`, a watcher warning, disk rows in telemetry.
 - A done agent's worktree is removed once its PR merged; `fleet.py cleanup`, `sweep` (lists only), `migrate` and `deps`.
