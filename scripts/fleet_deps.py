@@ -48,6 +48,16 @@ def clone_copy(source: Path, target: Path) -> bool:
     return False
 
 
+def replace_with_copy(snapshot: Path, target: Path) -> bool:
+    """The old folder goes only once the new one is complete."""
+    staging = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    if not clone_copy(snapshot, staging):
+        return False
+    shutil.rmtree(target, ignore_errors=True)
+    staging.replace(target)
+    return True
+
+
 def install(root: Path, lockdir: Path, command: str) -> str | None:
     """None on success, else the last line of what went wrong."""
     env = {**os.environ, **cache_env(root, load_fleet(root))}
@@ -70,8 +80,7 @@ def provide(root: Path, repo: Path, spec: dict) -> str:
         return "present"
     snapshot = root / ".sdlc" / "deps" / key / spec["dir"]
     if spec.get("shared") and snapshot.is_dir():
-        shutil.rmtree(target, ignore_errors=True)
-        return "copied" if clone_copy(snapshot, target) else "failed: could not copy the shared install"
+        return "copied" if replace_with_copy(snapshot, target) else "failed: could not copy the shared install"
     existed = target.exists()
     failed = install(root, lockdir, spec["command"])
     if failed:

@@ -43,7 +43,7 @@ from fleet_watch import (  # noqa: F401
 from fleet_deps import sync  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
-from fleet_reap import reap, sweep  # noqa: F401
+from fleet_reap import occupied, reap, sweep  # noqa: F401
 from fleet_view import (  # noqa: F401
     agent_row, agents_table, ide, session_label, snapshot, status_report, view, wait_for_change,
 )
@@ -79,7 +79,7 @@ def sweep_report(root: Path, args: list[str], run: bool) -> dict:
 
 
 def busy_agents(root: Path) -> frozenset:
-    return frozenset(a["name"] for a in load_fleet(root)["agents"] if session_state(root, a["name"]) in ("busy", "stuck"))
+    return frozenset(a["name"] for a in load_fleet(root)["agents"] if occupied(root, a["name"], listed_sessions()))
 
 
 STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,

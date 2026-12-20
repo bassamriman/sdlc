@@ -131,7 +131,10 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
         stop_and_wait(root, name)
         subprocess.run(["claude", "rm", session_id(root, name)[:8]], capture_output=True)
     if not repo.exists():
-        clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
+        try:
+            clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
+        except subprocess.CalledProcessError as e:
+            raise SystemExit(f"{name}: could not recreate the workspace, nothing was reset: {e}")
     _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
     kept = backup_work(repo, name)
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)

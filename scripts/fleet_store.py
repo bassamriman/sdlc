@@ -103,7 +103,8 @@ def remove_workspace(repo: Path) -> None:
     if is_worktree(repo):
         store = trust_folder(repo)
         run_git(store, "worktree", "remove", "--force", str(repo))
-        shutil.rmtree(repo, ignore_errors=True)  # only the worktree: its parent holds the agent's outbox and brief
+        shutil.rmtree(repo, ignore_errors=True)
         run_git(store, "worktree", "prune")
         return
-    shutil.rmtree(repo.parent)
+    if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief
+        shutil.rmtree(repo)

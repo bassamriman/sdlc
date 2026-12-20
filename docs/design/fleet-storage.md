@@ -87,3 +87,5 @@ A reaped agent still reads `done` from `orchestrator/reaped.json`; its `.sdlc/` 
 | `deps --run` was ungated | `guard.fleet_gate` | fixed: `launch` gate |
 | Tags, notes and branches are moved by migration; the old reflog is not | `fleet_migrate.take_branches` | deferred |
 | Several agents fetching one store can contend for ref locks | store | deferred, inferred |
+| `retire --delete-clone` on a full or cleaned clone deleted the outbox | `fleet_store.remove_workspace` | fixed (review): only the workspace goes |
+| Patterns only a clone ignored were lost on migration | `fleet_migrate.take_excludes` | fixed (review) |

@@ -13,6 +13,7 @@ from fleet_disk import allocated, log_freed
 from fleet_launch import write_settings
 from fleet_lifecycle import unpushed
 from fleet_sessions import session_state
+from state import exclude_file
 from fleet_store import add_worktree, ensure_store, remove_workspace, run_git, store_dir
 
 CARRIED = (".sdlc", ".claude")
@@ -56,6 +57,17 @@ def take_remotes(store: Path, repo: Path) -> None:
             run_git(store, "remote", "add", name, run_git(repo, "remote", "get-url", name).stdout.strip())
 
 
+def take_excludes(store: Path, repo: Path) -> None:
+    """Patterns only this clone ignored stay ignored, so carried env files never become something to commit."""
+    mine, theirs = exclude_file(repo), exclude_file(store)
+    if not mine.is_file():
+        return
+    have = theirs.read_text().splitlines() if theirs.is_file() else []
+    added = [line for line in mine.read_text().splitlines() if line and not line.startswith("#") and line not in have]
+    theirs.parent.mkdir(parents=True, exist_ok=True)
+    theirs.write_text("\n".join(have + added) + "\n")
+
+
 def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
     """Ignored files a checkout cannot bring back (env files, saved state), skipping what is rebuilt."""
     listed = run_git(old, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout.split("\0")
@@ -79,6 +91,7 @@ def convert(root: Path, fleet: dict, agent: dict) -> str | None:
         return "its HEAD is detached"
     store = ensure_store(root, agent)
     take_remotes(store, repo)
+    take_excludes(store, repo)
     if not take_branches(store, repo):
         return "a branch of the same name differs in the store"
     old = repo.with_name(repo.name + ".premigration")
@@ -109,6 +122,8 @@ def migrate(root: Path, *, run: bool) -> dict:
         old = repo.with_name(repo.name + ".premigration")
         if run and old.is_dir() and not repo.exists():
             old.rename(repo)  # an interrupted conversion: put the clone back, then judge it again
+        if old.is_dir() and (repo / ".git").is_file():
+            skipped.append({"agent": agent["name"], "why": f"an interrupted conversion left {old}; compare it with {repo} and remove it"})
         if not (repo / ".git").is_dir():
             continue
         why = blocker(root, fleet, agent)
