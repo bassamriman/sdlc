@@ -18,6 +18,9 @@ OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|u
 PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/state\.json$)")  # these files carry the isolation itself and the check and review records
 
 
+DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$")  # what "green" means is not the agent's to change
+
+
 MODE: list = [None]  # the session's permission mode, from the hook event
 
 
@@ -171,6 +174,9 @@ def edit_decision(tool_input: dict, allowed: list[str], workspace: str) -> int:
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if target and (not inside(target, allowed) or PROTECTED.search(os.path.realpath(target))):
         print(f"sdlc fleet: write outside workspace {workspace} or to a protected file denied: {target}", file=sys.stderr)
+        return 2
+    if target and DEFINITIONS.search(os.path.realpath(target)):
+        print(f"sdlc fleet: {target} is the check definition; agents do not edit it: a change goes through a PR a human merges", file=sys.stderr)
         return 2
     missing = process_gap(target or "", workspace)
     if missing:

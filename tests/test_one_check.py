@@ -140,5 +140,49 @@ class Record(Repo):
         self.assertNotIn("checked_definition", state.read_text() if state.exists() else "")
 
 
+class Protected(Repo):
+    FILES = ("sdlc.check.json", ".sdlc/stack.json")
+
+    def hook(self, script: str, tool: str, *, fleet: bool = True, **tool_input):
+        event = {"cwd": str(self.dir), "tool_name": tool, "tool_input": tool_input}
+        agent = {"SDLC_AGENT_NAME": "api", "SDLC_AGENT_WORKSPACE": str(self.dir)} if fleet else {}
+        return subprocess.run([sys.executable, str(SCRIPTS / script)], cwd=self.dir, input=json.dumps(event), text=True,
+                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data, **agent})
+
+    def denied(self, command: str, *, fleet: bool = True) -> bool:
+        out = self.hook("guard.py", "Bash", fleet=fleet, command=command)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return '"deny"' in out.stdout
+
+    def test_isolate_denies_the_edit_tools(self) -> None:
+        (self.dir / ".sdlc" / "plan.md").write_text("p")
+        self.stack(check=[], commands={})
+        for name in self.FILES:
+            out = self.hook("isolate.py", "Edit", file_path=str(self.dir / name))
+            self.assertEqual(out.returncode, 2, name)
+            self.assertIn("check definition", out.stderr)
+
+    def test_guard_denies_shell_writes(self) -> None:
+        for command in (
+            "echo '{}' > sdlc.check.json", "cat x >> ./sdlc.check.json", "printf x | tee .sdlc/stack.json", "rm sdlc.check.json",
+            "mv other.json sdlc.check.json", "cp /tmp/x.json .sdlc/stack.json", "sed -i '' s/a/b/ sdlc.check.json",
+            "cd .sdlc && echo x > stack.json", f"echo x > {self.dir}/sdlc.check.json",
+            "python3 -c \"open('sdlc.check.json','w').write('{}')\"",
+            "python3 - <<'PY'\nfrom pathlib import Path\nPath('.sdlc/stack.json').write_text('{}')\nPY",
+        ):
+            self.assertTrue(self.denied(command), command)
+
+    def test_guard_lets_reads_and_mentions_through(self) -> None:
+        for command in (
+            "cat sdlc.check.json", "cat .sdlc/stack.json > /tmp/copy.json", "git add sdlc.check.json", "git diff main -- sdlc.check.json",
+            "grep ratchet sdlc.check.json | head", "cp sdlc.check.json /tmp/copy.json", "echo x > other-stack.json",
+            "cat > notes.md <<'EOF'\nrun: echo x > sdlc.check.json\nEOF",
+        ):
+            self.assertFalse(self.denied(command), command)
+
+    def test_a_session_outside_a_fleet_is_not_gated(self) -> None:
+        self.assertFalse(self.denied("echo '{}' > .sdlc/stack.json", fleet=False))
+
+
 if __name__ == "__main__":
     unittest.main()

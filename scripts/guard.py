@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import gates
+import isolate
 import state as st
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
@@ -26,7 +27,7 @@ OTHER_HEAD = re.compile(r"(^|\s)(-H|--head)(\s|=|$)")
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune)\b(?P<rest>[^|&;]*)""")
-RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
+RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
 def decide(decision: str, reason: str) -> None:
@@ -140,6 +141,28 @@ def forges_record(command: str) -> bool:
     return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
 
 
+DEFINITION_PATH = r"""(?:[^\s;&|<>"']*/)?(?:sdlc\.check\.json|\.sdlc/stack\.json)"""
+BARE_STACK = r"(?<![\w./-])stack\.json"  # the same file, named from inside .sdlc/
+
+
+def shell_writes(name: str) -> str:
+    """The shell forms that change the file: a redirect or tee into it, an edit, removal or move of it, or a copy onto it."""
+    target = rf"""["']?(?:{name})(?![\w.-])["']?"""
+    return (rf"(?:>>?\|?|\btee\b(?:\s+-a)?)\s*{target}"
+            rf"|\b(?:rm|mv|truncate|sed\s+-i|perl\s+-p?i)\b[^;&|\n]*?{target}"
+            rf"|\b(?:cp|install|ln)\b[^;&|\n]*\s{target}\s*(?:[;&|\n]|$)")
+
+
+def writes_definition(command: str) -> bool:
+    """A shell command or interpreter body that changes what the check gate runs. Heredoc data and quoted prose are not commands."""
+    shown = isolate.without_heredoc_bodies(command)
+    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in shown else [])
+    unquoted = isolate.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), shown)
+    code = CODE_WRITE.search(shown)
+    body = shown[code.end():] if code else ""
+    return any(re.search(shell_writes(n), unquoted) or bool(re.search(n, body) and WRITE_SIGN.search(body)) for n in names)
+
+
 def review_missing(command: str, cwd: str | None) -> bool:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
     pr = PR_ACTION.search(command)
@@ -209,6 +232,9 @@ def _main() -> int:
         return 2
     if forges_record(command):
         decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
+        return 0
+    if os.environ.get("SDLC_AGENT_NAME") and writes_definition(command):
+        decide("deny", "sdlc: sdlc.check.json and .sdlc/stack.json define the check and agents do not write them: a change goes through a PR a human merges (stack.json: /sdlc:init writes it)")
         return 0
     if review_missing(command, event.get("cwd")):
         decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")

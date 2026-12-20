@@ -46,3 +46,17 @@ sequenceDiagram
 ```
 
 The fingerprint covers only the keys that change what green means. A record written before this change has none, so one re-check is needed.
+
+## Who may write the definition (fleet sessions only)
+
+```mermaid
+flowchart LR
+  E[Edit or Write tool] --> I[isolate.py] -->|sdlc.check.json or .sdlc/stack.json| D[deny]
+  B[Bash command] --> G[guard.py writes_definition] -->|redirect, tee, rm, mv, cp onto, sed -i, interpreter write| D
+  N[init.py] -->|plugin code| S[stack.json]
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| A write through a script file or a variable path is not seen | guard.py writes_definition | deferred: text matching cannot see it; the tracked file shows in the PR diff and the record is bound to it |
+| Single-agent sessions can edit stack.json | guard.py, isolate.py | by design: a human is watching |
