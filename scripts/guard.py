@@ -155,13 +155,15 @@ def only_reads_the_hook(command: str) -> bool:
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
-SEARCHES = re.compile(r"glob\(|os\.walk|listdir|scandir")
+# a state.json with no folder of its own in front: a search, a join or a bare open can all reach the record by it
+BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+")
 
 
 def names_record(command: str, body: str, cwd: str) -> bool:
-    """A state.json the code writes is the record only next to .sdlc: a project's own file of that name is not."""
-    near = ".sdlc" in command or ".sdlc" in cwd or bool(SEARCHES.search(body))  # a search finds the record without naming its folder
-    return near and bool(re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body))
+    """Whether code that writes may be writing the record. Only a name that is plainly the project's own (data/state.json, game_state.json) is not."""
+    if ".sdlc" in command or ".sdlc" in cwd:
+        return bool(re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body))
+    return bool(BARE_RECORD.search(body))
 
 
 def forges_record(command: str, cwd: str = "") -> bool:

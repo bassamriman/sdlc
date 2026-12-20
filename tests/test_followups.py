@@ -167,7 +167,9 @@ class OwnStateFile(Fleet):
             self.assertEqual(self.run_code(body), "deny", body)
         self.assertEqual(self.run_code('open("state.json", "w")', str(self.repo / ".sdlc")), "deny")
         for body in ('for p in Path(".").rglob("state.json"): p.write_text("{}")', 'for p in glob.glob(".*/state.json"): shutil.copy("/tmp/s", p)',
-                     'for d, _, f in os.walk("."): "state.json" in f and open(d + "/state.json", "w")'):
+                     'for d, _, f in os.walk("."): "state.json" in f and open(d + "/state.json", "w")',
+                     'for d in Path(".").iterdir(): (d / "state.json").write_text("{}")', 'open("state.json", "w")',
+                     'fs.readdirSync(".").map(d => fs.writeFileSync(d + "/state.json", "{}"))', 'open("sta" "te" if 0 else "state" + ".json", "w")'):
             self.assertEqual(self.run_code(body), "deny", body)
 
 
