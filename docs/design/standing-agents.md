@@ -13,3 +13,9 @@ A `standing` array in `fleet.json` sits beside `agents`. Code that walks `agents
 
 ## Ledger and dedupe
 `<root>/.sdlc/standing/<name>/ledger.json` maps report id to state (`seen`, `triaged`, `working`, `pr-open`, `merged`, `closed`, `proposed`) and the report's fields. Layers: a known id is never added again; an id named `Report: <id>` in an open PR labelled `standing:<name>` is `pr-open`; a report with the target key or fingerprint of a live one is `closed` with `duplicate_of`. If `gh` cannot list PRs, or the ledger is unreadable, the poll stops and nothing is triaged.
+
+## Poll and triage
+`fleet_standing.py` polls in plain Python; `gh` and `claude` run only when a report is new. New reports up to `batch`, within `items_per_day`, go to one triage session; one batch is in flight per agent. The batch closes when `digest.md` exists (`proposed` with a proposal file, else `triaged`); after 2 hours without one the session is stopped, the reports are released and tried once more. Nothing launches unless the `launch` gate is `auto` and the disk gate passes.
+
+## Untrusted report text
+Report text reaches the session only as `reports.json`, labelled quoted data; the prompt carries none of it. The session has `Read,Grep,Glob,Write` and no MCP servers, runs in `dontAsk` mode, is denied `Bash`, the web, `.env` files and edits to the repo, and gets no connection string in its environment. The isolation hook keeps its writes inside `<root>/<name>/`.
