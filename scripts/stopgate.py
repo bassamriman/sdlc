@@ -13,7 +13,7 @@ from pathlib import Path
 
 import bus
 import fleet
-import fleet_core
+import fleet_state
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -33,7 +33,7 @@ def head(repo: Path) -> str:
 
 def should_continue(repo: Path) -> bool:
     """In progress, with a plan, and a commit landed since the last nudge (or no nudge yet)."""
-    if not (repo / ".sdlc" / "plan.md").exists() or not fleet_core.saved_status(repo).startswith("in-progress"):
+    if not (repo / ".sdlc" / "plan.md").exists() or not fleet_state.saved_status(repo).startswith("in-progress"):
         return False
     marker = repo / ".sdlc" / "nudged-at"
     now = head(repo)

@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from fleet_core import _load, _store, agent_env, held, load_fleet, model_flags, repo_dir, sessions_file, shared_flag
+from fleet_state import is_cleaned
 
 
 def listed_sessions() -> list[dict]:
@@ -163,11 +164,13 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = ()) -> bool:
 
 
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
-    """sent, or why nothing reached the session: held, locked, busy, waiting, absent, repeat, no-command, not-stopped, forked or failed."""
+    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, no-command, not-stopped, forked or failed."""
     import fleet_wakes  # it reads session state from this module
 
     if name in held(root):
         return "held"
+    if is_cleaned(root, name):
+        return "cleaned"
     with fleet_wakes.lock(root, name) as mine:
         if not mine:
             return "locked"

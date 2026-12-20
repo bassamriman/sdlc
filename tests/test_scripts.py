@@ -604,7 +604,7 @@ class FleetSettingsTests(unittest.TestCase):
         settings = json.loads((clone / ".claude" / "settings.local.json").read_text())
         self.assertEqual(settings["env"]["SDLC_AGENT_WORKSPACE"], str(root / "a"))
         self.assertEqual(settings["worktree"]["bgIsolation"], "none")
-        self.assertIn(".claude/settings.local.json", (clone / ".git" / "info" / "exclude").read_text())
+        self.assertEqual(subprocess.run(["git", "-C", str(clone), "check-ignore", "-q", ".claude/settings.local.json"]).returncode, 0)
 
 
 class E2ETests(unittest.TestCase):

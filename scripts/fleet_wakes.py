@@ -13,13 +13,20 @@ import subprocess
 import time
 from pathlib import Path
 
-from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir, saved_status
+from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir
+from fleet_state import agent_saved, is_cleaned
 
 
 RING_GRACE = 180
 
 
 KEPT = 200
+
+
+RETRY_FIRST, RETRY_CAP = 900, 7200
+
+
+TELL_AT = 3
 
 
 def ledger_file(root: Path, name: str) -> Path:
@@ -80,21 +87,26 @@ def agent_head(root: Path, name: str) -> str:
 def done_reasons(root: Path, name: str) -> list[str]:
     """What a finished agent still owes: unread messages, and /sdlc:pr done when its own saved line does not say done."""
     agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
+    if is_cleaned(root, name):
+        return []  # nothing can run there
     key = unread_key(root, name)
     reasons = [Reason("you have unread fleet messages", key)] if key else []
-    if not saved_status(repo_dir(root, agent)).startswith("done"):
+    if not agent_saved(root, agent).startswith("done"):
         reasons.append(Reason("your PR merged: run /sdlc:pr done", f"landed:{read_status(root, agent)['pr']}"))
     return reasons
 
 
 def _used(entry: dict | None, state: str) -> bool:
-    """sent: delivered. stopped: the one stop is used up, only a process-less session may still be resumed. rung: the sender's
+    """sent: the resume ran; a session with no process that still has the reason after the retry time never acted on it. stopped: the one stop is used up, only a process-less session may still be resumed. rung: the sender's
     session has RING_GRACE to deliver it."""
     if entry is None:
         return False
     if entry["how"] == "stopped":
         return state in ("idle", "stuck")
-    return entry["how"] == "sent" or time.time() - entry["at"] < RING_GRACE
+    if entry["how"] == "rung":
+        return time.time() - entry["at"] < RING_GRACE
+    wait = min(RETRY_FIRST * 2 ** (entry.get("tries", 1) - 1), RETRY_CAP)
+    return state != "stopped" or time.time() - entry["at"] < wait
 
 
 def spent(root: Path, name: str, keys: list[str], state: str) -> bool:
@@ -110,8 +122,19 @@ def record(root: Path, name: str, keys: list[str], how: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".write").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)  # ring() writes without the wake lock
-        seen = {**_load(path, {}), **{k: {"how": how, "at": time.time()} for k in keys}}
+        before = _load(path, {})
+        tries = {k: before.get(k, {}).get("tries", 0) + (how == "sent") for k in keys}
+        seen = {**before, **{k: {"how": how, "at": time.time(), "tries": tries[k]} for k in keys}}
         _store(path, dict(list(seen.items())[-KEPT:]))
+    if how == "sent" and TELL_AT in tries.values():
+        tell_unreachable(root, name, [k for k, n in tries.items() if n == TELL_AT])
+
+
+def tell_unreachable(root: Path, name: str, keys: list[str]) -> None:
+    from fleet_watch import tell_owner  # fleet_watch imports this module
+
+    tell_owner(root, f"{name} cannot be reached: resumed {TELL_AT} times for {', '.join(keys)} and each session ended without acting "
+                     f"(a usage limit or a crash). Open it in `claude agents`, or fleet.py wake {name} --run once it can work.")
 
 
 def forget(root: Path, name: str) -> None:
@@ -122,7 +145,7 @@ def ring(root: Path, name: str) -> str | None:
     """The line that asks the calling Claude session to deliver to an idle, live recipient with SendMessage, which starts a turn
     without stopping it. None when no session is there to send, peers need a yes, or the recipient is not idle."""
     key = unread_key(root, name)
-    if name in parked(root) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
+    if name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
     if fleet_sessions.session_state(root, name) != "idle":
         return None

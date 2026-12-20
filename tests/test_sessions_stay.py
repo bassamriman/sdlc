@@ -15,6 +15,7 @@ from pathlib import Path
 from test_fleet_slices import clone_dir, fleet, make_root
 import bus  # noqa: E402
 import fleetpatch  # noqa: E402
+from fleet_core import reaped_file  # noqa: E402
 import fleet_sessions  # noqa: E402
 import fleet_wakes  # noqa: E402
 
@@ -96,6 +97,12 @@ class RetireKeeps(unittest.TestCase):
             self.assertEqual(fleet.retired(root), set())
             self.assertEqual(self.retire(root, "--run", "--force", rows=rows)[0], 0, "the human can still force it")
 
+    def test_a_session_waiting_on_a_human_is_not_retired(self) -> None:
+        root = agent_root("done")
+        code, out, _ = self.retire(root, "--run", rows=[row("waiting")])
+        self.assertEqual(code, 2)
+        self.assertIn("waiting on a human", out)
+
     def test_a_retired_agent_stays_listed_and_marked(self) -> None:
         root = agent_root("done")
         self.retire(root, "--run")
@@ -137,6 +144,39 @@ class WakeOnce(unittest.TestCase):
         self.assertEqual(self.wake(root, ["unread:1"], resumed="failed"), ("failed", 1, 1))
         self.assertEqual(self.wake(root, ["unread:1"]), ("repeat", 0, 0), "still live: not stopped twice")
         self.assertEqual(self.wake(root, ["unread:1"], state="stopped"), ("sent", 0, 1), "no process: resumed without a stop")
+
+    def later(self, seconds: float):
+        return unittest.mock.patch.object(fleet_wakes.time, "time", return_value=fleet_wakes.time.time() + seconds)
+
+    def test_a_resume_that_did_not_stick_is_retried_with_backoff_and_the_owner_told_once(self) -> None:
+        root = make_root()
+        with fleetpatch.patch("tell_owner") as told:
+            self.assertEqual(self.wake(root, ["unread:1"])[0], "sent")
+            with self.later(800):
+                self.assertEqual(self.wake(root, ["unread:1"], state="stopped")[0], "repeat", "within 15 min")
+            with self.later(960):
+                self.assertEqual(self.wake(root, ["unread:1"]), ("repeat", 0, 0), "a live session is never stopped again")
+                self.assertEqual(self.wake(root, ["unread:1"], state="busy")[0], "busy")
+                self.assertEqual(self.wake(root, ["unread:1"], state="stopped"), ("sent", 0, 1))
+            told.assert_not_called()
+            with self.later(960 + 1700):
+                self.assertEqual(self.wake(root, ["unread:1"], state="stopped")[0], "repeat", "the wait doubled")
+            for at in (960 + 1900, 960 + 1900 + 3700, 960 + 1900 + 3700 + 7300):
+                with self.later(at):
+                    self.assertEqual(self.wake(root, ["unread:1"], state="stopped")[0], "sent", at)
+        told.assert_called_once()
+        self.assertIn("api cannot be reached", told.call_args.args[1])
+
+    def test_a_cleaned_away_agent_is_done_and_never_woken(self) -> None:
+        root = make_root()
+        fleet._store(reaped_file(root), {"api": {"pr": None}})
+        bus.send((root, "orchestrator"), "api", "hi")
+        self.assertEqual(self.wake(root, ["unread:1"]), ("cleaned", 0, 0))
+        self.assertEqual(fleet_wakes.done_reasons(root, "api"), [])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(fleet.wake(root, ["api", "--run"]), 2)
+        self.assertIn("fleet.py reset api --run", out.getvalue())
 
     def test_a_wake_in_progress_locks_out_a_second_one(self) -> None:
         root = make_root()

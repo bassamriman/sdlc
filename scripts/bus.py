@@ -131,13 +131,20 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def cleaned_advice(name: str) -> str:
+    return f"[fleet bus] {name}'s worktree was cleaned away, so it will not read this; `fleet.py reset {name} --run` recreates it and relaunches the agent."
+
+
 def ring_recipient(root: Path, me: str, to: str) -> None:
     """One named idle recipient is reached by this session's SendMessage; the detached wake then holds off for the grace time."""
     if to in ("all", me):
         return
     try:
+        import fleet_state
         import fleet_wakes
 
+        if fleet_state.is_cleaned(root, to):
+            print(cleaned_advice(to))
         if line := fleet_wakes.ring(root, to):
             print(line)
     except Exception as exc:  # the message is on disk and the fleet wake still runs
