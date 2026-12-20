@@ -11,7 +11,7 @@
     "python"
   ],
   "commands": {
-    "test": "uv run pytest -x -q",
+    "test": "uv run pytest -q",
     "typecheck": "uvx ty check",
     "lint": "uv run ruff check .",
     "format": "uv run ruff format .",

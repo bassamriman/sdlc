@@ -41,20 +41,27 @@ def findings(text: str, pattern: str | None) -> int | None:
     return None
 
 
-def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None) -> tuple[str, str]:
-    """pass, ratchet (red, with no more findings than recorded), fail or missing (the tool could not be started), with what to show."""
+def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, int | None]:
+    """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
     out = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
     text = (out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
     if out.returncode == 0:
-        return "pass", tail
-    if ratchet is not None and out.returncode not in NOT_STARTED:  # findings quote source, so their text does not say what started
-        count = findings(text, pattern)
-        if count is not None:
-            if count <= ratchet:
-                return "ratchet", f"{count} of at most {ratchet}"
-            return "fail", f"{tail}\n{count} findings, the ratchet allows {ratchet}"
-    return ("missing" if out.returncode in NOT_STARTED or MISSING_TOOL.search(text[-600:]) else "fail"), tail
+        return "pass", tail, None
+    if out.returncode in NOT_STARTED:
+        return "missing", tail, None
+    count = findings(text, pattern)  # findings quote source, so with a count the text does not say what started
+    return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
+
+
+def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None) -> tuple[str, str]:
+    """measure, held to the ratchet: ratchet means red with no more findings than recorded."""
+    verdict, tail, count = measure(command, cwd, pattern)
+    if verdict == "fail" and ratchet is not None and count is not None:
+        if count <= ratchet:
+            return "ratchet", f"{count} of at most {ratchet}"
+        return "fail", f"{tail}\n{count} findings, the ratchet allows {ratchet}"
+    return verdict, tail
 
 
 def definition_hash(stack: dict) -> str:
@@ -85,6 +92,9 @@ def run_checks(stack: dict, root) -> dict | None:
 def run_sequence(stack: dict, root, verdicts: dict) -> bool:
     commands = stack.get("commands", {})
     for name in stack.get("check", []):
+        if name in stack.get("unavailable", {}):
+            print(f"MISSING {name}: {stack['unavailable'][name]} could not start at init. Install the tool, then /sdlc:init")
+            return None
         if not commands.get(name) and (root / st.DEFINITION).exists():
             print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
             return False

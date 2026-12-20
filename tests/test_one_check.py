@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -182,6 +183,59 @@ class Protected(Repo):
 
     def test_a_session_outside_a_fleet_is_not_gated(self) -> None:
         self.assertFalse(self.denied("echo '{}' > .sdlc/stack.json", fleet=False))
+
+
+class Init(Repo):
+    """init runs each candidate command on the untouched base before writing it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.rmtree(self.dir / ".sdlc")
+
+    def pack(self, **commands) -> dict:
+        return {"pack": "t", "commands": commands, "check": list(commands)}
+
+    def write(self, **commands) -> dict:
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        import init
+        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": self.data}), unittest.mock.patch.object(init, "settle_generic", lambda root, pack: pack):
+            return init.write_stack(self.dir, self.pack(**commands))
+
+    def test_a_command_that_cannot_start_is_not_written_and_its_step_is_red(self) -> None:
+        stack = self.write(test="true", lint="no-such-tool-xyz .")
+        self.assertIsNone(stack["commands"]["lint"])
+        self.assertEqual(stack["unavailable"], {"lint": "no-such-tool-xyz ."})
+        out = self.check()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("MISSING lint", out.stdout)
+
+    def test_a_step_red_on_base_is_ratcheted(self) -> None:
+        stack = self.write(test="true", lint=findings(7))
+        self.assertEqual(stack["ratchet"], {"lint": 7})
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_red_step_with_no_count_stays_and_stays_red(self) -> None:
+        stack = self.write(test="exit 1")
+        self.assertEqual((stack["commands"]["test"], stack["ratchet"]), ("exit 1", {}))
+
+    def test_a_dirty_tree_is_not_the_base_so_nothing_is_ratcheted(self) -> None:
+        (self.dir / "edited.py").write_text("x\n")
+        self.assertEqual(self.write(lint=findings(7))["ratchet"], {})
+
+    def test_a_tool_installed_later_is_picked_up_by_the_next_init(self) -> None:
+        self.write(test="true", lint="tools/lint.sh")
+        (self.dir / "tools").mkdir()
+        (self.dir / "tools" / "lint.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.dir / "tools" / "lint.sh").chmod(0o755)
+        stack = self.write(test="true", lint="tools/lint.sh")
+        self.assertEqual((stack["commands"]["lint"], stack["unavailable"]), ("tools/lint.sh", {}))
+
+    def test_a_repo_with_a_tracked_definition_is_not_probed(self) -> None:
+        (self.dir / "sdlc.check.json").write_text(json.dumps({"check": ["test"], "commands": {"test": "true"}}))
+        stack = self.write(test="touch probed")
+        self.assertFalse((self.dir / "probed").exists())
+        self.assertEqual(stack["commands"]["test"], "touch probed")
 
 
 if __name__ == "__main__":

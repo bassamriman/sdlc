@@ -68,3 +68,21 @@ flowchart LR
 | Pitfall | Where | State |
 |---|---|---|
 | A module run alone, without importing it, is not sandboxed | tests | deferred: the check runs discovery; the three leaking modules import it |
+
+## init probes the base (scripts/init.py)
+
+```mermaid
+flowchart TD
+  A{repo tracks sdlc.check.json?} -->|yes| K[pack written unprobed; the definition rules]
+  A -->|no| R[run each check command] -->|passes| W[write it]
+  R -->|cannot start, runner form neither| U[command null, listed unavailable: check is red; next init retries]
+  R -->|red, tree clean, count read| T[write with ratchet = count]
+  R -->|red otherwise| W
+```
+
+The Python pack drops `pytest -x`: stopping at the first failure would make the count meaningless.
+
+| Pitfall | Where | State |
+|---|---|---|
+| Findings from the session's own edits recorded as baseline | init.py probe | fixed: no ratchet on a dirty tree |
+| Probing runs the whole test suite at first init | init.py probe | accepted: it is the baseline the skill already asked for |
