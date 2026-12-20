@@ -21,6 +21,9 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - `retire` never runs `claude rm` and is refused while the agent has unread messages, is busy or has not saved done; only `prune --done` removes sessions.
 - Each wake reason reaches an agent once (per-agent lock and ledger); an idle session is first reached with `SendMessage`; a session waiting on a human is never stopped.
 - A blocked or in-progress agent whose PR merged reads as done; the watcher retries owed wakes, alarms on a stalled orchestrator and shows a session without a process as `resting`.
+- A tracked `sdlc.check.json` is the check definition (`.sdlc/stack.json` only without one); fleet agents cannot write either.
+- A declared step whose tool cannot start is red, lint included; a step red on the base is ratcheted so its findings count cannot grow.
+- The green record is bound to the definition: one `/sdlc:check` is needed after upgrading. `init` runs each pack command on the base before writing it.
 
 ## 0.3.0
 

@@ -215,11 +215,8 @@ def impact(root: Path) -> str:
 
 
 def stack_config(root: Path) -> dict:
-    """stack.json, or empty when unusable: an explicit command is still measured, under the default timeout."""
-    try:
-        config = json.loads((root / ".sdlc" / "stack.json").read_text())
-    except (OSError, ValueError):
-        return {}
+    """The check definition, or empty when unusable: an explicit command is still measured, under the default timeout."""
+    config = st.definition(root)
     return config if isinstance(config, dict) else {}
 
 

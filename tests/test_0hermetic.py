@@ -22,7 +22,7 @@ atexit.register(shutil.rmtree, SANDBOX, True)
 class Hermetic(unittest.TestCase):
     def test_a_child_that_lost_the_data_dir_still_cannot_reach_the_real_one(self) -> None:
         bare = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
-        out = subprocess.run([sys.executable, str(SCRIPTS / "record.py"), "status"], capture_output=True, text=True, env=bare).stdout
+        out = subprocess.run([sys.executable, str(SCRIPTS / "record.py"), "status"], capture_output=True, text=True, env=bare, check=False).stdout
         self.assertIn(SANDBOX, out)
         self.assertNotIn(str(Path(REAL_HOME) / ".local/share/sdlc"), out)
 

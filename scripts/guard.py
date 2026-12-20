@@ -14,7 +14,9 @@ from pathlib import Path
 
 import allow
 import gates
+import isolate
 import notify
+import shellread
 import state as st
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
@@ -31,7 +33,7 @@ PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|migrate|deps|trust)\b(?P<rest>[^|&;]*)""")
-RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
+RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
 def decide(decision: str, reason: str) -> None:
@@ -47,13 +49,24 @@ def ask(gate: str, text: str, mode: str | None, command: str) -> None:
 
 
 def gate_open(cwd: str | None) -> bool:
-    """True only in a repo never initialised (no .sdlc/) or when the tree equals the last green check."""
-    sdlc = st.root(cwd) / ".sdlc"
-    if not sdlc.exists():
+    """True only in a repo never initialised (no .sdlc/) or when the tree and the check definition equal the last green check's."""
+    root = st.root(cwd)
+    if not (root / ".sdlc").exists():
         return True
-    if not (sdlc / "stack.json").exists():
-        raise RuntimeError("no .sdlc/stack.json: run /sdlc:init")  # an initialised repo without its stack is a closed gate
-    return st.load(cwd).get("checked_hash") == st.tree_hash(cwd)
+    definition = st.definition(root)
+    if isinstance(definition, str):
+        raise RuntimeError(definition)  # noqa: TRY004 - an initialised repo without a usable definition is a closed gate
+    state = st.load(cwd)
+    return state.get("checked_hash") == st.tree_hash(cwd) and state.get("checked_definition") == st.fingerprint(definition)
+
+
+def merges_definition(command: str, cwd: str | None) -> bool:
+    """A fleet session is merging from a branch that changes the tracked check definition: that PR is a human's to merge."""
+    pr = PR_ACTION.search(command)
+    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME"):
+        return False
+    tip = st.base_tip(st.load(cwd), cwd)
+    return bool(tip and st.git(st.root(cwd), "diff", "--name-only", f"{tip}...HEAD", "--", st.DEFINITION).strip())
 
 
 def diagram_missing(cwd: str | None) -> bool:
@@ -150,6 +163,33 @@ def forges_record(command: str) -> bool:
     if code and "fleet.json" in body and WRITE_SIGN.search(body):
         return True  # the live gates: an agent does not write what it is gated by
     return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body) and WRITE_SIGN.search(body))))
+
+
+DEFINITION_PATH = r"""(?:[^\s;&|<>"']*/)?(?:sdlc\.check\.json|\.sdlc/stack\.json)"""
+BARE_STACK = r"(?<![\w./-])stack\.json"  # the same file, named from inside .sdlc/
+
+
+def shell_writes(name: str) -> str:
+    """The shell forms that change the file: a redirect or tee into it, an edit, removal or move of it, or a copy onto it."""
+    target = rf"""["']?(?:{name})(?![\w.-])["']?"""
+    return (rf"(?:>>?\|?|\btee\b(?:\s+-a)?)\s*{target}"
+            rf"|\b(?:rm|mv|truncate|sed\s+-i|perl\s+-p?i)\b[^;&|\n]*?{target}"
+            rf"|\b(?:cp|install|ln)\b[^;&|\n]*\s{target}\s*(?:[;&|\n]|$)"
+            rf"|\bgit\b[^;&|\n]*?\s(?:checkout|restore)\b[^;&|\n]*?{target}"
+            rf"|\bof={target}")
+
+
+SHELL_BODY = re.compile(r"""(?:\b(?:ba|z|da)?sh(?:\s+-\w+)*\s+-\w*c|\beval)\s+(["'])(.*?)\1""", re.DOTALL)  # a quoted string a shell will run
+
+
+def writes_definition(command: str) -> bool:
+    """A shell command or interpreter body that changes what the check gate runs. Heredoc data and quoted prose are not commands."""
+    line, fed = shellread.without_heredocs(command)
+    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in command else [])
+    unquoted = shellread.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), line)
+    unquoted = "\n".join([unquoted] + [body for _, body in SHELL_BODY.findall(line)])
+    bodies = [body for _, body in fed] + [body for body, _ in isolate.code_bodies(command, ".")]
+    return any(re.search(shell_writes(n), unquoted) or any(re.search(n, body) and shellread.WRITE_SIGN.search(body) for body in bodies) for n in names)
 
 
 def other_head(arguments: str, cwd: str | None) -> bool:
@@ -268,18 +308,24 @@ def _main() -> int:
     if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command)):
         return 0
     if commit_blocked(command, event.get("cwd")):
-        print("sdlc: tree changed since the last green check. Run /sdlc:check, then commit.", file=sys.stderr)
+        print("sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit.", file=sys.stderr)
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
     if forges_record(command):
         decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
         return 0
+    if os.environ.get("SDLC_AGENT_NAME") and writes_definition(command):
+        decide("deny", "sdlc: sdlc.check.json and .sdlc/stack.json define the check and agents do not write them: a change goes through a PR a human merges (stack.json: /sdlc:init writes it)")
+        return 0
     if review_missing(command, event.get("cwd")):
         decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
         return 0
     if behind_base(command, event.get("cwd")):
         decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
+        return 0
+    if merges_definition(command, event.get("cwd")):
+        ask("merge", "sdlc: this branch changes sdlc.check.json, so a human merges its PR", event.get("permission_mode"), command)
         return 0
     confirmations(command, event.get("permission_mode"), event.get("cwd") or os.getcwd())
     return 0

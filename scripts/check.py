@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
-import json
 import os
 import re
 import subprocess
@@ -20,71 +18,101 @@ import state as st
 
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
-OPTIONAL = {"lint", "format", "fmt"}  # a missing linter is an environment gap; tests and types never pass by absence
+NOT_STARTED = (126, 127)  # the shell could not execute the command
+# tests that never loaded did not run, so their count says nothing about the ratchet
+NOT_RUN = re.compile(r"^(?:!+ Interrupted:|ImportError: Failed to import test module|ImportError while importing test module)", re.MULTILINE)  # the runner's own lines, not quoted source
+# how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
+SUMMARIES = (
+    (r"^Found \d+ (?:errors?|diagnostics?)\b.*", r"Found (\d+)"),
+    (r"^✖ \d+ problems?\b.*", r"✖ (\d+)"),
+    (r"^FAILED \(.*\)", r"(?:failures|errors)=(\d+)"),
+    (r"^.*\b(?:failed|errors?)\b.* in [\d.]+s\b.*", r"(\d+) (?:failed|errors?)\b"),
+)
 
 
-def run(command: str, cwd) -> tuple[str, str]:
-    """pass, fail or missing (the tool itself could not be started), with the output tail."""
+def findings(text: str, pattern: str | None) -> int | None:
+    """The findings the last summary line reports, or None when the output has no count to hold against a ratchet."""
+    if pattern:
+        found = re.findall(pattern, text, re.MULTILINE)
+        return int(found[-1]) if found else None
+    matches = [(m.start(), m.group(0), number) for line, number in SUMMARIES for m in re.finditer(line, text, re.MULTILINE)]
+    if not matches:
+        return None
+    _, line, number = max(matches)  # the latest summary in the output is the tool's own; earlier ones may be printed by the code under test
+    return sum(map(int, re.findall(number, line)))
+
+
+def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, int | None]:
+    """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
     out = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
     text = (out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
     if out.returncode == 0:
-        return "pass", tail
-    return ("missing" if out.returncode == 127 or MISSING_TOOL.search(text[-600:]) else "fail"), tail
+        return "pass", tail, None
+    if out.returncode in NOT_STARTED:
+        return "missing", tail, None
+    count = None if NOT_RUN.search(text) else findings(text, pattern)  # findings quote source, so with a count the text does not say what started
+    return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
 
 
-def load_stack(root) -> dict | str:
-    """The parsed stack, or the line to print when it cannot be used."""
-    target = root / ".sdlc" / "stack.json"
-    if not target.exists():
-        return "no .sdlc/stack.json: run /sdlc:init"
-    try:
-        return json.loads(target.read_text())
-    except ValueError as exc:
-        return f"malformed .sdlc/stack.json ({exc}): fix it or delete it and run /sdlc:init"
+def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None) -> tuple[str, str]:
+    """measure, held to the ratchet: ratchet means red with no more findings than recorded."""
+    verdict, tail, count = measure(command, cwd, pattern)
+    if verdict == "fail" and ratchet is not None and count is not None:
+        if count <= ratchet:
+            return "ratchet", f"{count} of at most {ratchet}"
+        return "fail", f"{tail}\n{count} findings, the ratchet allows {ratchet}"
+    return verdict, tail
 
 
 def definition_hash(stack: dict) -> str:
     """Names what "green" ran: the commands and their order, as loaded."""
-    chosen = {name: stack.get("commands", {}).get(name) for name in stack.get("check", [])}
-    return hashlib.sha1(json.dumps([stack.get("check", []), chosen], sort_keys=True).encode()).hexdigest()[:12]
+    return st.fingerprint(stack)[:12]
 
 
-def run_step(name: str, command: str, root, verdicts: dict) -> bool:
-    verdict, tail = run(command, root)
-    verdicts[name] = verdict
-    if verdict == "missing" and name in OPTIONAL:
-        print(f"MISSING {name}: {command} (tool not installed; not blocking). Fix .sdlc/stack.json, e.g. `uvx ruff check .` or `npx eslint .`")
-        return True
+def run_one(name: str, stack: dict, root) -> str:
+    command = stack["commands"][name]
+    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name))
+    if verdict == "ratchet":
+        print(f"RATCHET {name}: {shown}: {command}")
+        return verdict
     print(f"{verdict.upper()} {name}: {command}")
     if verdict != "pass":
-        print(tail)
-    return verdict == "pass"
+        print(shown)
+    return verdict
 
 
-def run_checks(stack: dict, root) -> bool:
-    """True only when at least one command ran and every one passed; stops at the first failure."""
+def run_checks(stack: dict, root) -> dict | None:
+    """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran."""
     verdicts: dict = {}
     green = run_sequence(stack, root, verdicts)
     events.check(str(root), {"definition": definition_hash(stack), "steps": verdicts, "green": green})
-    return green
+    return verdicts if green else None
 
 
 def run_sequence(stack: dict, root, verdicts: dict) -> bool:
-    commands, ran = stack.get("commands", {}), 0
+    commands = stack.get("commands", {})
     for name in stack.get("check", []):
+        if name in stack.get("unavailable", {}):
+            print(f"MISSING {name}: {stack['unavailable'][name]} could not start at init. Install the tool, then /sdlc:init")
+            return False
+        if not commands.get(name) and (root / st.DEFINITION).exists():
+            print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
+            return False
         if not commands.get(name):
             print(f"SKIP {name}: no command in stack.json")
+            verdicts[name] = "skip"
             continue
-        ran += 1
-        if not run_step(name, commands[name], root, verdicts):
+        verdicts[name] = run_one(name, stack, root)
+        if verdicts[name] not in ("pass", "ratchet"):
             return False
     if stack.get("mode") == "docs-only":
         print("DOCS-ONLY: this repo has no runnable test command (init recorded mode docs-only); only the checks above ran. Add a command to .sdlc/stack.json and drop mode once code lands")
         return True
-    if ran == 0:
-        print("RED: nothing ran; fill commands in .sdlc/stack.json")
-    return ran > 0
+    if any(verdict != "skip" for verdict in verdicts.values()):
+        return True
+    print("RED: nothing ran; fill commands in .sdlc/stack.json")
+    return False
 
 
 HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check they run does not wait on its parent's slot
@@ -143,15 +171,16 @@ RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "referenc
 
 def main() -> int:
     root = st.root()
-    stack = load_stack(root)
+    stack = st.definition(root)
     if isinstance(stack, str):
         print(stack)
         return 2
     with check_slot():
-        green = run_checks(stack, root) and perf.gate(stack, root)
+        verdicts = run_checks(stack, root)
+        green = verdicts is not None and perf.gate(stack, root)
     if not green:
         return 1
-    st.mark_checked()
+    st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
     print("GREEN: tree recorded, commit is unblocked")
     print(f"commit record template: {RECORD}")
     return 0
