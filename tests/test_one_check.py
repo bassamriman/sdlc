@@ -260,6 +260,11 @@ class ReviewFindings(Repo):
         for output in ("!!! Interrupted: 1 error during collection !!!\n1 error in 0.1s", "ImportError: Failed to import test module: t\nFAILED (errors=1)"):
             self.assertEqual(self.lint(f"printf '%s\\n' '{output}'; exit 1", ratchet={"lint": 4}).returncode, 1, output)
 
+    def test_a_quoted_source_line_does_not_count_as_a_load_failure(self) -> None:
+        quoted = '12 | NOT_RUN = "Interrupted:|during collection|ImportError while importing"'
+        out = self.lint(f"echo '{quoted}'; echo 'Found 2 errors.'; exit 1", ratchet={"lint": 2})
+        self.assertEqual(out.returncode, 0, out.stdout)
+
     def test_the_last_summary_line_of_the_output_is_the_one_counted(self) -> None:
         out = self.lint("echo 'Found 0 errors'; echo '9 failed in 0.1s'; exit 1", ratchet={"lint": 4})
         self.assertEqual(out.returncode, 1, out.stdout)

@@ -107,3 +107,4 @@ Steps: `test`, `test39` (`/usr/bin/python3` when present), `typecheck` (`claude 
 | A bad `count` regex crashed check | state.py definition | fixed: the gate stops with a message |
 | A ratcheted test step stays green if tests are deleted | check.py | deferred: only findings are counted; the diff shows it |
 | Read-only interpreter snippets that also write elsewhere are denied | guard.py | deferred: fails closed |
+| Quoted source in tool output read as a load failure | check.py NOT_RUN | fixed: matched at the start of the runner's own lines |

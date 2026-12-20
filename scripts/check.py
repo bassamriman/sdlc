@@ -20,7 +20,7 @@ import state as st
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
 NOT_STARTED = (126, 127)  # the shell could not execute the command
 # tests that never loaded did not run, so their count says nothing about the ratchet
-NOT_RUN = re.compile(r"Interrupted:|during collection|Failed to import test module|ImportError while importing")
+NOT_RUN = re.compile(r"^(?:!+ Interrupted:|ImportError: Failed to import test module|ImportError while importing test module)", re.MULTILINE)  # the runner's own lines, not quoted source
 # how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
 SUMMARIES = (
     (r"^Found \d+ (?:errors?|diagnostics?)\b.*", r"Found (\d+)"),
