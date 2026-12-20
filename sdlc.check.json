@@ -1,0 +1,11 @@
+{
+  "check": ["test", "test39", "typecheck", "types", "lint"],
+  "commands": {
+    "test": "python3 -m unittest discover -s tests",
+    "test39": "if [ -x /usr/bin/python3 ]; then /usr/bin/python3 -m unittest discover -s tests; fi",
+    "typecheck": "claude plugin validate .",
+    "types": "uvx ty@1.5.0 check --extra-search-path scripts",
+    "lint": "uvx ruff@0.17.8 check ."
+  },
+  "ratchet": {"types": 107, "lint": 326}
+}

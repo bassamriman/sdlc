@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_0hermetic  # noqa: E402
+import test_0hermetic
 import test_scripts as t  # noqa: E402
 
 REAL = str(Path(test_0hermetic.REAL_HOME) / ".local/share/sdlc")
