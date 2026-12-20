@@ -120,3 +120,25 @@ session to call it and the receiver can hold or refuse it.
 ## Merge of main (PR 20)
 `orchestrate` keeps both behaviours: it reports `untrusted` clones and prunes stray copies only. `landed` and `pr_merged` moved to
 `fleet_core.py` to keep each module under 300 lines.
+
+## Orchestrator review and merge of storage
+
+```mermaid
+stateDiagram-v2
+  [*] --> sent: resume exited 0
+  sent --> sent: reason holds, no process, 15 min doubling to 2 h
+  sent --> owner_told: third try
+  owner_told --> sent: keeps retrying at the cap
+```
+
+- `retire` treats a session waiting on a human like a busy one.
+- An agent whose worktree storage cleaned away reads as saved done, is never resumed or rung, and `wake` and `send` name
+  `fleet.py reset`. `reap` keeps a worktree while its agent has unread messages.
+- `fleet_state.py` holds the saved line, the cleaned check and `landed`.
+
+| Pitfall | Where | State |
+|---|---|---|
+| a resume into a usage limit spent the key for ever | `_used` | fixed, verified by test |
+| retire stopped a session under an attached human | `keep_reasons` | fixed, verified by test |
+| a wake resumed in a deleted folder | `attempt_wake` | fixed, verified by test |
+| a resumed turn that dies after its hook read the messages leaves no unread key; only an in-progress agent is retried, through `stalled` | `wake_reasons` | deferred: needs delivery acknowledged after the turn, inferred |

@@ -40,8 +40,18 @@ def find_root(start: Path) -> Path | None:
     return next((p for p in (start, *start.parents) if (p / ".sdlc" / "fleet.json").exists()), None)
 
 
+AGENT_NAME = re.compile(r"[\w-][\w.-]*")  # a name is a folder under the root: never ".", ".." or a path
+
+
+def checked(fleet: dict) -> dict:
+    for agent in fleet.get("agents", []):
+        if not AGENT_NAME.fullmatch(str(agent.get("name", ""))):
+            raise SystemExit(f"fleet.json: agent name {agent.get('name')!r} may contain only letters, digits, '.', '_' and '-', and may not start with '.'")
+    return fleet
+
+
 def load_fleet(root: Path) -> dict:
-    return json.loads((root / ".sdlc" / "fleet.json").read_text())
+    return checked(json.loads((root / ".sdlc" / "fleet.json").read_text()))
 
 
 def repo_dir(root: Path, agent: dict) -> Path:
@@ -49,16 +59,15 @@ def repo_dir(root: Path, agent: dict) -> Path:
     return root / agent["name"] / Path(source.rstrip("/")).name.removesuffix(".git")
 
 
-def saved_status(repo: Path) -> str:
-    """The agent's own **Status** line, lower-cased, never inferred from GitHub; in-progress when nothing is saved."""
-    context = repo / ".sdlc" / "context.md"
-    lines = context.read_text().splitlines() if context.exists() else []
-    line = next((l for l in lines if l.startswith("**Status**")), "")
-    return line.split(":", 1)[-1].strip().lower() or "in-progress"
+def reaped_file(root: Path) -> Path:
+    """Done agents whose worktree was cleaned away: their status outlives the folder it was read from."""
+    return root / bus.ORCHESTRATOR / "reaped.json"
 
 
 def read_status(root: Path, agent: dict) -> dict:
     repo = repo_dir(root, agent)
+    if not repo.exists() and (record := _load(reaped_file(root), {}).get(agent["name"])):
+        return {"name": agent["name"], "status": "done", "pr": record.get("pr"), "path": str(repo)}
     sdlc = repo / ".sdlc"
     status, pr = "not-started", None
     if (sdlc / "context.md").exists():
@@ -150,32 +159,6 @@ def pr_merged_by_branch(repo: Path, branch: str) -> bool:
     return any(contains(oid) for oid in heads)
 
 
-def pr_merged(repo: Path, pr: str | None) -> bool | None:
-    """GitHub's answer when it can give one: a squash or rebase merge leaves the branch's commits outside origin/<base>."""
-    if not pr:
-        return None
-    try:
-        out = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo, capture_output=True, text=True)
-    except OSError:
-        return None
-    return out.stdout.strip() == "MERGED" if out.returncode == 0 and out.stdout.strip() else None
-
-
-def landed(root: Path, name: str) -> bool:
-    """True when the agent's branch is already contained in origin/<base>: its PR merged, so its pr-open status is stale."""
-    fleet = load_fleet(root)
-    agent = next((a for a in fleet["agents"] if a["name"] == name), None)
-    repo = repo_dir(root, agent) if agent else None
-    if not agent or not repo or not repo.exists():
-        return False
-    verdict = pr_merged(repo, read_status(root, agent)["pr"])
-    if verdict is not None:
-        return verdict
-    subprocess.run(["git", "fetch", "-q", "origin"], cwd=repo, capture_output=True)
-    return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{agent['branch']}", f"origin/{fleet.get('base', 'main')}"],
-                          cwd=repo, capture_output=True).returncode == 0
-
-
 def deps(agent: dict, phase: str) -> list[str]:
     return [d["on"] for d in agent.get("depends", []) if d.get("phase", "start") == phase]
 
@@ -228,10 +211,23 @@ def model_flags(fleet: dict, agent: dict | None = None) -> str:
     return flags + f" --permission-mode {mode if mode in PERMISSION_MODES else 'auto'}"
 
 
+def cache_env(root: Path, fleet: dict) -> dict:
+    """Build and browser caches one fleet shares. npm, pnpm and uv keep their per-user caches, which every agent already shares;
+    browsers move here only when the user has none yet, so nothing installed is downloaded twice. fleet.json "env" wins."""
+    cache, home = root / SHARED_CACHE, Path(os.path.expanduser("~"))
+    env = {"TURBO_CACHE_DIR": str(cache / "turbo")}
+    if not any((home / p / "ms-playwright").is_dir() for p in ("Library/Caches", ".cache")) and not os.environ.get("PLAYWRIGHT_BROWSERS_PATH"):
+        env["PLAYWRIGHT_BROWSERS_PATH"] = str(cache / "ms-playwright")
+    return {**env, **{k: str(v) for k, v in fleet.get("env", {}).items()}}
+
+
+SHARED_CACHE = ".sdlc/cache"
+
+
 def agent_env(root: Path, agent: dict, fleet: dict) -> dict:
     """Environment every session of this agent runs with: its workspace, the fleet root and epic, and the autopilot switch."""
-    extra = {k: str(v) for k, v in fleet.get("env", {}).items()}  # epic-level env, e.g. to scope a personal consent hook
-    return {**extra, "SDLC_AGENT_WORKSPACE": str(root / agent["name"]), "SDLC_FLEET_ROOT": str(root), "SDLC_EPIC": fleet["name"],
+    return {**cache_env(root, fleet),  # fleet caches, then epic-level env, e.g. to scope a personal consent hook
+            "SDLC_AGENT_WORKSPACE": str(root / agent["name"]), "SDLC_FLEET_ROOT": str(root), "SDLC_EPIC": fleet["name"],
             "SDLC_AGENT_NAME": agent["name"], "SDLC_GATES": gates.encode(fleet)}
 
 

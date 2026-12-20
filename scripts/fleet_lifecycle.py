@@ -11,8 +11,10 @@ import fleet_wakes
 from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
-from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, refuse_held, repo_dir, retired, retired_file, saved_status
+from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file
+from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
+from fleet_store import clone, is_worktree, remove_workspace
 from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, wake_now
 
 
@@ -58,7 +60,11 @@ def unpushed(repo: Path, base: str | None = None) -> list[str]:
     """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
     branches whose work already landed on origin/<base> through a squash or rebase merge."""
     lost = git_out(repo, "status", "--porcelain").splitlines()
-    for branch in git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines():
+    if is_worktree(repo):  # the store's other branches are other agents' work, and they stay in the store either way
+        branches = ["HEAD"]
+    else:
+        branches = git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+    for branch in branches:
         commits = git_out(repo, "log", "--oneline", branch, "--not", "--remotes").splitlines()
         if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
             lost += commits
@@ -77,12 +83,12 @@ def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
 def keep_reasons(root: Path, agent: dict) -> list[str]:
     """Why this agent's session still has something to do. A self-retiring agent is busy by definition."""
     name = agent["name"]
-    saved, unread = saved_status(repo_dir(root, agent)), bus.unread_count(root, name)
+    saved, unread = agent_saved(root, agent), bus.unread_count(root, name)
     reasons = [] if saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
     if unread:
         reasons.append(f"it has {unread} unread message(s)")
-    if os.environ.get("SDLC_AGENT_NAME") != name and session_state(root, name) == "busy":
-        reasons.append("it is busy")
+    if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name)) in ("busy", "waiting"):
+        reasons.append("it is busy" if state == "busy" else "it is waiting on a human")
     return reasons
 
 
@@ -94,7 +100,10 @@ def retire_run(root: Path, plan: dict) -> None:
     elif plan["session"]:
         stop_and_wait(root, plan["agent"])
     if plan["clone"] != "kept":
-        shutil.rmtree(Path(plan["clone"]).parent)
+        folder = Path(plan["clone"]).parent
+        remove_workspace(Path(plan["clone"]))
+        if folder.is_dir() and {p.name for p in folder.iterdir()} <= {"BRIEF.md"}:  # an outbox or notes stay
+            shutil.rmtree(folder)
     elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
         clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
     _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
@@ -136,6 +145,12 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     if session_id(root, name):
         stop_and_wait(root, name)
         subprocess.run(["claude", "rm", session_id(root, name)[:8]], capture_output=True)
+    if not repo.exists():
+        try:
+            clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
+        except subprocess.CalledProcessError as e:
+            raise SystemExit(f"{name}: could not recreate the workspace, nothing was reset: {e}")
+    _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
     kept = backup_work(repo, name)
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
     subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)

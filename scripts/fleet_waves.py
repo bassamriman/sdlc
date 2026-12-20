@@ -13,7 +13,10 @@ import time
 from pathlib import Path
 
 from fleet_clean import prune
-from fleet_core import _load, _store, active, held, landed, pr_merged, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
+from fleet_disk import refusal
+from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
+from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
+from fleet_state import is_cleaned, landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
@@ -44,6 +47,8 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
+    if run and refused_launch(root, started):
+        return []
     for name in started:
         agent = next(a for a in fleet["agents"] if a["name"] == name)
         command = launch_command(root, agent, fleet)
@@ -59,27 +64,6 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
-def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> list[str]:
-    """READY agents whose folder Claude Code would refuse; the owner hears about each folder once, since nobody reads the watcher's stderr."""
-    by_name, skip = {a["name"]: a for a in load_fleet(root)["agents"]}, parked(root)
-    found = {n: trust.refusal(repo_dir(root, by_name[n])) for n in ready if n in by_name and n not in skip}
-    refused = {n: why for n, why in found.items() if why}
-    if run:
-        tell_untrusted(root, refused)
-    return list(refused)
-
-
-def tell_untrusted(root: Path, refused: dict[str, str]) -> None:
-    from fleet_watch import tell_owner  # fleet_watch imports this module
-    path = root / bus.ORCHESTRATOR / "untrusted.json"
-    told = _load(path, [])
-    folders = {n: str(repo_dir(root, a)) for a in load_fleet(root)["agents"] for n in [a["name"]] if n in refused}
-    for name, why in refused.items():
-        if folders[name] not in told:
-            tell_owner(root, f"{name} {why}")
-    if refused or told:
-        path.parent.mkdir(exist_ok=True)
-        _store(path, sorted(folders.values()))
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -167,7 +151,10 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=False, run=run)  # stray copies only: finished sessions stay listed until `prune --done`
-    return {**current, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
+    reaped = reap(root, run=run, finished=finished)
+    refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
+    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -237,6 +224,8 @@ def up(root: Path, *, run: bool) -> dict:
     if state == "busy":
         return {"orchestrator": "busy"}
     if state == "absent":
+        if run and (full := refusal(root)):
+            return {"orchestrator": "refused", "reason": full}
         command = orchestrator_command(root, load_fleet(root))
         if run:
             subprocess.run(command, shell=True, check=False)
@@ -279,6 +268,9 @@ def wake(root: Path, args: list[str]) -> int:
     once = "--once" in args  # sent by the fleet itself: nothing to do when the message was already read or delivered
     if once and not fleet_wakes.unread_key(root, args[0]):
         return 0
+    if args and is_cleaned(root, args[0]):
+        print(bus.cleaned_advice(args[0]))
+        return 2
     text = " ".join(a for a in args[1:] if a not in ("--run", "--once")) or "Fleet: new messages, act on them and continue your brief."
     if "--run" in args:
         sync(root)

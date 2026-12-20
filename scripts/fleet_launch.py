@@ -15,8 +15,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from fleet_core import _load, agent_env, deps, held, load_fleet, read_status, refuse_held, repo_dir, shared_dir
+from fleet_deps import provide_all
+from fleet_disk import refusal
+from fleet_core import _load, agent_env, checked, deps, held, load_fleet, reaped_file, read_status, refuse_held, repo_dir, shared_dir
 from fleet_sessions import session_flags
+from fleet_store import add_publish_remote, clone, trust_folder  # noqa: F401  (fleet re-exports them)
+from state import exclude_file, exclude_from_git
 
 
 def start_contract(root: Path, agent: dict, fleet: dict) -> str:
@@ -102,16 +106,6 @@ def orchestrator_command(root: Path, fleet: dict) -> str:
 PUBLISH_REMOTES = ("github", "upstream")
 
 
-def add_publish_remote(source: str, repo: Path) -> None:
-    """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
-    url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
-    target = url.stdout.strip()
-    if target and "://" not in target and not re.match(r"^[\w.-]+@[\w.-]+:", target) and not target.startswith("/"):
-        target = str((Path(source) / target).resolve())  # a relative origin means relative to the checkout, not to the clone
-    if url.returncode == 0 and target and target != str(Path(source).resolve()):
-        subprocess.run(["git", "-C", str(repo), "remote", "add", "github" if "github.com" in target else "upstream", target], capture_output=True)
-
-
 def publish_remote(root: Path, agent: dict) -> tuple[str, str] | None:
     """(name, url) of the real remote a path clone was given, else None."""
     repo = repo_dir(root, agent)
@@ -121,20 +115,6 @@ def publish_remote(root: Path, agent: dict) -> tuple[str, str] | None:
         if got.returncode == 0 and url:
             return name, url
     return None
-
-
-def clone(root: Path, agent: dict, base: str) -> str:
-    repo = repo_dir(root, agent)
-    if repo.exists():
-        return "exists"
-    source = agent.get("repo") or agent.get("path")
-    subprocess.run(["git", "clone", "--quiet", source, str(repo)], check=True)
-    if agent.get("path") and not agent.get("repo"):
-        add_publish_remote(source, repo)
-    switched = subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"], f"origin/{base}"], capture_output=True)
-    if switched.returncode != 0:
-        subprocess.run(["git", "-C", str(repo), "switch", "-c", agent["branch"]], capture_output=True)
-    return "cloned"
 
 
 SDLC_RULES = ("Read(.sdlc/**)", "Write(.sdlc/**)", "Edit(.sdlc/**)")
@@ -189,7 +169,8 @@ def write_settings(root: Path, agent: dict, fleet: dict) -> None:
         return
     allowed, owned = managed_rules(fleet)
     pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root), (allowed + folder_rules(root / agent["name"]), owned))
-    exclude = repo / ".git" / "info" / "exclude"
+    exclude_from_git(repo)  # .sdlc/ is session files, never work that keeps a clone alive
+    exclude = exclude_file(repo)
     if exclude.parent.exists() and ".claude/settings.local.json" not in (exclude.read_text() if exclude.exists() else ""):
         exclude.write_text((exclude.read_text() if exclude.exists() else "").rstrip("\n") + "\n.claude/settings.local.json\n")
 
@@ -221,7 +202,7 @@ def seed_shared(root: Path, fleet: dict, source: Path) -> list[str]:
 
 def init(fleet_path: Path, root: Path | None = None) -> dict:
     root = (root or fleet_path.resolve().parent).resolve()
-    fleet = json.loads(fleet_path.read_text())
+    fleet = checked(json.loads(fleet_path.read_text()))
     (root / ".sdlc").mkdir(exist_ok=True)
     target = root / ".sdlc" / "fleet.json"
     if fleet_path.resolve() != target.resolve():
@@ -230,7 +211,8 @@ def init(fleet_path: Path, root: Path | None = None) -> dict:
         shutil.copy(fleet_path, target)
     seeded = seed_shared(root, fleet, fleet_path.resolve().parent)
     report = {a["name"]: prepare(root, a, fleet) for a in fleet["agents"]}
-    trust = [str(repo_dir(root, a)) for a in fleet["agents"] if report[a["name"]] == "cloned"] + [str(root / bus.ORCHESTRATOR), str(shared_dir(root))]  # --add-dir refuses an untrusted folder
+    new = [str(trust_folder(repo_dir(root, a))) for a in fleet["agents"] if report[a["name"]].startswith("cloned")]
+    trust = list(dict.fromkeys(new)) + [str(root / bus.ORCHESTRATOR), str(shared_dir(root))]  # --add-dir refuses an untrusted folder
     return {"root": str(root), "agents": report, "resources": {"path": str(shared_dir(root)), "seeded": seeded},
             "trust_fleet": f"cd {shlex.quote(str(root))} && claude",  # one command first: Claude Code looks up the folder tree for a trusted ancestor
             "trust_once": [f"cd {shlex.quote(p)} && claude" for p in trust]}
@@ -239,11 +221,15 @@ def init(fleet_path: Path, root: Path | None = None) -> dict:
 def prepare(root: Path, agent: dict, fleet: dict) -> str:
     (root / agent["name"]).mkdir(exist_ok=True)
     (root / agent["name"] / "BRIEF.md").write_text(f"# {agent['name']}\n\n{agent.get('brief', '')}\n")
+    if agent["name"] in _load(reaped_file(root), {}) and not repo_dir(root, agent).exists():
+        return "cleaned"
     try:
-        outcome = clone(root, agent, fleet.get("base", "main"))
+        outcome = clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
         write_settings(root, agent, fleet)
         if outcome == "cloned":
             trust.mark_new(root, fleet, repo_dir(root, agent))
+            failed = [f"{k}: {v}" for k, v in provide_all(root, repo_dir(root, agent)).items() if v.startswith("failed")]
+            return f"cloned; deps {'; '.join(failed)}" if failed else outcome
         return outcome
     except subprocess.CalledProcessError as e:
         return f"clone failed: {e}"
@@ -253,6 +239,9 @@ def launch(root: Path, args: list[str]) -> int:
     fleet = load_fleet(root)
     if "--run" in args and args[0] in held(root):
         return refuse_held(args[0])
+    if "--run" in args and (full := refusal(root)):
+        print(full)
+        return 2
     if args[0] == bus.ORCHESTRATOR:
         command = orchestrator_command(root, fleet)
     else:

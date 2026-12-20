@@ -6,14 +6,15 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from fleet_core import _load, load_fleet, repo_dir, retired, saved_status
+from fleet_core import _load, load_fleet, repo_dir, retired
+from fleet_state import agent_saved
 from fleet_sessions import is_duplicate, listed_sessions, session_id, session_name
 
 
 def wrapped(root: Path) -> set[str]:
     """Agents whose session has nothing left: they saved done themselves and have read every message."""
     return {a["name"] for a in load_fleet(root)["agents"]
-            if saved_status(repo_dir(root, a)).startswith("done") and not bus.unread_count(root, a["name"])}
+            if agent_saved(root, a).startswith("done") and not bus.unread_count(root, a["name"])}
 
 
 def prune_victims(root: Path, *, finished: bool) -> list[str]:

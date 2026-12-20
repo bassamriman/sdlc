@@ -20,7 +20,7 @@ import fleetpatch  # noqa: E402
 def make_root(gates=None) -> Path:
     root = Path(tempfile.mkdtemp()).resolve()
     (root / ".sdlc").mkdir()
-    spec = {"name": "epic", "base": "main", "agents": [{"name": "api", "repo": "git@github.com:o/api.git", "branch": "f"}]}
+    spec = {"name": "epic", "base": "main", "limits": {"free_gb": 0}, "agents": [{"name": "api", "repo": "git@github.com:o/api.git", "branch": "f"}]}
     if gates:
         spec["gates"] = gates
     (root / ".sdlc" / "fleet.json").write_text(json.dumps(spec))
