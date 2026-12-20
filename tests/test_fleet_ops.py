@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 
@@ -28,6 +29,11 @@ def setUpModule() -> None:
     unittest.addModuleCleanup(scratch.stop)
 
 
+def watcher_clock(sleep):
+    """Replace the watcher's clock only: patching time.sleep also counted the sleeps inside subprocess waits, so under load the ticks ran out."""
+    return unittest.mock.patch.object(sys.modules["fleet_watch"], "time", types.SimpleNamespace(sleep=sleep))
+
+
 def watch_ticks(root, ticks: int) -> None:
     """Run the watcher for a number of sleeps, then interrupt it."""
     left = iter(range(ticks))
@@ -36,7 +42,7 @@ def watch_ticks(root, ticks: int) -> None:
         if next(left, None) is None:
             raise KeyboardInterrupt
 
-    with unittest.mock.patch.object(fleet.time, "sleep", side_effect=nap):
+    with watcher_clock(nap), fleetpatch.patch("listed_sessions", return_value=[]):
         try:
             fleet.watch(root)
         except KeyboardInterrupt:
@@ -76,7 +82,7 @@ class Watcher(unittest.TestCase):
     def test_the_watcher_ends_when_the_fleet_is_gone(self) -> None:
         root = make_root()
         (root / ".sdlc" / "fleet.json").unlink()
-        with unittest.mock.patch.object(fleet.time, "sleep", side_effect=[None, AssertionError("still looping")]):
+        with watcher_clock(unittest.mock.MagicMock(side_effect=[None, AssertionError("still looping")])):
             self.assertEqual(fleet.watch(root), 0)
 
     def step(self, root, *, run: bool, done: bool) -> int:
