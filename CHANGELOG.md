@@ -8,6 +8,11 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - `merge_by` in fleet.json (`orchestrator` or `agent`): an agent's `gh pr merge` is denied unless it says `agent`. Unset means `orchestrator` when the fleet has one.
 - A pushed branch takes its base by merge, never by rebase; a lease push is the owner's last resort.
 - `scripts/e2e_allow.py --run` probes whether a hook allow is honoured ahead of the auto-mode classifier.
+- The isolation hook ignores quoted text, comments and data heredocs, matches git only at command position, and counts an interpreter's paths only when its code writes. `sh -c`, `eval`, `ssh` and `$(...)` are still judged.
+- Interpreter code that writes `.claude` settings, `.claude.json` or `.git/` is denied, naming `fleet.py sync`.
+- `SendMessage` to the session's own subagents is no longer asked about.
+- Each clone's local settings allow Read and Edit on the agent's folder and `.sdlc/**`; `state.py context set <field> <value>` updates one saved field.
+- `fleet.py trust --run` trusts a fleet once, and later clones are marked trusted; `launch` and `orchestrate` refuse an untrusted clone with the way out. New gate `trust` (`ask` or `off`).
 - Fleet gates are read live from `fleet.json`; `fleet.py sync` re-pins every folder and `up`, `orchestrate` and `wake` run it.
 - An unattended fleet session is denied at an `ask` gate, with the next step (`status blocked:<gate>`), instead of prompting into a dead session.
 - A command that is exactly one gated action under an `auto` gate is explicitly allowed. `gh pr merge --delete-branch` now also meets the `branch_delete` gate.
