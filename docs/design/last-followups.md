@@ -18,3 +18,4 @@ flowchart TD
 | An unknown gh word blamed on merge_by | the message says alias or extension |
 | `@{u}` is set on a fresh branch, so it cannot mean "pushed" | rebase asks the publish remote with ls-remote |
 | `done` asked origin in a path-cloned fleet | it asks the publish remote |
+| A project's own `state.json` read as the check record | counted only next to `.sdlc`, or when the code searches for it (`glob`, `os.walk`) |

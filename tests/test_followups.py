@@ -166,6 +166,9 @@ class OwnStateFile(Fleet):
                      '(Path(".sdlc") / "state.json").write_text("{}")'):
             self.assertEqual(self.run_code(body), "deny", body)
         self.assertEqual(self.run_code('open("state.json", "w")', str(self.repo / ".sdlc")), "deny")
+        for body in ('for p in Path(".").rglob("state.json"): p.write_text("{}")', 'for p in glob.glob(".*/state.json"): shutil.copy("/tmp/s", p)',
+                     'for d, _, f in os.walk("."): "state.json" in f and open(d + "/state.json", "w")'):
+            self.assertEqual(self.run_code(body), "deny", body)
 
 
 class Skills(Fleet):
