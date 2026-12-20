@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import fleet_standing_config as config  # noqa: E402
+import fleet_standing_config as config
 
 
 def fleet(**over) -> dict:

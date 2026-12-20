@@ -90,10 +90,10 @@ def open_reports(repo: str, name: str) -> set:
     where = [] if local else ["--repo", repo]
     command = ["gh", "pr", "list", "--state", "open", "--label", f"standing:{name}", "--limit", "200", "--json", "body", *where]
     try:
-        out = subprocess.run(command, cwd=Path(repo).expanduser() if local else None, capture_output=True, text=True, timeout=30)
+        out = subprocess.run(command, cwd=Path(repo).expanduser() if local else None, capture_output=True, text=True, timeout=30, check=False)
         rows = json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         rows = None
     if rows is None:
         raise SourceError("open PRs could not be listed with gh, so nothing is triaged: check gh auth and the repo")
-    return {ident for row in rows for ident in re.findall(r"^Report:\s*(\S+)", row.get("body") or "", re.M)}
+    return {ident for row in rows for ident in re.findall(r"^Report:\s*(\S+)", row.get("body") or "", re.MULTILINE)}

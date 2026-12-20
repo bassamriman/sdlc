@@ -53,7 +53,7 @@ def reading_copy(job: Job) -> Path:
     copy = job.root / ".sdlc" / "standing-repos" / job.agent.name
     command = ["git", "-C", str(copy), "pull", "--ff-only", "-q"] if copy.exists() else ["git", "clone", "-q", "--depth", "1", job.agent.repo, str(copy)]
     copy.parent.mkdir(parents=True, exist_ok=True)
-    if subprocess.run(command, capture_output=True, text=True, timeout=300).returncode != 0:
+    if subprocess.run(command, capture_output=True, text=True, timeout=300, check=False).returncode != 0:
         raise SourceError(f"the repo of standing agent {job.agent.name} could not be cloned or updated")
     trust.mark_new(job.root, job.fleet, copy)
     return copy
@@ -110,7 +110,7 @@ def command(job: Job, text: str) -> list:
 def start(job: Job, text: str) -> None:
     env = {**secretless(job.fleet), **job.environment()}
     try:
-        out = subprocess.run(command(job, text), cwd=job.workspace, env=env, capture_output=True, text=True, timeout=120)
+        out = subprocess.run(command(job, text), cwd=job.workspace, env=env, capture_output=True, text=True, timeout=120, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SourceError(f"the triage session could not start ({type(error).__name__})")
     if out.returncode != 0:

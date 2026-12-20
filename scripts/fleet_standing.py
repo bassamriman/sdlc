@@ -16,10 +16,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-import gates
 import fleet_disk
 import fleet_standing_ledger as ledger
 import fleet_standing_triage as triage
+import gates
 from fleet_core import _load, _store, held, load_fleet
 from fleet_sessions import stop_named
 from fleet_standing_config import Standing, parse
@@ -193,7 +193,7 @@ def poll_once(poll: Poll) -> str:
 def log_error(root: Path) -> None:
     home(root).mkdir(parents=True, exist_ok=True)
     with (home(root) / "poller.log").open("a") as log:
-        log.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {traceback.format_exc()}")
+        log.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {traceback.format_exc()}")  # noqa: UP017 (3.9)
 
 
 def report_config(root: Path, errors: list) -> None:
@@ -207,7 +207,7 @@ def report_config(root: Path, errors: list) -> None:
 def poll_logged(poll: Poll) -> None:
     try:
         poll_once(poll)
-    except Exception:  # one agent's surprise must not end the others
+    except Exception:  # noqa: BLE001 (one agent's surprise must not end the others)
         log_error(poll.root)
 
 
@@ -219,7 +219,7 @@ def tick(root: Path, due: dict, clock: float) -> float:
     for agent in agents:
         if clock >= due.get(agent.name, clock):
             due[agent.name] = clock + agent.poll_seconds
-            poll_logged(Poll(root, fleet, agent, dt.datetime.now(dt.timezone.utc)))
+            poll_logged(Poll(root, fleet, agent, dt.datetime.now(dt.timezone.utc)))  # noqa: UP017 (3.9)
     return TICK
 
 
@@ -229,7 +229,7 @@ def run(root: Path) -> int:
     while True:
         try:
             pause = tick(root, due, time.monotonic())
-        except Exception:
+        except Exception:  # noqa: BLE001 (the loop never ends)
             log_error(root)
             pause = TICK
         time.sleep(pause)

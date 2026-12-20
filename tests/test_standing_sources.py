@@ -11,9 +11,9 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import fleet_standing_config as config  # noqa: E402
-import fleet_standing_sources as sources  # noqa: E402
-import record  # noqa: E402
+import fleet_standing_config as config
+import fleet_standing_sources as sources
+import record
 
 DSN = "postgresql://reader.ref:p%40ss-s3cret@db.example.test:6543/postgres"
 SQL = config.SupabaseSql("FEEDBACK_DB_URL", "select * from reports")
@@ -68,9 +68,9 @@ class Supabase(unittest.TestCase):
         self.assertNotIn("FEEDBACK_DB_URL", env)
 
     def test_refusals_name_the_fix_and_never_the_dsn(self) -> None:
-        cases = [dict(dsn=None), dict(psql=None), dict(dsn="not a url s3cret"),
-                 dict(run=subprocess.CompletedProcess([], 2, "", f"could not connect {DSN}"))]
-        cases += [dict(dsn=f"postgres://{u}:s3cret@h/d") for u in ("postgres", "postgres.abcref", "supabase_admin", "service_role")]
+        cases = [{"dsn": None}, {"psql": None}, {"dsn": "not a url s3cret"},
+                 {"run": subprocess.CompletedProcess([], 2, "", f"could not connect {DSN}")}]
+        cases += [{"dsn": f"postgres://{u}:s3cret@h/d"} for u in ("postgres", "postgres.abcref", "supabase_admin", "service_role")]
         for case in cases:
             with self.assertRaises(sources.SourceError, msg=str(case)) as refused:
                 self.fetch(**case)

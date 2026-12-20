@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import Union
 
 NAME = re.compile(r"^[\w-]+$")
 ENV_NAME = re.compile(r"^[A-Za-z_]\w*$")
@@ -23,7 +23,7 @@ class SupabaseSql:
     query: str
 
 
-Source = Union[Jsonl, SupabaseSql]
+Source = Union[Jsonl, SupabaseSql]  # noqa: UP007 (evaluated at runtime on 3.9)
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class Limits:
     workers: int = 1
     open_prs: int = 3
     items_per_day: int = 20
-    usd_per_day: Optional[float] = None
+    usd_per_day: float | None = None
 
 
 @dataclass(frozen=True)

@@ -10,10 +10,10 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import fleet_standing_ledger as ledger  # noqa: E402
-from fleet_standing_sources import Report, SourceError  # noqa: E402
+import fleet_standing_ledger as ledger
+from fleet_standing_sources import Report, SourceError
 
-NOW = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)  # noqa: UP017 (3.9)
 
 
 def book() -> ledger.Ledger:

@@ -8,7 +8,6 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import record
@@ -29,10 +28,10 @@ class SourceError(Exception):
 class Report:
     id: str
     at: str
-    target: Optional[str]
+    target: str | None
     reason: str
     note: str
-    fingerprint: Optional[str]
+    fingerprint: str | None
     about: str = ""
 
 
@@ -101,7 +100,7 @@ def from_sql(source: SupabaseSql, root: Path) -> list[Report]:
         raise SourceError("psql is not installed, nothing was read: install the Postgres client (brew install libpq) and put it on PATH")
     query = f"select row_to_json(r) from (\n{source.query}\n) r limit {ROW_CAP}"
     try:
-        out = subprocess.run([psql, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", query], env=env, capture_output=True, text=True, timeout=60)
+        out = subprocess.run([psql, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-c", query], env=env, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise SourceError(f"psql could not run ({type(error).__name__})")
     if out.returncode != 0:  # its message may repeat the host or user, so only the code is reported

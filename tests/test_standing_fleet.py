@@ -12,11 +12,12 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import bus
+import fleet
+import fleet_standing as standing
+import fleetpatch
 from test_standing_poll import Case, setUpModule  # noqa: F401
-import bus  # noqa: E402
-import fleet  # noqa: E402
-import fleetpatch  # noqa: E402
-import fleet_standing as standing  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 REAL_RUN = subprocess.run  # Case fakes subprocess.run; the hooks here must really run

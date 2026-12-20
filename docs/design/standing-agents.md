@@ -29,3 +29,6 @@ Report text reaches the session only as `reports.json`, labelled quoted data; th
 `fleet.py standing [status|once|run|plist]`. `run` never returns: every 30 s it re-reads `fleet.json` and polls each agent whose `poll_seconds` passed; one failure is logged and the rest go on. `fleet.py pause <name>`, `<root>/.sdlc/standing/<name>.stop` or `<root>/.sdlc/standing.stop` stop polling, stop a running triage session and release its reports without using a try.
 
 A standing agent is not in `agents`, so waves, `epic_done`, `retire` and `prune` never see it. Its session gets no bus messages and the stop gate never nudges it: an `all` broadcast must not reach a session that reads untrusted text.
+
+## Compatibility
+Python 3.9 is supported, so `timezone.utc` and the runtime `Union` of sources keep a `noqa` naming that reason instead of the newer spelling ruff prefers.
