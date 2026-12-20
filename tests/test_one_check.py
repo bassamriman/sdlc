@@ -68,5 +68,35 @@ class Steps(Repo):
         self.assertEqual(self.lint("echo 'bad: 2'; exit 1", ratchet={"lint": 2}, count={"lint": r"bad: (\d+)"}).returncode, 0)
 
 
+class Definition(Repo):
+    def define(self, **definition) -> None:
+        (self.dir / "sdlc.check.json").write_text(json.dumps(definition))
+
+    def test_the_tracked_definition_replaces_the_stack_file(self) -> None:
+        self.stack(check=["test"], commands={"test": "true"})
+        self.define(check=["test"], commands={"test": "exit 1"})
+        out = self.check()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("FAIL test: exit 1", out.stdout)
+
+    def test_a_definition_needs_no_stack_file(self) -> None:
+        self.define(check=["test"], commands={"test": "true"})
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_a_declared_step_without_a_command_is_red(self) -> None:
+        self.define(check=["test", "lint"], commands={"test": "true"})
+        out = self.check()
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("MISSING lint", out.stdout)
+
+    def test_a_malformed_definition_stops_the_gate(self) -> None:
+        self.stack(check=["test"], commands={"test": "true"})
+        for body in ("{", "[]", '{"check": "test"}'):
+            (self.dir / "sdlc.check.json").write_text(body)
+            out = self.check()
+            self.assertEqual(out.returncode, 2, body + out.stdout + out.stderr)
+            self.assertIn("sdlc.check.json", out.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

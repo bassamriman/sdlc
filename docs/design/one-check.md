@@ -16,3 +16,15 @@ flowchart TD
 | A missing linter reported green | check.py run_one | fixed, verified |
 | Findings quote source text that looks like "command not found" | check.py run | fixed: a ratcheted step is judged by exit code and count, inferred |
 | A ratchet hides one new finding when another is fixed | check.py run | deferred: counts only, by design |
+
+## Definition (scripts/state.py definition)
+
+```mermaid
+flowchart LR
+  A{sdlc.check.json tracked at root?} -->|yes| D[the whole definition: check, commands, ratchet, count, budgets]
+  A -->|no| S[.sdlc/stack.json]
+  D -->|unreadable or wrong shape| X[gate stops, exit 2]
+  S -->|unreadable or wrong shape| X
+```
+
+A declared step with no command is red under `sdlc.check.json`; `stack.json` keeps SKIP for a step the pack leaves empty.

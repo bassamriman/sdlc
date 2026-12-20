@@ -40,6 +40,29 @@ def path(cwd: str | None = None) -> Path:
     return root(cwd) / ".sdlc" / "state.json"
 
 
+DEFINITION = "sdlc.check.json"  # tracked at the repo root: what "green" means; .sdlc/stack.json only for repos without one
+
+
+def definition_file(r: Path) -> Path:
+    tracked = r / DEFINITION
+    return tracked if tracked.exists() else r / ".sdlc" / "stack.json"
+
+
+def definition(r: Path) -> dict | str:
+    """The check definition, or the line to print when it cannot be used."""
+    target = definition_file(r)
+    name = target.relative_to(r).as_posix()
+    if not target.exists():
+        return f"no {name}: run /sdlc:init"
+    fix = "fix it" if target.name == DEFINITION else "fix it or delete it and run /sdlc:init"
+    try:
+        found = json.loads(target.read_text())
+    except (OSError, ValueError) as exc:
+        return f"malformed {name} ({exc}): {fix}"
+    shaped = isinstance(found, dict) and isinstance(found.get("check", []), list) and all(isinstance(found.get(k, {}), dict) for k in ("commands", "ratchet", "count"))
+    return found if shaped else f"malformed {name} (check is a list; commands, ratchet and count are objects): {fix}"
+
+
 def load(cwd: str | None = None) -> dict:
     try:
         return json.loads(path(cwd).read_text())

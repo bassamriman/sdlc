@@ -58,17 +58,6 @@ def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = Non
     return ("missing" if out.returncode in NOT_STARTED or MISSING_TOOL.search(text[-600:]) else "fail"), tail
 
 
-def load_stack(root) -> dict | str:
-    """The parsed stack, or the line to print when it cannot be used."""
-    target = root / ".sdlc" / "stack.json"
-    if not target.exists():
-        return "no .sdlc/stack.json: run /sdlc:init"
-    try:
-        return json.loads(target.read_text())
-    except ValueError as exc:
-        return f"malformed .sdlc/stack.json ({exc}): fix it or delete it and run /sdlc:init"
-
-
 def definition_hash(stack: dict) -> str:
     """Names what "green" ran: the commands and their order, as loaded."""
     chosen = {name: stack.get("commands", {}).get(name) for name in stack.get("check", [])}
@@ -98,6 +87,9 @@ def run_checks(stack: dict, root) -> bool:
 def run_sequence(stack: dict, root, verdicts: dict) -> bool:
     commands, ran = stack.get("commands", {}), 0
     for name in stack.get("check", []):
+        if not commands.get(name) and (root / st.DEFINITION).exists():
+            print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
+            return False
         if not commands.get(name):
             print(f"SKIP {name}: no command in stack.json")
             continue
@@ -169,7 +161,7 @@ RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "referenc
 
 def main() -> int:
     root = st.root()
-    stack = load_stack(root)
+    stack = st.definition(root)
     if isinstance(stack, str):
         print(stack)
         return 2
