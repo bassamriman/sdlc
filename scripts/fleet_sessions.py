@@ -105,6 +105,14 @@ def session_state(root: Path, name: str, listing: list[dict] | None = None) -> s
     return "idle" if alive(row) else "stopped"
 
 
+def stop_named(root: Path, name: str) -> None:
+    """Stop every live session carrying this fleet name; the kill switch of a standing agent."""
+    wanted = session_name(root, name)
+    for row in listed_sessions():
+        if row.get("name") == wanted and row.get("sessionId") and alive(row):
+            subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True)
+
+
 def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
     """Stop the session's process and wait until it is gone, so a resume continues the same session instead of forking a copy."""
     sid = session_id(root, name)

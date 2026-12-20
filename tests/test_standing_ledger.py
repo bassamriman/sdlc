@@ -16,6 +16,10 @@ from fleet_standing_sources import Report, SourceError  # noqa: E402
 NOW = dt.datetime(2026, 12, 20, 12, tzinfo=dt.timezone.utc)
 
 
+def book() -> ledger.Ledger:
+    return ledger.Ledger(Path(tempfile.mkdtemp()) / "a" / "ledger.json", {})
+
+
 def rep(ident: str, target=None, fingerprint=None) -> Report:
     return Report(ident, "t", target, "broken", "n", fingerprint)
 
@@ -26,46 +30,47 @@ def states(entries: dict) -> dict:
 
 class Dedupe(unittest.TestCase):
     def test_known_ids_open_prs_and_same_target_or_fingerprint(self) -> None:
-        entries: dict = {}
-        ledger.add(entries, [rep("a", "node:1", "f1")], set(), NOW)
-        ledger.add(entries, [rep("a", "node:1"), rep("b", "node:1"), rep("c", "node:2", "f1"), rep("d", "node:3"), rep("e"), rep("f")], {"d"}, NOW)
-        self.assertEqual(states(entries), {"a": ("seen", None), "b": ("closed", "a"), "c": ("closed", "a"), "d": ("pr-open", None),
+        kept = book()
+        kept.add([rep("a", "node:1", "f1")], set(), NOW)
+        kept.add([rep("a", "node:1"), rep("b", "node:1"), rep("c", "node:2", "f1"), rep("d", "node:3"), rep("e"), rep("f")], {"d"}, NOW)
+        self.assertEqual(states(kept.entries), {"a": ("seen", None), "b": ("closed", "a"), "c": ("closed", "a"), "d": ("pr-open", None),
                                            "e": ("seen", None), "f": ("seen", None)})
 
     def test_a_merged_or_closed_target_can_be_reported_again(self) -> None:
-        entries: dict = {}
-        ledger.add(entries, [rep("a", "node:1")], set(), NOW)
-        entries["a"]["state"] = "merged"
-        ledger.add(entries, [rep("b", "node:1")], set(), NOW)
-        self.assertEqual(entries["b"]["state"], "seen")
+        kept = book()
+        kept.add([rep("a", "node:1")], set(), NOW)
+        kept.entries["a"]["state"] = "merged"
+        kept.add([rep("b", "node:1")], set(), NOW)
+        self.assertEqual(kept.entries["b"]["state"], "seen")
 
     def test_batch_and_daily_limit(self) -> None:
-        entries: dict = {}
-        ledger.add(entries, [rep(x) for x in "abcde"], set(), NOW)
-        first = ledger.waiting(entries, batch=2, per_day=3, now=NOW)
-        ledger.claim(entries, first, "b1", NOW)
+        kept = book()
+        kept.add([rep(x) for x in "abcde"], set(), NOW)
+        first = kept.waiting(batch=2, per_day=3, now=NOW)
+        kept.claim(first, "b1", NOW)
         self.assertEqual(first, ["a", "b"])
-        self.assertEqual(ledger.waiting(entries, batch=2, per_day=3, now=NOW), ["c"])
-        self.assertEqual(ledger.waiting(entries, batch=2, per_day=3, now=NOW + dt.timedelta(days=1)), ["c", "d"])
+        self.assertEqual(kept.waiting(batch=2, per_day=3, now=NOW), ["c"])
+        self.assertEqual(kept.waiting(batch=2, per_day=3, now=NOW + dt.timedelta(days=1)), ["c", "d"])
 
     def test_a_released_batch_is_retried_once(self) -> None:
-        entries: dict = {}
-        ledger.add(entries, [rep("a")], set(), NOW)
+        kept = book()
+        kept.add([rep("a")], set(), NOW)
         for again in (["a"], []):
-            ledger.claim(entries, ["a"], "b", NOW)
-            ledger.release(entries, ["a"])
-            self.assertEqual(ledger.waiting(entries, batch=5, per_day=9, now=NOW), again)
+            kept.claim(["a"], "b", NOW)
+            kept.release(["a"])
+            self.assertEqual(kept.waiting(batch=5, per_day=9, now=NOW), again)
 
 
 class Storage(unittest.TestCase):
     def test_round_trip_and_a_corrupt_ledger_is_refused_not_emptied(self) -> None:
-        path = Path(tempfile.mkdtemp()) / "a" / "ledger.json"
-        self.assertEqual(ledger.load(path), {})
-        ledger.save(path, {"a": {"state": "seen"}})
-        self.assertEqual(ledger.load(path), {"a": {"state": "seen"}})
-        path.write_text("{half")
+        kept = book()
+        self.assertEqual(ledger.load(kept.path).entries, {})
+        kept.entries["a"] = {"state": "seen"}
+        kept.save()
+        self.assertEqual(ledger.load(kept.path).entries, {"a": {"state": "seen"}})
+        kept.path.write_text("{half")
         with self.assertRaises(SourceError):
-            ledger.load(path)
+            ledger.load(kept.path)
 
 
 class OpenPrs(unittest.TestCase):

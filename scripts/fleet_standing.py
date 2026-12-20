@@ -1,24 +1,30 @@
 """Standing agents: poll a source in plain Python (no tokens while nothing is new), keep the ledger, and start one triage
-session for new reports. Step 1 reads and proposes; it changes no code. CLI: fleet.py standing [run|once|status|plist]."""
+session for new reports. Step 1 reads and proposes; it changes no code. CLI: fleet.py standing [status|once|run|plist]."""
 from __future__ import annotations
 
 import contextlib
 import datetime as dt
 import fcntl
-import subprocess
+import json
+import sys
+import time
+import traceback
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import gates
 import fleet_disk
 import fleet_standing_ledger as ledger
 import fleet_standing_triage as triage
-from fleet_core import _load, _store, held
-from fleet_sessions import alive, listed_sessions, session_name
-from fleet_standing_config import Standing
+from fleet_core import _load, _store, held, load_fleet
+from fleet_sessions import stop_named
+from fleet_standing_config import Standing, parse
 from fleet_standing_sources import SourceError, fetch
 from fleet_watch import tell_owner
 
 TRIAGE_LIMIT = dt.timedelta(hours=2)
+TICK = 30
+USAGE = "usage: fleet.py standing [status|once|run|plist]"
 
 
 def home(root: Path) -> Path:
@@ -34,10 +40,27 @@ def stopped(root: Path, name: str) -> bool:
     return name in held(root) or (root / ".sdlc" / "standing.stop").exists() or (home(root) / f"{name}.stop").exists()
 
 
+@dataclass
+class Poll:
+    """One look at one standing agent's source; memory is what survives to the next one."""
+    root: Path
+    fleet: dict
+    agent: Standing
+    now: dt.datetime
+    memory: dict = field(default_factory=dict)
+
+    @property
+    def folder(self) -> Path:
+        return folder(self.root, self.agent.name)
+
+    def tell(self, text: str) -> None:
+        tell_owner(self.root, f"standing {self.agent.name}: {text}")
+
+
 @contextlib.contextmanager
-def only_one(root: Path, name: str):
-    folder(root, name).mkdir(parents=True, exist_ok=True)
-    with (folder(root, name) / "lock").open("a") as handle:
+def only_one(poll: Poll):
+    poll.folder.mkdir(parents=True, exist_ok=True)
+    with (poll.folder / "lock").open("a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -46,39 +69,62 @@ def only_one(root: Path, name: str):
         yield True
 
 
-def tell_once(root: Path, name: str, state: dict, text: str) -> None:
-    if text not in state.setdefault("told", []):
-        state["told"].append(text)
-        tell_owner(root, f"standing {name}: {text}")
+def tell_once(root: Path, memory: dict, text: str) -> None:
+    if text not in memory.setdefault("told", []):
+        memory["told"].append(text)
+        tell_owner(root, f"standing {text}")
 
 
-def stop_sessions(root: Path, name: str) -> None:
-    wanted = session_name(root, name)
-    for row in listed_sessions():
-        if row.get("name") == wanted and row.get("sessionId") and alive(row):
-            subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True)
-
-
-def collect(root: Path, name: str, state: dict, entries: dict, now: dt.datetime) -> None:
-    """Close the batch in flight once its digest exists; give its reports back when the session took too long."""
-    flight = state.get("inflight")
+def give_back(poll: Poll) -> None:
+    """The kill switch also ends a triage in flight; its reports wait, without costing them a try."""
+    flight = poll.memory.pop("inflight", None)
     if not flight:
         return
-    batch, ids = Path(flight["batch"]), [i for i in flight["ids"] if i in entries]
+    stop_named(poll.root, poll.agent.name)
+    book = ledger.load(poll.folder / "ledger.json")
+    for ident in flight["ids"]:
+        book.entries.get(ident, {}).pop("batch", None)
+    book.save()
+
+
+def finish(poll: Poll, book: ledger.Ledger, batch: Path) -> None:
+    ids = [i for i in poll.memory["inflight"]["ids"] if i in book.entries]
+    for ident in ids:
+        written = (batch / triage.proposal_name(ident)).exists()
+        book.entries[ident]["state"] = (ledger.State.PROPOSED if written else ledger.State.TRIAGED).value
+    poll.tell(f"{len(ids)} report(s) triaged, digest at {batch / 'digest.md'}")
+
+
+def expire(poll: Poll, book: ledger.Ledger) -> None:
+    stop_named(poll.root, poll.agent.name)
+    ids = [i for i in poll.memory["inflight"]["ids"] if i in book.entries]
+    book.release(ids)
+    given_up = [i for i in ids if book.entries[i]["attempts"] >= ledger.ATTEMPTS]
+    if given_up:
+        poll.tell(f"no digest after {ledger.ATTEMPTS} tries for report(s) {', '.join(given_up)[:200]}; see its sessions")
+
+
+def collect(poll: Poll, book: ledger.Ledger) -> None:
+    """Close the batch in flight once its digest exists; give its reports back when the session took too long."""
+    flight = poll.memory.get("inflight")
+    if not flight:
+        return
+    batch = Path(flight["batch"])
     if (batch / "digest.md").exists():
-        for ident in ids:
-            written = (batch / triage.proposal_name(ident)).exists()
-            entries[ident]["state"] = (ledger.State.PROPOSED if written else ledger.State.TRIAGED).value
-        tell_owner(root, f"standing {name}: {len(ids)} report(s) triaged, digest at {batch / 'digest.md'}")
-    elif now - dt.datetime.fromisoformat(flight["started"]) > TRIAGE_LIMIT:
-        stop_sessions(root, name)
-        ledger.release(entries, ids)
-        given_up = [i for i in ids if entries[i]["attempts"] >= ledger.ATTEMPTS]
-        if given_up:
-            tell_owner(root, f"standing {name}: no digest after {ledger.ATTEMPTS} tries for report(s) {', '.join(given_up)[:200]}; see its sessions")
+        finish(poll, book, batch)
+    elif poll.now - dt.datetime.fromisoformat(flight["started"]) > TRIAGE_LIMIT:
+        expire(poll, book)
     else:
         return
-    del state["inflight"]
+    del poll.memory["inflight"]
+    book.save()
+
+
+def take_new(poll: Poll, book: ledger.Ledger) -> None:
+    reports = [r for r in fetch(poll.agent.source, poll.root) if r.id not in book.entries]
+    if reports:
+        book.add(reports, ledger.open_reports(poll.agent.repo, poll.agent.name), poll.now)
+        book.save()
 
 
 def blocked_launch(root: Path, fleet: dict) -> str | None:
@@ -87,47 +133,125 @@ def blocked_launch(root: Path, fleet: dict) -> str | None:
     return fleet_disk.refusal(root)
 
 
-def step(root: Path, fleet: dict, agent: Standing, state: dict, now: dt.datetime) -> str:
-    path = folder(root, agent.name) / "ledger.json"
-    entries = ledger.load(path)
-    collect(root, agent.name, state, entries, now)
-    ledger.save(path, entries)
-    reports = [r for r in fetch(agent.source, root) if r.id not in entries]
-    if reports:
-        ledger.add(entries, reports, ledger.open_reports(agent.repo, agent.name), now)
-        ledger.save(path, entries)
-    if "inflight" in state:
-        return "waiting"
-    ids = ledger.waiting(entries, agent.batch, agent.limits.items_per_day, now)
-    if not ids:
-        return "idle"
-    why = blocked_launch(root, fleet)
+def start(poll: Poll, book: ledger.Ledger, ids: list) -> str:
+    why = blocked_launch(poll.root, poll.fleet)
     if why:
-        tell_once(root, agent.name, state, why)
+        tell_once(poll.root, poll.memory, f"{poll.agent.name}: {why}")
         return "held"
-    batch_id = now.strftime("%Y%m%dT%H%M%S")
-    batch = triage.launch(root, fleet, agent, batch_id, entries, ids)
-    ledger.claim(entries, ids, batch_id, now)
-    ledger.save(path, entries)
-    state.update(inflight={"batch": str(batch), "ids": ids, "started": now.isoformat()}, told=[])
+    batch_id = poll.now.strftime("%Y%m%dT%H%M%S")
+    batch = triage.launch(triage.Job(poll.root, poll.fleet, poll.agent), batch_id, {i: book.entries[i] for i in ids})
+    book.claim(ids, batch_id, poll.now)
+    book.save()
+    poll.memory.update(inflight={"batch": str(batch), "ids": ids, "started": poll.now.isoformat()}, told=[])
     return "launched"
 
 
-def poll_once(root: Path, fleet: dict, agent: Standing, now: dt.datetime) -> str:
+def step(poll: Poll) -> str:
+    book = ledger.load(poll.folder / "ledger.json")
+    collect(poll, book)
+    take_new(poll, book)
+    if "inflight" in poll.memory:
+        return "waiting"
+    ids = book.waiting(poll.agent.batch, poll.agent.limits.items_per_day, poll.now)
+    return start(poll, book, ids) if ids else "idle"
+
+
+def failed(poll: Poll, why: SourceError) -> str:
+    with (poll.folder / "errors.log").open("a") as log:
+        log.write(f"{poll.now.isoformat()} {why}\n")
+    tell_once(poll.root, poll.memory, f"{poll.agent.name}: {why}")
+    return "error"
+
+
+def attempt(poll: Poll) -> str:
+    try:
+        if stopped(poll.root, poll.agent.name):
+            give_back(poll)
+            return "paused"
+        return step(poll)
+    except SourceError as why:
+        return failed(poll, why)
+
+
+def poll_once(poll: Poll) -> str:
     """paused | busy | idle | waiting | held | launched | error. A failure is logged and told to the owner once."""
-    if stopped(root, agent.name):
-        return "paused"
-    with only_one(root, agent.name) as mine:
+    with only_one(poll) as mine:
         if not mine:
             return "busy"
-        state_file = folder(root, agent.name) / "state.json"
-        state = _load(state_file, {})
+        kept = poll.folder / "poll.json"
+        poll.memory = _load(kept, {})
         try:
-            return step(root, fleet, agent, state, now)
-        except SourceError as why:
-            with (folder(root, agent.name) / "errors.log").open("a") as log:
-                log.write(f"{now.isoformat()} {why}\n")
-            tell_once(root, agent.name, state, str(why))
-            return "error"
+            return attempt(poll)
         finally:
-            _store(state_file, state)
+            _store(kept, poll.memory)
+
+
+def log_error(root: Path) -> None:
+    home(root).mkdir(parents=True, exist_ok=True)
+    with (home(root) / "poller.log").open("a") as log:
+        log.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {traceback.format_exc()}")
+
+
+def report_config(root: Path, errors: list) -> None:
+    home(root).mkdir(parents=True, exist_ok=True)
+    memory = _load(home(root) / "config.json", {})
+    for error in errors:
+        tell_once(root, memory, f"config: {error}")
+    _store(home(root) / "config.json", memory)
+
+
+def poll_logged(poll: Poll) -> None:
+    try:
+        poll_once(poll)
+    except Exception:  # one agent's surprise must not end the others
+        log_error(poll.root)
+
+
+def tick(root: Path, due: dict, clock: float) -> float:
+    """Poll every standing agent whose interval has passed; fleet.json is read again each time. Returns the seconds to sleep."""
+    fleet = load_fleet(root)
+    agents, errors = parse(fleet)
+    report_config(root, errors)
+    for agent in agents:
+        if clock >= due.get(agent.name, clock):
+            due[agent.name] = clock + agent.poll_seconds
+            poll_logged(Poll(root, fleet, agent, dt.datetime.now(dt.timezone.utc)))
+    return TICK
+
+
+def run(root: Path) -> int:
+    """Never returns: a failure is logged and the next tick tries again. launchd restarts the process if it dies."""
+    due: dict = {}
+    while True:
+        try:
+            pause = tick(root, due, time.monotonic())
+        except Exception:
+            log_error(root)
+            pause = TICK
+        time.sleep(pause)
+
+
+def described(root: Path, agent: Standing) -> dict:
+    states = [e["state"] for e in ledger.load(folder(root, agent.name) / "ledger.json").entries.values()]
+    flight = _load(folder(root, agent.name) / "poll.json", {}).get("inflight", {})
+    return {"paused": stopped(root, agent.name), "reports": {s: states.count(s) for s in sorted(set(states))},
+            "merge": agent.merge, "inflight": flight.get("batch")}
+
+
+def status(root: Path) -> dict:
+    agents, errors = parse(load_fleet(root))
+    report = {agent.name: described(root, agent) for agent in agents}
+    return {**report, **({"errors": errors} if errors else {})}
+
+
+def cli(root: Path, args: list[str]) -> int:
+    cmd = args[0] if args else "status"
+    if cmd == "run":
+        return run(root)
+    if cmd not in ("status", "once"):
+        print(USAGE, file=sys.stderr)
+        return 2
+    if cmd == "once":
+        tick(root, {}, time.monotonic())
+    print(json.dumps(status(root), indent=2))
+    return 0

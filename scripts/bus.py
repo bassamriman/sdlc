@@ -79,12 +79,22 @@ def newest_unread(root: Path, me: str) -> str:
     return rows[-1]["ts"] if rows else ""
 
 
+def standing(root: Path, name: str) -> bool:
+    try:
+        return any(s.get("name") == name for s in json.loads((root / ".sdlc" / "fleet.json").read_text()).get("standing", []))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def unread_lines() -> list[str]:
     """My unread messages as lines, newest ten; reading marks them read, so the agent never has to call inbox itself.
     Empty outside a fleet session."""
     if not os.environ.get("SDLC_FLEET_ROOT"):
         return []
-    rows = inbox(*identity(), unread_only=True)
+    root, me = identity()
+    if standing(root, me):
+        return []  # a standing agent's session reads untrusted reports and takes no part in the epic
+    rows = inbox(root, me, unread_only=True)
     lines = [f"[fleet bus] {r['from']} -> {r['to']}: {r['text']}" for r in rows[-10:]]
     if len(rows) > 10:
         lines.append(f"[fleet bus] {len(rows) - 10} older unread message(s): bus.py inbox --all")

@@ -68,8 +68,8 @@ def from_jsonl(source: Jsonl, root: Path) -> list[Report]:
     return [r for r in found if r.id not in resolved]
 
 
-def pg_env(source: SupabaseSql) -> dict:
-    """The PG* variables for psql; refuses a missing, unreadable or admin connection string."""
+def parts_of(source: SupabaseSql) -> tuple:
+    """(url, port, user, host) of the connection string; refuses a missing, unreadable or admin one."""
     dsn = os.environ.get(source.dsn_env, "")
     if not dsn:
         raise SourceError(f"{source.dsn_env} is not set: {ROLE_FIX}, then export it for the poller (.sdlc/standing.env)")
@@ -82,6 +82,12 @@ def pg_env(source: SupabaseSql) -> dict:
         raise SourceError(f"{source.dsn_env} is not a postgresql://user:password@host/database URL")
     if user.split(".")[0] in ADMINS:
         raise SourceError(f"{source.dsn_env} logs in as an admin role, refused: {ROLE_FIX}")
+    return url, port, user, host
+
+
+def pg_env(source: SupabaseSql) -> dict:
+    """The PG* variables for psql."""
+    url, port, user, host = parts_of(source)
     mode = parse_qs(url.query).get("sslmode", ["require"])[0]
     inherited = {k: v for k, v in os.environ.items() if not k.startswith("PG") and k != source.dsn_env}
     return {**inherited, "PGHOST": host, "PGPORT": str(port), "PGUSER": user, "PGPASSWORD": unquote(url.password or ""),

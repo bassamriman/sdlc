@@ -260,6 +260,11 @@ def parked(root: Path) -> set[str]:
     return retired(root) | held(root)
 
 
+def standing_names(root: Path) -> list[str]:
+    """Standing agents live beside "agents", so nothing that walks the epic ever counts them."""
+    return [s["name"] for s in _load(root / ".sdlc" / "fleet.json", {}).get("standing", []) if isinstance(s, dict) and s.get("name")]
+
+
 def known_agent(root: Path, args: list[str]) -> str | None:
     """The agent named first in args, or None after saying which names exist."""
     names = [a["name"] for a in load_fleet(root)["agents"]]

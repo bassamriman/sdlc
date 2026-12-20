@@ -19,3 +19,8 @@ A `standing` array in `fleet.json` sits beside `agents`. Code that walks `agents
 
 ## Untrusted report text
 Report text reaches the session only as `reports.json`, labelled quoted data; the prompt carries none of it. The session has `Read,Grep,Glob,Write` and no MCP servers, runs in `dontAsk` mode, is denied `Bash`, the web, `.env` files and edits to the repo, and gets no connection string in its environment. The isolation hook keeps its writes inside `<root>/<name>/`.
+
+## Loop, kill switch and accounting
+`fleet.py standing [status|once|run|plist]`. `run` never returns: every 30 s it re-reads `fleet.json` and polls each agent whose `poll_seconds` passed; one failure is logged and the rest go on. `fleet.py pause <name>`, `<root>/.sdlc/standing/<name>.stop` or `<root>/.sdlc/standing.stop` stop polling, stop a running triage session and release its reports without using a try.
+
+A standing agent is not in `agents`, so waves, `epic_done`, `retire` and `prune` never see it. Its session gets no bus messages and the stop gate never nudges it: an `all` broadcast must not reach a session that reads untrusted text.

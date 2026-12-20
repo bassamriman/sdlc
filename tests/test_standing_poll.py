@@ -12,6 +12,8 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fleetpatch  # noqa: E402
 import fleet_standing as standing  # noqa: E402
 import fleet_standing_config as config  # noqa: E402
 import fleet_standing_ledger as ledger  # noqa: E402
@@ -41,10 +43,10 @@ class Case(unittest.TestCase):
         patcher = unittest.mock.patch.object(subprocess, "run", side_effect=self.run_fake)
         patcher.start()
         self.addCleanup(patcher.stop)
-        for name, value in (("tell_owner", lambda root, text: self.told.append(text)), ("listed_sessions", lambda: [])):
-            patcher = unittest.mock.patch.object(standing, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        for patching in (fleetpatch.patch("listed_sessions", return_value=[]),
+                         unittest.mock.patch.object(standing, "tell_owner", lambda root, text: self.told.append(text))):
+            patching.__enter__()
+            self.addCleanup(patching.__exit__, None, None, None)
         self.told: list = []
 
     def run_fake(self, argv, **kw):
@@ -62,10 +64,10 @@ class Case(unittest.TestCase):
 
     def poll(self, now=NOW) -> str:
         (agent,), _ = config.parse(self.spec)
-        return standing.poll_once(self.root, self.spec, agent, now)
+        return standing.poll_once(standing.Poll(self.root, self.spec, agent, now))
 
     def entries(self) -> dict:
-        return ledger.load(standing.folder(self.root, "watch") / "ledger.json")
+        return ledger.load(standing.folder(self.root, "watch") / "ledger.json").entries
 
     def batch(self) -> Path:
         return next((self.root / "watch" / ".sdlc" / "batches").iterdir())
