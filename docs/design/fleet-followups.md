@@ -24,7 +24,11 @@ flowchart TD
 | Remote URL rewritten by an earlier `git remote set-url` | not caught |
 | A push on a later line, behind a wrapper (`timeout`, `env`), by full path, or in another agent's worktree | read command by command (shellread); the worktree must be the agent's own |
 | `sh -c`, `eval`, `$(...)` | a push inside is refused |
+| Piped into a shell, inline code, plumbing (`send-pack`, `subtree push`), exported variables, nested aliases, gh aliases | refused |
 | A script file, or a program name held in a variable | not caught |
+
+**Limit:** the hook reads command text, so it stops mistakes and ordinary drift, not an agent set on getting round it. Only a server-side
+rule (GitHub branch protection on the base) can enforce it.
 
 Probe (`scripts/e2e_allow.py --run`): a lease push to a throwaway local origin, without and with an allowing hook. Verdict read from the bare repo.
 It has been tested only against a stub `claude`; it has not been run against the real classifier.

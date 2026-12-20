@@ -19,7 +19,7 @@ class PushTarget(Fleet):
         other.mkdir()
         subprocess.run(["git", "init", "-q", str(other)], check=True)
         for command in ("git push", "git push origin", "git push origin main", "git push upstream feat", "git push .. feat",
-                        "git push origin feat:main", "git push origin HEAD", "git push origin feat other", "git push --all origin",
+                        "git push origin feat:main", "git push origin feat other", "git push --all origin",
                         "git push --tags origin feat", "git push --mirror origin", "git push --repo=x origin feat", "git push origin --delete main",
                         "git -c remote.origin.url=x push origin feat", "GIT_DIR=/x git push origin feat", "cd ../scratch && git push origin feat",
                         "git -C ../scratch push origin feat", "git push origin feat && git push origin main", "git push origin $(x)"):
@@ -37,6 +37,21 @@ class PushTarget(Fleet):
         for command in ("git config alias.p push", "git config remote.origin.push refs/heads/feat:refs/heads/main"):
             self.git(*command.split()[1:])
             self.assertEqual(self.guard("git p origin main" if "alias" in command else "git push origin feat"), "deny", command)
+
+    def test_second_review_findings_are_refused(self) -> None:
+        self.git("config", "alias.y", "push")
+        self.git("config", "alias.x", "y")
+        for command in ("echo git push origin main | sh", "printf 'cat <<EOF | bash\ngit push origin main\nEOF' | sh",
+                        "script -q /dev/null git push origin main", "taskpolicy -b git push origin main",
+                        "python3 -c \"import os; os.system('git push origin main')\"", "git x origin main", 'X=.; git -C "$X" x origin main',
+                        "git send-pack https://example.com/r.git HEAD:refs/heads/main", "git subtree push --prefix=. origin main",
+                        "export GIT_DIR=/x/.git; git push origin feat", "GIT_CONFIG_COUNT=1; git push origin feat"):
+            self.assertEqual(self.guard(command, "default"), "deny", command)
+
+    def test_head_is_the_own_branch_when_it_is_checked_out(self) -> None:
+        self.assertNotEqual(self.guard("git push -u origin HEAD"), "deny")
+        self.git("switch", "-q", "-c", "elsewhere")
+        self.assertEqual(self.guard("git push -u origin HEAD"), "deny")
 
     def test_text_that_only_mentions_a_push_is_not_one(self) -> None:
         for command in ("echo git push origin main", "git log --grep push", "git commit -m 'git push origin main'",
@@ -96,7 +111,8 @@ class MergeBy(Fleet):
         (self.root / "orchestrator").mkdir()
         self.fleet(autopilot=True, gates={"review": "off"})
         for command in ("gh pr create --fill && gh pr merge --merge", "gh -R o/api pr merge 3", "timeout 9 gh pr merge --merge",
-                        "gh api -X PUT repos/o/api/pulls/3/merge", "sh -c 'gh pr merge --merge'"):
+                        "gh api -X PUT repos/o/api/pulls/3/merge", "sh -c 'gh pr merge --merge'", "gh mm 12 --squash",
+                        "gh api -X PUT 'repos/o/api/pulls/3/mer'ge"):
             self.assertEqual(self.guard(command, "default"), "deny", command)
 
     def test_a_typo_and_an_explicit_orchestrator_tighten(self) -> None:
