@@ -63,9 +63,9 @@ class TrustOnce(Fleet):
     def test_trust_marks_existing_and_later_clones_and_keeps_everything_else(self) -> None:
         self.init("api")
         self.assertEqual(self.quiet("trust", "--run")[0], 0)
-        self.assertIn(str(self.root / "api" / "source"), self.trusted())
+        self.assertTrue(trust.is_trusted(self.root / "api" / "source"))
         self.init("api", "web")
-        self.assertIn(str(self.root / "web" / "source"), self.trusted())
+        self.assertTrue(trust.is_trusted(self.root / "web" / "source"))
         saved = json.loads(self.config.read_text())
         self.assertEqual((saved["keep"], saved["projects"]["/elsewhere"]), (1, {"history": []}))
 

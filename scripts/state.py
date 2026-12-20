@@ -47,8 +47,19 @@ def load(cwd: str | None = None) -> dict:
         return {}
 
 
+def exclude_file(r: Path) -> Path:
+    """info/exclude of the repository; a linked worktree (.git is a file) shares the one in its main repository."""
+    git_dir = r / ".git"
+    if git_dir.is_file():
+        git_dir = r / git_dir.read_text().partition(":")[2].strip()
+        common = git_dir / "commondir"
+        if common.is_file():
+            git_dir = (git_dir / common.read_text().strip()).resolve()
+    return git_dir / "info" / "exclude"
+
+
 def exclude_from_git(r: Path) -> None:
-    exclude = r / ".git" / "info" / "exclude"
+    exclude = exclude_file(r)
     if not exclude.parent.exists():
         return
     text = exclude.read_text() if exclude.exists() else ""
