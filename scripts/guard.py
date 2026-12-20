@@ -59,6 +59,15 @@ def gate_open(cwd: str | None) -> bool:
     return state.get("checked_hash") == st.tree_hash(cwd) and state.get("checked_definition") == st.fingerprint(definition)
 
 
+def merges_definition(command: str, cwd: str | None) -> bool:
+    """A fleet session is merging from a branch that changes the tracked check definition: that PR is a human's to merge."""
+    pr = PR_ACTION.search(command)
+    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME"):
+        return False
+    tip = st.base_tip(st.load(cwd), cwd)
+    return bool(tip and st.git(st.root(cwd), "diff", "--name-only", f"{tip}...HEAD", "--", st.DEFINITION).strip())
+
+
 def diagram_missing(cwd: str | None) -> bool:
     """With gates.diagram=require: a commit that touches source must also carry an updated docs/arch/ diagram (archdiff.py)."""
     if gates.current()["diagram"] != "require":
@@ -310,6 +319,9 @@ def _main() -> int:
         return 0
     if behind_base(command, event.get("cwd")):
         decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
+        return 0
+    if merges_definition(command, event.get("cwd")):
+        ask("merge", "sdlc: this branch changes sdlc.check.json, so a human merges its PR", event.get("permission_mode"), command)
         return 0
     confirmations(command, event.get("permission_mode"), event.get("cwd") or os.getcwd())
     return 0

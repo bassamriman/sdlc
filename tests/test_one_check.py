@@ -284,5 +284,41 @@ class ReviewDenials(Protected):
             self.assertTrue(self.denied(command), command)
 
 
+class DefinitionMerge(Repo):
+    """A change to the tracked definition is merged by a human, whatever the merge gate says."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.git("branch", "-M", "main")
+        self.git("checkout", "-q", "-b", "work")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-c", "user.email=t@t.t", "-c", "user.name=t", *args], cwd=self.dir, check=True, capture_output=True)
+
+    def merge_decision(self, changed: str) -> str:
+        (self.dir / changed).write_text(json.dumps({"check": ["test"], "commands": {"test": "true"}}))
+        self.git("add", changed)
+        self.git("commit", "-q", "-m", "change")
+        fleet = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, fleet, True)
+        (fleet / ".sdlc").mkdir()
+        (fleet / ".sdlc" / "fleet.json").write_text(json.dumps({"base": "main", "autopilot": True, "agents": [{"name": "api", "branch": "work"}]}))
+        env = {**HERMETIC, "SDLC_DATA_DIR": self.data, "SDLC_AGENT_NAME": "api", "SDLC_FLEET_ROOT": str(fleet), "SDLC_AGENT_WORKSPACE": str(self.dir)}
+        self.stack(check=["test"], commands={"test": "true"})
+        for script in (["state.py", "base"], ["check.py"]):
+            subprocess.run([sys.executable, str(SCRIPTS / script[0]), *script[1:]], cwd=self.dir, env=env, check=True, capture_output=True)
+        event = {"cwd": str(self.dir), "tool_name": "Bash", "permission_mode": "bypassPermissions", "tool_input": {"command": "gh pr merge --merge"}}
+        out = subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], cwd=self.dir, input=json.dumps(event), text=True,
+                             capture_output=True, env=env, check=True).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "none"
+
+    def test_an_agent_cannot_merge_its_own_change_to_the_definition(self) -> None:
+        self.assertEqual(self.merge_decision("sdlc.check.json"), "deny")
+
+    def test_any_other_change_keeps_the_merge_gate(self) -> None:
+        self.assertEqual(self.merge_decision("other.json"), "allow")
+
+
 if __name__ == "__main__":
     unittest.main()
