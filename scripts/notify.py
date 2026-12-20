@@ -24,17 +24,29 @@ def wake_orchestrator(root: Path) -> None:
     if fleet.session_state(root, bus.ORCHESTRATOR) not in fleet.WAKEABLE:
         return
     text = "Fleet: an agent reported; run fleet.py orchestrate --run, read your inbox, update context.md."
-    subprocess.Popen([sys.executable, str(Path(__file__).with_name("fleet.py")), "wake", bus.ORCHESTRATOR, text, "--run"],
+    subprocess.Popen([sys.executable, str(Path(__file__).with_name("fleet.py")), "wake", bus.ORCHESTRATOR, text, "--once", "--run"],
                      cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def notify(text: str) -> bool:
+def ring_orchestrator() -> str | None:
+    """The line asking this session to deliver to an idle orchestrator itself, before the detached wake looks."""
+    try:
+        import fleet_wakes
+
+        return fleet_wakes.ring(bus.identity()[0], bus.ORCHESTRATOR)
+    except Exception:  # the fleet wake still runs
+        return None
+
+
+def notify(text: str, ring: list | None = None) -> bool:
     if not os.environ.get("SDLC_FLEET_ROOT") or not os.environ.get("SDLC_AGENT_WORKSPACE"):
         return False
     root, me = bus.identity()
     if me == bus.ORCHESTRATOR:
         return False
     bus.send((root, me), bus.ORCHESTRATOR, text)
+    if ring is not None and (line := ring_orchestrator()):
+        ring.append(line)
     wake_orchestrator(root)
     return True
 
@@ -72,8 +84,10 @@ def main() -> int:
             record.on_status(fields["Status"].strip(), fields.get("PR", "none").strip())
         except Exception:  # telemetry never breaks the report
             pass
-    if fields.get("Status") and notify(f"status {fields['Status'].strip()}; pr {fields.get('PR', 'none').strip()}"):
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "sdlc fleet: status reported to the orchestrator."}}))
+    ring: list = []
+    if fields.get("Status") and notify(f"status {fields['Status'].strip()}; pr {fields.get('PR', 'none').strip()}", ring):
+        context = "\n".join(["sdlc fleet: status reported to the orchestrator."] + ring)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": context}}))
     return 0
 
 

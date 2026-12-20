@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 import traceback
+import fleet_wakes
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status
@@ -80,7 +81,8 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
         step = watch_step(root) if now != last else {}
-        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
+        key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
+        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
         if step.get("epic_done"):
             return now, False, True
         owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read

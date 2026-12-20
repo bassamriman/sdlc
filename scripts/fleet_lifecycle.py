@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import time
+import fleet_wakes
 from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
@@ -139,6 +140,7 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
     subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
+    fleet_wakes.forget(root, name)
     for path in (launched_file(root), retired_file(root)):
         _store(path, [n for n in _load(path, []) if n != name])
     write_settings(root, agent, fleet)

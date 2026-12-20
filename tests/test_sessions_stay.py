@@ -15,6 +15,8 @@ from pathlib import Path
 from test_fleet_slices import clone_dir, fleet, make_root
 import bus  # noqa: E402
 import fleetpatch  # noqa: E402
+import fleet_sessions  # noqa: E402
+import fleet_wakes  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -114,6 +116,74 @@ class RetireKeeps(unittest.TestCase):
                 fleetpatch.patch("base_sha", return_value=None), fleetpatch.patch("merged_on_github", return_value=True):
             fleet.orchestrate(agent_root("done"), run=False)
         self.assertFalse(prune.call_args.kwargs["finished"])
+
+
+class WakeOnce(unittest.TestCase):
+    def wake(self, root, keys, *, state="idle", resumed="sent"):
+        with fleetpatch.patch("session_state", return_value=state), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("stop_and_wait", return_value=True) as stop, fleetpatch.patch("resume_with", return_value=resumed) as resume:
+            result = fleet_sessions.attempt_wake(root, "api", "go", keys)
+        return result, stop.call_count, resume.call_count
+
+    def test_one_reason_wakes_once_and_a_new_reason_wakes_again(self) -> None:
+        root = make_root()
+        self.assertEqual(self.wake(root, ["unread:1"]), ("sent", 1, 1))
+        self.assertEqual(self.wake(root, ["unread:1"]), ("repeat", 0, 0))
+        self.assertEqual(self.wake(root, ["unread:1", "landed:x"]), ("sent", 1, 1))
+        self.assertEqual(self.wake(root, []), ("sent", 1, 1), "a wake typed by a human has no key")
+
+    def test_a_key_stops_a_live_session_once_even_when_the_resume_failed(self) -> None:
+        root = make_root()
+        self.assertEqual(self.wake(root, ["unread:1"], resumed="failed"), ("failed", 1, 1))
+        self.assertEqual(self.wake(root, ["unread:1"]), ("repeat", 0, 0), "still live: not stopped twice")
+        self.assertEqual(self.wake(root, ["unread:1"], state="stopped"), ("sent", 0, 1), "no process: resumed without a stop")
+
+    def test_a_wake_in_progress_locks_out_a_second_one(self) -> None:
+        root = make_root()
+        with fleet_wakes.lock(root, "api") as mine:
+            self.assertTrue(mine)
+            self.assertEqual(self.wake(root, ["unread:1"]), ("locked", 0, 0))
+
+    def test_a_session_waiting_on_a_human_is_never_stopped(self) -> None:
+        root = make_root()
+        with fleetpatch.patch("alive", return_value=True):
+            self.assertEqual(fleet.session_state(root, "api", [row("waiting")]), "waiting")
+        self.assertEqual(self.wake(root, ["unread:1"], state="waiting"), ("waiting", 0, 0))
+
+    def test_message_broadcast_and_orchestrate_share_one_wake(self) -> None:
+        root = agent_root("in-progress")
+        bus.send((root, "orchestrator"), "all", "base moved")
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("stop_and_wait", return_value=True), fleetpatch.patch("resume_with", return_value="sent") as resume, \
+                contextlib.redirect_stdout(io.StringIO()):
+            fleet.wake(root, ["api", "new message", "--once", "--run"])
+            fleet.wake_active(root, run=True)
+            fleet.wake_waiting(root, fleet.waves(root), run=True)
+        self.assertEqual(resume.call_count, 1)
+
+
+class Ring(unittest.TestCase):
+    """An idle live session is reached by the sender's SendMessage; stop-and-resume is only the fallback."""
+
+    def ring(self, root, state="idle", **env):
+        with fleetpatch.patch("session_state", return_value=state), \
+                unittest.mock.patch.dict(os.environ, {"CLAUDECODE": "1", **env}):
+            return fleet_wakes.ring(root, "api")
+
+    def test_an_idle_recipient_is_rung_and_not_stopped_until_the_grace_ends(self) -> None:
+        root = make_root({"message": "auto"})
+        bus.send((root, "orchestrator"), "api", "hi")
+        self.assertIn('to="sdlc/epic/api"', self.ring(root))
+        keys = [fleet_wakes.unread_key(root, "api")]
+        self.assertTrue(fleet_wakes.spent(root, "api", keys, "idle"))
+        with unittest.mock.patch.object(fleet_wakes.time, "time", return_value=fleet_wakes.time.time() + fleet_wakes.RING_GRACE + 1):
+            self.assertFalse(fleet_wakes.spent(root, "api", keys, "idle"), "still unread later: fall back to stop-and-resume")
+
+    def test_nothing_is_rung_when_busy_stopped_or_messages_need_a_yes(self) -> None:
+        for gates, state in (({"message": "auto"}, "busy"), ({"message": "auto"}, "stopped"), ({"message": "ask"}, "idle")):
+            root = make_root(gates)
+            bus.send((root, "orchestrator"), "api", "hi")
+            self.assertIsNone(self.ring(root, state), (gates, state))
 
 
 if __name__ == "__main__":

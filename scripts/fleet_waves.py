@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import fleet_wakes
 import gates
 import merges
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from fleet_clean import prune
 from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
+from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
 
@@ -81,14 +83,14 @@ def landed(root: Path, name: str) -> bool:
 def wake_reasons(root: Path, entry: dict) -> list[str]:
     name, reasons = entry["name"], []
     if bus.unread_count(root, name):
-        reasons.append("you have unread fleet messages")
+        reasons.append(Reason("you have unread fleet messages", fleet_wakes.unread_key(root, name)))
     gate = entry.get("gate")
     if gate and gates.current_of(load_fleet(root))[gate] == "auto":
-        reasons.append(f"the {gate} gate is auto now: retry what it refused")
+        reasons.append(Reason(f"the {gate} gate is auto now: retry what it refused", f"gate:{gate}:{agent_head(root, name)}"))
     elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"]:
-        reasons.append("every merge dependency landed: you may land now")
+        reasons.append(Reason("every merge dependency landed: you may land now", f"deps:{dependency_prs(root, name)}"))
     if entry["status"] == "pr-open" and landed(root, name):
-        reasons.append("your branch is on the base now: /sdlc:load and save **Status**: done")
+        reasons.append(Reason("your branch is on the base now: /sdlc:load and save **Status**: done", f"landed:{entry.get('pr')}"))
     return reasons
 
 
@@ -100,10 +102,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
         if entry["status"] == "in-progress" and not reasons and state in RECOVERABLE:
-            reasons.append("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason")
+            reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason",
+                                  f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
-        if reasons and state in RECOVERABLE and (wake_now(root, name, text) if run else True):
+        if reasons and state in RECOVERABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
             woken.append(name)
     return woken, stalled
 
@@ -191,7 +194,7 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), push with "
                                                          "git push --force-with-lease=<branch>:<sha> (on its own, your branch only), /sdlc:save pr-open, then tell the orchestrator on the bus.")
             sent.write_text(tip)
-        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save."):  # a busy or absent agent is woken again next step
+        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
             marker.write_text(tip)
             ordered.append(entry["name"])
     return ordered
@@ -234,10 +237,16 @@ def up(root: Path, *, run: bool) -> dict:
     return {"orchestrator": state, "woken": wake_now(root, bus.ORCHESTRATOR, text) if run else None}
 
 
+def wake_unread(root: Path, name: str, text: str) -> bool:
+    """Wake for the newest unread message, so a message, a broadcast and an orchestrate step give one wake between them."""
+    key = fleet_wakes.unread_key(root, name)
+    return wake_now(root, name, text, [key] if key else [])
+
+
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
     text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True)]
+    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_unread(root, name, text) if run else True)]
     return {"woken": woken}
 
 
@@ -248,7 +257,7 @@ def fanout(root: Path, text: str, *, run: bool) -> dict:
     woken = []
     for name in active(root):
         text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-        if session_state(root, name) in WAKEABLE and (wake_now(root, name, text) if run else True):
+        if session_state(root, name) in WAKEABLE and (wake_unread(root, name, text) if run else True):
             woken.append(name)
     return {"sent_to": "all", "woken": woken}
 
@@ -259,11 +268,15 @@ def wake(root: Path, args: list[str]) -> int:
         return 2
     if args and args[0] in held(root):
         return refuse_held(args[0])
-    text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, act on them and continue your brief."
+    once = "--once" in args  # sent by the fleet itself: nothing to do when the message was already read or delivered
+    if once and not fleet_wakes.unread_key(root, args[0]):
+        return 0
+    text = " ".join(a for a in args[1:] if a not in ("--run", "--once")) or "Fleet: new messages, act on them and continue your brief."
     if "--run" in args:
         sync(root)
     command = wake_command(root, args[0], text)
     print(command or f"no session found named {session_name(root, args[0])}; launch it first")
     if "--run" in args and command:
-        return 0 if wake_now(root, args[0], text) else 1
+        woken = wake_unread(root, args[0], text) if once else wake_now(root, args[0], text)
+        return 0 if woken else 1
     return 0 if command else 1

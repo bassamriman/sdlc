@@ -89,12 +89,14 @@ def quiet_seconds(row: dict) -> float | None:
 
 
 def session_state(root: Path, name: str, listing: list[dict] | None = None) -> str:
-    """busy | stuck (listed busy, no new output for `stuck_seconds`) | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
+    """waiting (on a human) | busy | stuck (listed busy, no new output for `stuck_seconds`) | idle (finished, process alive) | stopped (no process, or unlisted but resumable by cached id) | absent (never started)."""
     listing = listed_sessions() if listing is None else listing
     sid = session_id(root, name, listing)
     row = row_of(listing, sid)
     if row is None:
         return "stopped" if sid else "absent"  # agent view may drop a finished session; its conversation still resumes
+    if row.get("status") == "waiting":  # someone may be attached: stopping it would drop the prompt
+        return "waiting"
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
         quiet = quiet_seconds(row)
         limit = load_fleet(root).get("stuck_seconds", STUCK_SECONDS)
@@ -151,26 +153,40 @@ def wake_command(root: Path, name: str, text: str) -> str | None:
     return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
-def wake_now(root: Path, name: str, text: str) -> bool:
-    """The reliable wake: never a held agent, never while busy; stop and wait for the process to die; then resume under the same id."""
-    result = attempt_wake(root, name, text)
-    events.wake(root, name, result)
+def wake_now(root: Path, name: str, text: str, keys: list[str] = ()) -> bool:
+    """The reliable wake: never a held agent, never while busy or waiting on a human, once per reason key; stop and wait for
+    the process to die; then resume under the same id."""
+    result = attempt_wake(root, name, text, keys)
+    if result != "repeat":  # the watcher asks again every minute
+        events.wake(root, name, result)
     return result == "sent"
 
 
-def attempt_wake(root: Path, name: str, text: str) -> str:
-    """sent, or why nothing reached the session: held, busy, absent, no-command, not-stopped, forked or failed."""
+def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
+    """sent, or why nothing reached the session: held, locked, busy, waiting, absent, repeat, no-command, not-stopped, forked or failed."""
+    import fleet_wakes  # it reads session state from this module
+
     if name in held(root):
         return "held"
-    state = session_state(root, name)
-    command = wake_command(root, name, text)
-    if state in ("busy", "absent"):
-        return state
-    if not command:
-        return "no-command"
-    if state in ("idle", "stuck") and not stop_and_wait(root, name):
-        return "not-stopped"
-    return resume_with(command)
+    with fleet_wakes.lock(root, name) as mine:
+        if not mine:
+            return "locked"
+        state = session_state(root, name)
+        if state in ("busy", "waiting", "absent"):
+            return state
+        if fleet_wakes.spent(root, name, list(keys), state):
+            return "repeat"
+        command = wake_command(root, name, text)
+        if not command:
+            return "no-command"
+        if state in ("idle", "stuck"):
+            if not stop_and_wait(root, name):
+                return "not-stopped"
+            fleet_wakes.record(root, name, list(keys), "stopped")
+        result = resume_with(command)
+        if result == "sent":
+            fleet_wakes.record(root, name, list(keys), "sent")
+        return result
 
 
 def resume_with(command: str) -> str:
