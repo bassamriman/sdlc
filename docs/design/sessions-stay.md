@@ -60,7 +60,7 @@ replied; its process id was the same before and after.
 
 ## Slice 4: a merged PR reads as done
 A blocked or in-progress agent reads as done when its own PR (hook record or `**PR**` line) merged and its clone holds
-nothing newer: no tracked change, and HEAD inside `origin/<base>` or the PR's head.
+nothing newer: no changed or new file, and HEAD inside `origin/<base>` or the PR's head.
 
 ```mermaid
 flowchart TD
@@ -106,3 +106,13 @@ A done agent that never saved done is woken once to run `/sdlc:pr done`. A sessi
 
 Why: today a script can only stop and resume, which drops whatever the process held; `SendMessage` works but needs a Claude
 session to call it and the receiver can hold or refuse it.
+
+## Review fixes
+
+| Pitfall | Where | State |
+|---|---|---|
+| an uncommitted new file of follow-up work read as done | `nothing_newer` | fixed, verified by test |
+| a paused or retired agent was reached by SendMessage | `ring` | fixed, verified by test |
+| two processes writing one ledger lost a key | `record` | fixed with a write lock, inferred |
+| follow-up work with no file changed yet, and an old **PR** line, reads as done | `nothing_newer` | deferred: `/sdlc:save` rewrites the line, inferred |
+| "sent" means the resume exited 0, not that the message was read | `attempt_wake` | deferred: the message stays unread on the bus, inferred |

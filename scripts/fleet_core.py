@@ -104,9 +104,9 @@ def own_pr(sdlc: Path, hooked: str | None) -> str | None:
 
 
 def nothing_newer(repo: Path, pr: str, base: str) -> bool:
-    """No tracked change and no commit beyond what merged: HEAD is inside the base or the PR's head. Unknown is False."""
+    """No changed or new file and no commit beyond what merged: HEAD is inside the base or the PR's head. Unknown is False."""
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
-    status = git("status", "--porcelain", "--untracked-files=no")
+    status = git("status", "--porcelain")
     if status.returncode != 0 or status.stdout.strip():
         return False
     if git("merge-base", "--is-ancestor", "HEAD", f"origin/{base}").returncode == 0:

@@ -185,6 +185,13 @@ class Ring(unittest.TestCase):
             bus.send((root, "orchestrator"), "api", "hi")
             self.assertIsNone(self.ring(root, state), (gates, state))
 
+    def test_a_paused_or_retired_agent_is_never_rung(self) -> None:
+        for listing in (fleet.held_file, fleet.retired_file):
+            root = make_root({"message": "auto"})
+            bus.send((root, "orchestrator"), "api", "hi")
+            fleet._store(listing(root), ["api"])
+            self.assertIsNone(self.ring(root), listing.__name__)
+
 
 PR = "https://github.com/o/r/pull/3"
 
@@ -195,7 +202,7 @@ def git(repo: Path, *args: str) -> str:
 
 
 class MergedReadsDone(unittest.TestCase):
-    def status(self, saved: str, *, newer: bool = False, context: str = f"**PR**: {PR}\n") -> str:
+    def status(self, saved: str, *, newer: bool = False, new_file: bool = False, context: str = f"**PR**: {PR}\n") -> str:
         root = make_root()
         repo = clone_dir(root).parent
         git(repo, "init", "-q")
@@ -204,6 +211,8 @@ class MergedReadsDone(unittest.TestCase):
         head = git(repo, "rev-parse", "HEAD")
         if newer:
             git(repo, "commit", "-q", "--allow-empty", "-m", "follow-up")
+        if new_file:
+            (repo / "test_new.py").write_text("x")
         (repo / ".sdlc" / "context.md").write_text(f"**Status**: {saved}\n{context}")
         with fleetpatch.patch("merged_on_github", return_value=True), fleetpatch.patch("gh_out", return_value=head):
             return fleet.read_status(root, fleet.load_fleet(root)["agents"][0])["status"]
@@ -215,6 +224,7 @@ class MergedReadsDone(unittest.TestCase):
     def test_follow_up_commits_or_a_url_merely_mentioned_keep_the_saved_status(self) -> None:
         self.assertEqual(self.status("in-progress", newer=True), "in-progress")
         self.assertEqual(self.status("blocked", context=f"waiting on {PR}\n"), "blocked")
+        self.assertEqual(self.status("in-progress", new_file=True), "in-progress")
 
 
 class WatcherRetries(unittest.TestCase):

@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from fleet_core import _load, _store, deps, load_fleet, read_status, repo_dir, saved_status
+from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir, saved_status
 
 
 RING_GRACE = 180
@@ -107,9 +107,11 @@ def record(root: Path, name: str, keys: list[str], how: str) -> None:
     if not keys:
         return
     path = ledger_file(root, name)
-    seen = {**_load(path, {}), **{k: {"how": how, "at": time.time()} for k in keys}}
     path.parent.mkdir(parents=True, exist_ok=True)
-    _store(path, dict(list(seen.items())[-KEPT:]))
+    with path.with_suffix(".write").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)  # ring() writes without the wake lock
+        seen = {**_load(path, {}), **{k: {"how": how, "at": time.time()} for k in keys}}
+        _store(path, dict(list(seen.items())[-KEPT:]))
 
 
 def forget(root: Path, name: str) -> None:
@@ -120,7 +122,7 @@ def ring(root: Path, name: str) -> str | None:
     """The line that asks the calling Claude session to deliver to an idle, live recipient with SendMessage, which starts a turn
     without stopping it. None when no session is there to send, peers need a yes, or the recipient is not idle."""
     key = unread_key(root, name)
-    if not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
+    if name in parked(root) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
     if fleet_sessions.session_state(root, name) != "idle":
         return None
