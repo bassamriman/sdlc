@@ -9,6 +9,10 @@
   "languages": [
     "typescript"
   ],
+  "deps": [
+    {"lockfile": "pnpm-lock.yaml", "dir": "node_modules", "command": "pnpm install --frozen-lockfile", "shared": false},
+    {"lockfile": "package-lock.json", "dir": "node_modules", "command": "npm ci", "shared": true}
+  ],
   "commands": {
     "test": "CI=true pnpm test",
     "typecheck": "pnpm exec tsc --noEmit",

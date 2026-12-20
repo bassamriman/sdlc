@@ -11,6 +11,7 @@ import traceback
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status
+from fleet_disk import warning
 from fleet_sessions import listed_sessions, quiet_seconds, session_name, wake_now
 from fleet_waves import base_sha, orchestrate
 
@@ -76,6 +77,8 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
     stall_alarms(root, listed_sessions())
+    if tight := warning(root):
+        tell_owner(root, tight)
     last = last or now
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody

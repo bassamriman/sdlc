@@ -10,6 +10,9 @@
   "languages": [
     "python"
   ],
+  "deps": [
+    {"lockfile": "uv.lock", "dir": ".venv", "command": "uv sync --frozen", "shared": false}
+  ],
   "commands": {
     "test": "uv run pytest -q",
     "typecheck": "uvx ty check",
