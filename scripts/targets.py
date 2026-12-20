@@ -21,7 +21,8 @@ API_MERGE = re.compile(r"pulls/[^/\s]+/merge|mergePullRequest|enablePullRequestA
 PLUMBING = ({"send-pack", "http-push"}, {("subtree", "push"), ("lfs", "push")})  # push without saying `git push`
 GH_COMMANDS = {"alias", "api", "attestation", "auth", "browse", "cache", "co", "codespace", "completion", "config",
                "extension", "gist", "gpg-key", "help", "issue", "label", "org", "pr", "project", "release",
-               "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow"}
+               "repo", "ruleset", "run", "search", "secret", "ssh-key", "status", "variable", "version", "workflow",
+               "accessibility", "agent-task", "discussion", "ext", "extensions", "licenses", "preview", "skill"}
 ENVIRONMENT = re.compile(r"(?:^|[;&|\n]\s*)(?:export|declare|typeset|set\s+-a)\b|\bGIT_\w+=")  # what a later push in the line would inherit
 PIPED_TO_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da)?sh\b(?!\s+[^-\s])|\bsource\s+/dev/stdin")
 SPEAKS = {"echo", "printf", "grep", "rg", "ag"}  # their words are text, not a command
@@ -160,28 +161,44 @@ def push_problem(command: str, cwd: str) -> str | None:
 def own_target(args: list, remote: str, own: str, head: str | None) -> bool:
     flags = [w.split("=")[0] for w in args if w.startswith("-")]
     targets = [w for w in args if not w.startswith("-")]
-    if any(f not in FLAGS and not allow.FORCING.fullmatch(f) for f in flags) or len(targets) != 2 or targets[0] != remote:
+    if any(f not in FLAGS for f in flags) or len(targets) != 2 or targets[0] != remote:
         return False
     source, colon, destination = targets[1].partition(":")
     mine = (own, f"refs/heads/{own}")
     return source in (*mine, "HEAD", "") and destination in mine if colon else source in mine or (source == "HEAD" and head == own)
 
 
-def merges(call: Call) -> bool:
+def gh_words(call: Call) -> list:
+    """The plain words of a gh command, without -R and its value; empty for another program."""
     if os.path.basename(call.words[0]) != "gh":
-        return False
+        return []
     plain, skip = [], False
     for word in call.words[1:]:
         if not skip and not word.startswith("-"):
             plain.append(word)
         skip = word in ("-R", "--repo")
-    unknown = bool(plain) and plain[0] not in GH_COMMANDS  # an alias or an extension can merge under any name
-    return unknown or plain[:2] == ["pr", "merge"] or (plain[:1] == ["api"] and bool(API_MERGE.search(" ".join(call.words))))
+    return plain
+
+
+def unknown_command(plain: list) -> bool:
+    """An alias or an extension can merge under any name."""
+    runs_extension = plain[:1] in (["extension"], ["extensions"], ["ext"]) and plain[1:2] == ["exec"]
+    return bool(plain) and (plain[0] not in GH_COMMANDS or runs_extension)
+
+
+def merges(call: Call) -> bool:
+    plain = gh_words(call)
+    return plain[:2] == ["pr", "merge"] or (plain[:1] == ["api"] and bool(API_MERGE.search(" ".join(call.words))))
 
 
 def merge_problem(command: str, cwd: str) -> str | None:
-    if not any(merges(c) for c in calls(command, cwd)) or gates.live_merge_by() == "agent":
+    found = calls(command, cwd)
+    merging, unknown = any(merges(c) for c in found), [gh_words(c) for c in found if unknown_command(gh_words(c))]
+    if not (merging or unknown) or gates.live_merge_by() == "agent":
         return None
+    if not merging:
+        return (f"sdlc: gh {' '.join(unknown[0][:2])} is not a gh command this knows; an alias or extension could merge, and the orchestrator "
+                "merges in this fleet. Use the gh command it stands for")
     return ("sdlc: the orchestrator merges in this fleet (merge_by in fleet.json): leave the PR ready, run "
             f"python3 {Path(__file__).with_name('state.py')} status pr-open, and tell the orchestrator on the bus")
 

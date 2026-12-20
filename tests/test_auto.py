@@ -218,26 +218,30 @@ class Allow(Fleet):
 class Lease(Fleet):
     SHA = "0123456789abcdef0123456789abcdef01234567"
 
-    def test_only_the_own_branch_with_a_named_sha(self) -> None:
-        self.fleet(autopilot=True)
-        self.assertEqual(self.guard(f"git push --force-with-lease=feat:{self.SHA} origin feat", "auto"), "allow")
-        for command in ("git push --force-with-lease origin feat", "git push --force-with-lease", f"git push --force-with-lease=main:{self.SHA} origin main",
-                        f"git push --force-with-lease=feat:{self.SHA} origin feat:main", f"cd . && git push --force-with-lease=feat:{self.SHA} origin feat"):
-            decision, reason = self.hook("guard.py", "Bash", {"command": command}, "auto")
-            self.assertEqual(decision, "deny", command)
-            self.assertIn("merge the base", reason)
+    def lease(self) -> str:
+        return f"git push --force-with-lease=feat:{self.SHA} origin feat"
 
-    def test_a_session_without_its_own_branch_never_lease_pushes(self) -> None:
+    def test_an_agent_is_told_to_merge_the_base_instead(self) -> None:
+        self.fleet(autopilot=True)
+        for command in (self.lease(), "git push --force-with-lease origin feat", f"git push origin feat && {self.lease()}",
+                        f"git push origin feat\n{self.lease()}", "git push --force-w origin feat", "git push -f origin feat", "git push '--force-with-lease' origin feat"):
+            for mode in ("default", "auto"):
+                decision, reason = self.hook("guard.py", "Bash", {"command": command}, mode)
+                self.assertEqual(decision, "deny", command)
+                self.assertIn("git merge origin/main", reason, command)
+                self.assertIn("git push origin feat", reason, command)
+
+    def test_no_session_of_a_fleet_lease_pushes(self) -> None:
         self.fleet(autopilot=True)
         env = self.env("orchestrator")
         for command in (f"git push --force-with-lease=main:{self.SHA} origin main", "git push --force-with-lease origin HEAD:refs/heads/main",
-                        "git push --force-with-lease origin ma''in", "git push --force-w origin main"):
+                        "git push --force-with-lease origin ma''in", "git push --force-w origin main",
+                        "git push origin main && git push --force-with-lease origin main"):
             self.assertEqual(self.guard(command, "auto", env), "deny", command)
 
-    def test_an_abbreviated_or_quoted_lease_flag_is_still_a_lease_push(self) -> None:
-        self.fleet(autopilot=True)
-        for command in ("git push --force-w origin main", "git push --force-wi origin feat", "git push '--force-with-lease' origin main"):
-            self.assertEqual(self.guard(command, "auto"), "deny", command)
+    def test_outside_a_fleet_the_push_gate_asks_the_human(self) -> None:
+        alone = {**HERMETIC, "SDLC_DATA_DIR": str(self.tmp / "data"), "SDLC_GATES": "push=ask"}
+        self.assertEqual(self.guard(self.lease(), "default", alone), "ask")
 
 
 class GatesFile(Fleet):

@@ -1,6 +1,7 @@
 """Fleet follow-ups: own-branch-only pushes, merge_by, merge the base after a push, the hook-allow probe. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import json
 import subprocess
 import unittest
 
@@ -113,6 +114,17 @@ class MergeBy(Fleet):
                         "gh api -X PUT 'repos/o/api/pulls/3/mer'ge"):
             self.assertEqual(self.guard(command, "default"), "deny", command)
 
+    def test_gh_commands_that_cannot_merge_are_not_read_as_merges(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        self.fleet(autopilot=True)
+        for command in ("gh ext list", "gh extensions list", "gh agent-task list", "gh preview prompter", "gh discussion list", "gh licenses",
+                        "gh skill list", "gh help accessibility"):
+            self.assertNotEqual(self.guard(command, "default"), "deny", command)
+        for command in ("gh mm 12", "gh ext exec mm 12", "gh extension exec mm"):
+            decision, reason = self.hook("guard.py", "Bash", {"command": command})
+            self.assertEqual(decision, "deny", command)
+            self.assertIn("alias or extension", reason, command)
+
     def test_a_typo_and_an_explicit_orchestrator_tighten(self) -> None:
         for value in ("agnet", "orchestrator"):
             self.fleet(autopilot=True, merge_by=value)
@@ -134,6 +146,38 @@ class MergeAfterPush(Fleet):
         self.assertIn("never rebase a pushed branch", order)
         self.assertNotIn("--force-with-lease", order)
         self.assertLess(skill.count("\n"), 30)
+
+
+class OwnStateFile(Fleet):
+    """A project's own state.json is not the check or review record."""
+
+    def run_code(self, body: str, cwd: str = "") -> str:
+        event = {"cwd": cwd or str(self.repo), "tool_name": "Bash", "tool_input": {"command": f"python3 - <<'EOF'\n{body}\nEOF"}}
+        out = self.script("guard.py", stdin=event).stdout
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else ""
+
+    def test_writing_or_editing_around_an_own_state_file_is_allowed(self) -> None:
+        for body in ('Path("src/app/state.json").write_text("{}")', 'Path("game_state.json").write_text("{}")',
+                     'p = Path("src/store.py")\np.write_text(p.read_text().replace("x", "open(\'data/state.json\')"))'):
+            self.assertEqual(self.run_code(body), "", body)
+
+    def test_the_record_is_still_guarded(self) -> None:
+        for body in ('Path(".sdlc/state.json").write_text("{}")', 'os.chdir(".sdlc")\nopen("state.json", "w")',
+                     '(Path(".sdlc") / "state.json").write_text("{}")'):
+            self.assertEqual(self.run_code(body), "deny", body)
+        self.assertEqual(self.run_code('open("state.json", "w")', str(self.repo / ".sdlc")), "deny")
+
+
+class Skills(Fleet):
+    def skill(self, name: str) -> str:
+        return (SCRIPTS.parent / "skills" / name / "SKILL.md").read_text()
+
+    def test_done_looks_for_the_branch_on_the_publish_remote(self) -> None:
+        self.assertIn("ls-remote --exit-code --heads <remote> <branch>", self.skill("pr"))
+
+    def test_rebase_says_how_to_tell_a_pushed_branch(self) -> None:
+        self.assertIn("git ls-remote --exit-code --heads <remote> <branch>", self.skill("rebase"))
+        self.assertLess(self.skill("rebase").count("\n"), 30)
 
 
 STUB = """#!/usr/bin/env python3
