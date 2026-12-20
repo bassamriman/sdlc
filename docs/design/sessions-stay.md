@@ -57,3 +57,21 @@ replied; its process id was the same before and after.
 |---|---|---|
 | a waiting session was stopped, dropping its prompt | `session_state` | fixed, verified by test |
 | the sender ignores the SendMessage line, or the message is held | `fleet_wakes.ring` | deferred: the fallback needs a later wake; the watcher retry for it is not built yet |
+
+## Slice 4: a merged PR reads as done
+A blocked or in-progress agent reads as done when its own PR (hook record or `**PR**` line) merged and its clone holds
+nothing newer: no tracked change, and HEAD inside `origin/<base>` or the PR's head.
+
+```mermaid
+flowchart TD
+  S[saved blocked or in-progress] --> P{own PR merged?}
+  P -->|no| K[keep saved status]
+  P -->|yes| N{tracked change, or commit beyond base and PR head?}
+  N -->|yes| K
+  N -->|no| D[done]
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a dependency's URL in context.md marked a working agent done | `own_pr` | fixed, verified by test |
+| follow-up work after a merge read as done | `nothing_newer` | fixed, verified by test |

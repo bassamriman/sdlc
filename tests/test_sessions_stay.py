@@ -186,5 +186,36 @@ class Ring(unittest.TestCase):
             self.assertIsNone(self.ring(root, state), (gates, state))
 
 
+PR = "https://github.com/o/r/pull/3"
+
+
+def git(repo: Path, *args: str) -> str:
+    command = ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+
+class MergedReadsDone(unittest.TestCase):
+    def status(self, saved: str, *, newer: bool = False, context: str = f"**PR**: {PR}\n") -> str:
+        root = make_root()
+        repo = clone_dir(root).parent
+        git(repo, "init", "-q")
+        (repo / ".git" / "info" / "exclude").write_text(".sdlc\n")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "the merged work")
+        head = git(repo, "rev-parse", "HEAD")
+        if newer:
+            git(repo, "commit", "-q", "--allow-empty", "-m", "follow-up")
+        (repo / ".sdlc" / "context.md").write_text(f"**Status**: {saved}\n{context}")
+        with fleetpatch.patch("merged_on_github", return_value=True), fleetpatch.patch("gh_out", return_value=head):
+            return fleet.read_status(root, fleet.load_fleet(root)["agents"][0])["status"]
+
+    def test_blocked_or_in_progress_with_a_merged_pr_and_nothing_newer_is_done(self) -> None:
+        for saved in ("blocked", "blocked:merge", "in-progress"):
+            self.assertEqual(self.status(saved), "done", saved)
+
+    def test_follow_up_commits_or_a_url_merely_mentioned_keep_the_saved_status(self) -> None:
+        self.assertEqual(self.status("in-progress", newer=True), "in-progress")
+        self.assertEqual(self.status("blocked", context=f"waiting on {PR}\n"), "blocked")
+
+
 if __name__ == "__main__":
     unittest.main()
