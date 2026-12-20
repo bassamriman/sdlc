@@ -63,10 +63,20 @@ def inbox(root: Path, me: str, *, unread_only: bool = True) -> list[dict]:
     return mine
 
 
-def unread_count(root: Path, me: str) -> int:
+def pending(root: Path, me: str) -> list[dict]:
+    """My unread messages, oldest first, leaving them unread."""
     cursor = root / me / "inbox.cursor"
     since = cursor.read_text().strip() if cursor.exists() else ""
-    return sum(1 for r in all_messages(root) if r["from"] != me and r["to"] in (me, "all") and r["ts"] > since)
+    return [r for r in all_messages(root) if r["from"] != me and r["to"] in (me, "all") and r["ts"] > since]
+
+
+def unread_count(root: Path, me: str) -> int:
+    return len(pending(root, me))
+
+
+def newest_unread(root: Path, me: str) -> str:
+    rows = pending(root, me)
+    return rows[-1]["ts"] if rows else ""
 
 
 def unread_lines() -> list[str]:
@@ -110,7 +120,7 @@ def main(argv: list[str]) -> int:
     root, me = identity()
     cmd = argv[0] if argv else "inbox"
     commands = {
-        "send": lambda: (print(json.dumps(sent(root, me, argv), indent=2)), wake_recipient(argv[1])) if len(argv) >= 3 else None,
+        "send": lambda: (print(json.dumps(sent(root, me, argv), indent=2)), ring_recipient(root, me, argv[1]), wake_recipient(argv[1])) if len(argv) >= 3 else None,
         "peek": lambda: print(unread_count(root, me)),
         "log": lambda: show(all_messages(root)),
         "inbox": lambda: show(inbox(root, me, unread_only="--all" not in argv)),
@@ -119,6 +129,26 @@ def main(argv: list[str]) -> int:
         return usage(cmd)
     commands[cmd]()
     return 0
+
+
+def cleaned_advice(name: str) -> str:
+    return f"[fleet bus] {name}'s worktree was cleaned away, so it will not read this; `fleet.py reset {name} --run` recreates it and relaunches the agent."
+
+
+def ring_recipient(root: Path, me: str, to: str) -> None:
+    """One named idle recipient is reached by this session's SendMessage; the detached wake then holds off for the grace time."""
+    if to in ("all", me):
+        return
+    try:
+        import fleet_state
+        import fleet_wakes
+
+        if fleet_state.is_cleaned(root, to):
+            print(cleaned_advice(to))
+        if line := fleet_wakes.ring(root, to):
+            print(line)
+    except Exception as exc:  # the message is on disk and the fleet wake still runs
+        print(f"sdlc: could not check {to} for a direct delivery ({exc})", file=sys.stderr)
 
 
 def wake_recipient(to: str) -> None:
@@ -135,7 +165,7 @@ def wake_recipient(to: str) -> None:
     script = str(Path(__file__).with_name("fleet.py"))
     for target in targets:
         text = "Fleet: new message for you; act on it, then /sdlc:save."
-        command = [sys.executable, script, "fanout-wake", "--run"] if target == "--all" else [sys.executable, script, "wake", target, text, "--run"]
+        command = [sys.executable, script, "fanout-wake", "--run"] if target == "--all" else [sys.executable, script, "wake", target, text, "--once", "--run"]
         subprocess.Popen(command, cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

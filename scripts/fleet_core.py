@@ -88,6 +88,9 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     if hooked and status == "done" and repo.exists() and pr_is_open(repo, pr):
         status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
+    if status in ("in-progress", "blocked") and repo.exists() and (own := own_pr(sdlc, pr if hooked else None)) \
+            and merged_on_github(repo, agent, own) and nothing_newer(repo, own, _load(root / ".sdlc" / "fleet.json", {}).get("base", "main")):
+        status, pr = "done", own  # its work merged while it was blocked or still saying in-progress
     found = {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
     return {**found, "gate": gate} if gate and found["status"] == "blocked" else found
 
@@ -99,6 +102,26 @@ def _merged_marker(sdlc: Path, pr: str) -> bool:
 
 
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def own_pr(sdlc: Path, hooked: str | None) -> str | None:
+    """The agent's own PR: from the gh pr create hook, else its saved **PR** line. A URL mentioned elsewhere proves nothing."""
+    context = sdlc / "context.md"
+    lines = context.read_text().splitlines() if context.exists() else []
+    saved = next((PR_URL.search(l) for l in lines if l.startswith("**PR**")), None)
+    return hooked or (saved.group(0) if saved else None)
+
+
+def nothing_newer(repo: Path, pr: str, base: str) -> bool:
+    """No changed or new file and no commit beyond what merged: HEAD is inside the base or the PR's head. Unknown is False."""
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
+    status = git("status", "--porcelain")
+    if status.returncode != 0 or status.stdout.strip():
+        return False
+    if git("merge-base", "--is-ancestor", "HEAD", f"origin/{base}").returncode == 0:
+        return True
+    head = gh_out(repo, "pr", "view", pr, "--json", "headRefOid", "-q", ".headRefOid")
+    return bool(head) and git("merge-base", "--is-ancestor", "HEAD", head).returncode == 0
 
 
 def merged_on_github(repo: Path, agent: dict, pr: str | None) -> bool:

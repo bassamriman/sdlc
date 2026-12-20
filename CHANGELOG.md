@@ -17,6 +17,10 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - A command that is exactly one gated action under an `auto` gate is explicitly allowed. `gh pr merge --delete-branch` now also meets the `branch_delete` gate.
 - One sanctioned rebase push, `--force-with-lease=<branch>:<sha>` to the agent's own branch.
 - The review gate no longer reads `--head <own branch>` or a `cd` within the same repository as another HEAD.
+- A turn does not end while the session has unread bus messages.
+- `retire` never runs `claude rm` and is refused while the agent has unread messages, is busy or has not saved done; only `prune --done` removes sessions.
+- Each wake reason reaches an agent once (per-agent lock and ledger); an idle session is first reached with `SendMessage`; a session waiting on a human is never stopped.
+- A blocked or in-progress agent whose PR merged reads as done; the watcher retries owed wakes, alarms on a stalled orchestrator and shows a session without a process as `resting`.
 
 ## 0.3.0
 

@@ -8,12 +8,13 @@ import shutil
 import subprocess
 import time
 import traceback
+import fleet_wakes
 from pathlib import Path
 
-from fleet_core import _load, _store, active, load_fleet, read_status
+from fleet_core import _load, _store, active, load_fleet, read_status, waves
 from fleet_disk import warning
-from fleet_sessions import listed_sessions, quiet_seconds, session_name, wake_now
-from fleet_waves import base_sha, orchestrate
+from fleet_sessions import RECOVERABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
+from fleet_waves import base_sha, orchestrate, wake_waiting
 
 
 WATCH_INTERVAL = 60
@@ -44,7 +45,7 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
     path = root / bus.ORCHESTRATOR / "stalls.json"
     told = _load(path, {})
     sent = []
-    for name in active(root):
+    for name in [*active(root), bus.ORCHESTRATOR]:
         row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
         quiet = quiet_seconds(row) if row and row.get("status") == "waiting" else None
         key = f"{row.get('sessionId')}:{row.get('waitingFor')}" if row else ""
@@ -73,6 +74,14 @@ def watch_step(root: Path) -> dict:
         return {}
 
 
+def retry_owed(root: Path) -> None:
+    """A wake that found its agent busy, or a SendMessage nobody sent, is owed until the ledger says it landed."""
+    try:
+        wake_waiting(root, waves(root), run=True)
+    except Exception:
+        log_watch_error(root)
+
+
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
@@ -81,9 +90,12 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
         tell_owner(root, tight)
     last = last or now
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
-    if (now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])) or owed:  # reading the messages alone wakes nobody
+    retry_owed(root)
+    changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody
+    if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in RECOVERABLE):
         step = watch_step(root) if now != last else {}
-        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.")
+        key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
+        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
         if step.get("epic_done"):
             return now, False, True
         owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read

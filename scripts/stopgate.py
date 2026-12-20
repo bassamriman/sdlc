@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Stop hook for fleet agents: keep going while the plan has work left. A turn may end when the saved status is not
-in-progress (blocked, pr-open, done), or when no commit landed since the last nudge (stuck, so never loop). Inert
-outside a fleet and for the orchestrator. A paused agent may always end its turn."""
+"""Stop hook for fleet sessions. A turn never ends on unread bus messages: they are shown as the reason to continue (reading
+them marks them read, so this cannot loop). Then agents keep going while the plan has work left: a turn may end when the
+saved status is not in-progress (blocked, pr-open, done), or when no commit landed since the last nudge (stuck). The plan
+rule does not apply to the orchestrator or a paused agent. Inert outside a fleet."""
 from __future__ import annotations
 
 import json
@@ -10,7 +11,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import bus
 import fleet
+import fleet_state
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -24,20 +27,13 @@ def clone(workspace: Path) -> Path:
     return next((p for p in sorted(workspace.iterdir()) if (p / ".git").exists()), workspace)
 
 
-def saved_status(repo: Path) -> str:
-    context = repo / ".sdlc" / "context.md"
-    lines = context.read_text().splitlines() if context.exists() else []
-    line = next((l for l in lines if l.startswith("**Status**")), "")
-    return line.split(":", 1)[-1].strip().lower() or "in-progress"
-
-
 def head(repo: Path) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
 
 
 def should_continue(repo: Path) -> bool:
     """In progress, with a plan, and a commit landed since the last nudge (or no nudge yet)."""
-    if not (repo / ".sdlc" / "plan.md").exists() or not saved_status(repo).startswith("in-progress"):
+    if not (repo / ".sdlc" / "plan.md").exists() or not fleet_state.saved_status(repo).startswith("in-progress"):
         return False
     marker = repo / ".sdlc" / "nudged-at"
     now = head(repo)
@@ -52,14 +48,22 @@ def paused() -> bool:
     return bool(root) and os.environ.get("SDLC_AGENT_NAME") in fleet.held(Path(root))
 
 
+def block(reason: str) -> int:
+    print(json.dumps({"decision": "block", "reason": reason}))
+    return 0
+
+
 def main() -> int:
     if not sys.stdin.isatty():
         json.load(sys.stdin)
+    unread = bus.unread_lines()
+    if unread:
+        return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
     if not workspace or os.environ.get("SDLC_AGENT_NAME") == "orchestrator" or paused():
         return 0
     if should_continue(clone(Path(workspace))):
-        print(json.dumps({"decision": "block", "reason": NUDGE}))
+        return block(NUDGE)
     return 0
 
 
