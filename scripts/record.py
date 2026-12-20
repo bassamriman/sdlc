@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> <PR or commit>`. Always exits 0."""
+"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> --by <PR or commit>`. Always exits 0."""
 from __future__ import annotations
 
 import datetime as dt
@@ -185,13 +185,17 @@ def feedback(rest: list[str]) -> str:
 
 
 def resolve(rest: list[str]) -> str:
-    """`resolve <id> <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    """`resolve <id> --by <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    rest = [a for a in rest if a != "--by"]
     if len(rest) < 2:
-        return "usage: resolve <id> <PR url or commit>"
+        return "usage: resolve <id> --by <PR url or commit>"
     path = data_dir() / "feedback.jsonl"
-    known = {feedback_id(r) for r in map(_load, path.read_text().splitlines() if path.exists() else []) if r.get("kind") == "feedback"}
+    rows = list(map(_load, path.read_text().splitlines() if path.exists() else []))
+    known = {feedback_id(r) for r in rows if r.get("kind") == "feedback"}
     if rest[0] not in known:
         return f"no feedback entry {rest[0]}; ids are printed by reflect.py"
+    if any(r.get("kind") == "resolution" and r.get("of") == rest[0] for r in rows):
+        return f"feedback {rest[0]} is already resolved"
     append({"kind": "resolution", "by": "human", "of": rest[0], "resolved_by": rest[1][:ARGS_MAX]}, log="feedback")
     return f"feedback {rest[0]} resolved by {rest[1]}"
 
