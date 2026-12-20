@@ -10,6 +10,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_0hermetic  # noqa: E402,F401  (no telemetry reaches the real home)
+
 from test_fleet_slices import ROOT, clone_dir, fleet, make_root
 import fleetpatch  # noqa: E402
 
