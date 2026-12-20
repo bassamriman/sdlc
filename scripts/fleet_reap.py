@@ -8,9 +8,11 @@ import shutil
 import time
 from pathlib import Path
 
+import bus
 import gates
 from fleet_clean import CLEAN_DEFAULT, human
 from fleet_core import _load, _store, held, load_fleet, read_status, reaped_file, repo_dir
+from fleet_state import saved_status
 from fleet_deps import unused_keys
 from fleet_disk import allocated, log_freed, log_usage, shared_copies
 from fleet_lifecycle import unpushed
@@ -20,16 +22,12 @@ from fleet_store import is_worktree, remove_workspace, run_git
 from fleet_waves import pr_merged
 
 
-def saved_status(repo: Path) -> str:
-    context = repo / ".sdlc" / "context.md"
-    lines = context.read_text().splitlines() if context.is_file() else []
-    return next((l.split(":", 1)[-1].strip() for l in lines if l.startswith("**Status**")), "")
-
-
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     """Why this done agent's workspace stays; None when removing it loses nothing."""
     repo = repo_dir(root, agent)
     pr = read_status(root, agent)["pr"]
+    if bus.unread_count(root, agent["name"]):
+        return "it has unread messages"
     if pr and pr_merged(repo, pr) is not True:
         return f"the merge of {pr} is not confirmed"
     lost = unpushed(repo, fleet.get("base", "main"))
