@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import plistlib
 import subprocess
 import sys
 import unittest
@@ -86,6 +87,22 @@ class Loop(Case):
         code, out = quiet(standing.cli, self.root, [])
         self.assertEqual((code, json.loads(out)["watch"]["reports"]), (0, {"seen": 1}))
         self.assertEqual(quiet(standing.cli, self.root, ["nope"])[0], 2)
+
+
+
+class Launchd(Case):
+    def test_the_rendered_plist_keeps_the_poller_alive_and_holds_no_secret(self) -> None:
+        self.spec["name"] = "my epic & co"
+        self.save_spec()
+        code, out = quiet(standing.cli, self.root, ["plist"])
+        spec = plistlib.loads(out.encode())
+        self.assertEqual((code, spec["KeepAlive"], spec["RunAtLoad"], spec["Label"]), (0, True, True, "com.sdlc.standing.my-epic-co"))
+        args = spec["ProgramArguments"]
+        self.assertEqual(args[:2], ["/bin/sh", "-c"])
+        self.assertEqual(args[-3:], [str(self.root / ".sdlc" / "standing.env"), sys.executable, str(SCRIPTS / "fleet.py")])
+        self.assertIn("standing run", args[2])
+        self.assertEqual(spec["EnvironmentVariables"]["SDLC_FLEET_ROOT"], str(self.root))
+        self.assertNotIn("s3cret", out)
 
 
 if __name__ == "__main__":

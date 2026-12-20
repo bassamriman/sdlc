@@ -6,11 +6,15 @@ import contextlib
 import datetime as dt
 import fcntl
 import json
+import os
+import re
+import string
 import sys
 import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import gates
 import fleet_disk
@@ -244,8 +248,23 @@ def status(root: Path) -> dict:
     return {**report, **({"errors": errors} if errors else {})}
 
 
+def plist(root: Path) -> str:
+    """The launchd job that restarts `standing run`; the owner installs it, the plugin never does."""
+    scripts = Path(__file__).resolve().parent
+    epic = re.sub(r"[^\w.-]+", "-", load_fleet(root)["name"]).strip("-")
+    values = {"label": f"com.sdlc.standing.{epic}", "root": str(root), "env_file": str(root / ".sdlc" / "standing.env"),
+              "python": sys.executable, "fleet_py": str(scripts / "fleet.py"), "path": os.environ.get("PATH", "/usr/bin:/bin"),
+              "log": str(home(root) / "launchd.log")}
+    template = string.Template((scripts.parent / "templates" / "standing.plist").read_text())
+    return template.substitute({k: escape(v) for k, v in values.items()})
+
+
 def cli(root: Path, args: list[str]) -> int:
     cmd = args[0] if args else "status"
+    if cmd == "plist":
+        home(root).mkdir(parents=True, exist_ok=True)
+        print(plist(root), end="")
+        return 0
     if cmd == "run":
         return run(root)
     if cmd not in ("status", "once"):

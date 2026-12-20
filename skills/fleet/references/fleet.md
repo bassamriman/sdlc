@@ -91,3 +91,25 @@ Every agent lists the same `repo` and its own `branch` and `brief`; each gets it
 - `review` (off | require, default off): with require, guard.py denies `gh pr create` unless `.sdlc/state.json` reviewed_head, written by the SubagentStop hook when a reviewer agent finishes (bound to HEAD and the tree; no command writes it), equals the current HEAD and tree; `autopilot` sets it to require unless the epic says otherwise; a misspelled value tightens to require.
 - Permissions once per fleet: `init` writes `permissions.allow` into each clone's local settings: `Read`, `Write` and `Edit(.sdlc/**)` plus `Read` and `Edit` on the agent's own folder (its brief) always, plus `Bash(git push:*)`, `Bash(gh pr create:*)`, `Bash(gh pr merge:*)` only while the `push`, `pr`, `merge` gate is `auto`. A re-run removes a rule whose gate tightened and keeps every rule the owner added. The hooks still run: a bare force-push stays denied and isolation is unchanged.
 - Trust once per fleet: the owner runs `fleet.py trust` (lists the folders) then `fleet.py trust --run`, which sets `projects.<repo>.hasTrustDialogAccepted` in Claude Code's `.claude.json` for the clones, the orchestrator folder and `resources/`, and remembers the yes in `.sdlc/trusted.json`; every clone `init` makes afterwards is marked too. A fleet session is refused `trust --run`: only the owner trusts folders. `"gates": {"trust": "off"}` stops the plugin writing that file. `launch` (exit 3) and `orchestrate` refuse an untrusted clone and print both ways out; `orchestrate` also lists the agents under `untrusted` and tells the owner once per folder. A linked worktree shares its main repository's trust. `init` still prints `trust_fleet` and `trust_once` for trusting by hand; trusting a parent folder does not cover a clone below it.
+
+## Standing agents (step 1: read and propose)
+A `"standing"` array beside `"agents"`. They never count toward `epic_done`, `retire`, `prune` or the stop gate, and get no bus messages.
+
+```json
+"standing": [
+  { "name": "feedback", "repo": "/Users/me/src/sdlc", "source": { "type": "jsonl", "path": "~/.local/share/sdlc/feedback.jsonl" },
+    "poll_seconds": 300, "batch": 10, "rubric": "plugin bugs before wishes", "gates": { "merge": "ask" }, "review": true, "model": "sonnet" },
+  { "name": "atlas", "repo": "git@github.com:org/atlas.git",
+    "source": { "type": "supabase-sql", "dsn_env": "FEEDBACK_DB_URL",
+                "query": "select id, at, target, reason, note, fingerprint from feedback_reports order by at desc" },
+    "fix": ["wrong", "broken"], "limits": { "workers": 1, "open_prs": 3, "items_per_day": 20, "usd_per_day": 5 } }
+]
+```
+
+- Commands, from the fleet root: `fleet.py standing status | once | run | plist`. Enforced now: `batch`, `items_per_day`, `poll_seconds`, the `launch` gate (must be `auto`) and the disk gate. `workers`, `open_prs`, `usd_per_day`, `fix`, `write_back`, `merge` and `review` are read and kept for the fix path.
+- `supabase-sql` needs `psql` and a role with SELECT on that one table or view; admin roles are refused. The query is one `select`, newest first (5000 rows are read).
+- A repo on GitHub is required: open PRs labelled `standing:<name>` with `Report: <id>` are a dedupe layer, and a `gh` failure stops the poll.
+- The owner trusts the fleet (`fleet.py trust --run`) before the first poll, so the session's folder can be marked trusted.
+- Kill switch: `fleet.py pause <name>`, `.sdlc/standing/<name>.stop`, or `.sdlc/standing.stop` for all.
+- Keep it running: `fleet.py standing plist > ~/Library/LaunchAgents/com.sdlc.standing.<epic>.plist`, put `FEEDBACK_DB_URL=...` in `<root>/.sdlc/standing.env` (`chmod 600`), then `launchctl load` the file.
+- Results: `<root>/<name>/.sdlc/batches/<time>/digest.md` and `proposals/`; the owner is told when a digest is ready. Errors: `<root>/.sdlc/standing/<name>/errors.log`.
