@@ -181,5 +181,5 @@ def lease_problem(command: str, push_args: str, cwd: str) -> str | None:
         return "sdlc: a session with no fleet branch of its own never force-pushes, with or without a lease"
     if actions(command, cwd) == ["push"] and LEASE.search(command):
         return None
-    return (f"sdlc: the only force push here is, on its own: {LEASE_FORM.format(own=own)}. If it is refused, merge the base into {own} "
-            "and push without force")
+    return (f"sdlc: after a push, merge the base into {own} and push without force (never rebase a pushed branch). The only force push "
+            f"that passes here is, on its own: {LEASE_FORM.format(own=own)}")
