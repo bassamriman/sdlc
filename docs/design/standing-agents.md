@@ -4,3 +4,9 @@ A `standing` array in `fleet.json` sits beside `agents`. Code that walks `agents
 
 ## Definition
 `scripts/fleet_standing_config.py` parses each entry into typed values. A bad entry is skipped with a reason that never repeats the source; a misspelled gate or review value is the strict one (`merge: ask`, review required). A `supabase-sql` source names an environment variable (default `FEEDBACK_DB_URL`), never a connection string, and one `select`.
+
+## Sources
+`fleet_standing_sources.py` returns the same `Report` (id, at, target, reason, note, fingerprint, about) from both adapters; notes are cut at 2000 characters.
+
+- `jsonl`: generic rows, or the plugin's feedback log, where resolved entries are skipped and `about` is not a target key.
+- `supabase-sql`: the configured select runs through `psql`, wrapped in `row_to_json`, capped at 5000 rows, so the query should return the newest first. The session is read-only with a statement and connect timeout whatever the role allows. Admin roles (`postgres`, `supabase_admin`, `service_role`), an unset variable and a missing `psql` are refusals that name the fix. The connection string reaches `psql` as `PG*` variables; `psql` errors are reported by exit code only.
