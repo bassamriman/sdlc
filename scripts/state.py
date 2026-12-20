@@ -40,6 +40,44 @@ def path(cwd: str | None = None) -> Path:
     return root(cwd) / ".sdlc" / "state.json"
 
 
+DEFINITION = "sdlc.check.json"  # tracked at the repo root: what "green" means; .sdlc/stack.json only for repos without one
+
+
+def definition_file(r: Path) -> Path:
+    tracked = r / DEFINITION
+    return tracked if tracked.exists() else r / ".sdlc" / "stack.json"
+
+
+def one_group(pattern: object) -> bool:
+    try:
+        return isinstance(pattern, str) and re.compile(pattern).groups == 1
+    except re.error:
+        return False
+
+
+def definition(r: Path) -> dict | str:
+    """The check definition, or the line to print when it cannot be used."""
+    target = definition_file(r)
+    name = target.relative_to(r).as_posix()
+    if not target.exists():
+        return f"no {name}: run /sdlc:init"
+    fix = "fix it" if target.name == DEFINITION else "fix it or delete it and run /sdlc:init"
+    try:
+        found = json.loads(target.read_text())
+    except (OSError, ValueError) as exc:
+        return f"malformed {name} ({exc}): {fix}"
+    shaped = isinstance(found, dict) and isinstance(found.get("check", []), list) and all(isinstance(found.get(k, {}), dict) for k in ("commands", "ratchet", "count"))
+    shaped = shaped and isinstance(found.get("unavailable", {}), dict) and all(one_group(p) for p in found.get("count", {}).values())
+    return found if shaped else f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"
+
+
+DEFINING = ("check", "commands", "ratchet", "count", "budgets", "perf_timeout_s", "mode", "unavailable")  # the keys that change what "green" means
+
+
+def fingerprint(found: dict) -> str:
+    return hashlib.sha1(json.dumps({k: found.get(k) for k in DEFINING}, sort_keys=True).encode()).hexdigest()
+
+
 def load(cwd: str | None = None) -> dict:
     try:
         return json.loads(path(cwd).read_text())
@@ -244,13 +282,13 @@ TRANSITIONS = {
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
 }
 
-RECORDS = ("checked_hash", "checked_base", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
+RECORDS = ("checked_hash", "checked_base", "checked_definition", "checked_steps", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
 
 
-def mark_checked(cwd: str | None = None) -> None:
-    """Called by check.py once every command passed on this exact tree."""
+def mark_checked(cwd: str | None = None, *, definition: str, steps: dict) -> None:
+    """Called by check.py once every step of that definition passed on this exact tree."""
     state = load(cwd)
-    save({**state, "checked_hash": tree_hash(cwd), "checked_base": base_tip(state, cwd)}, cwd)
+    save({**state, "checked_hash": tree_hash(cwd), "checked_base": base_tip(state, cwd), "checked_definition": definition, "checked_steps": steps}, cwd)
 
 
 def base_tip(state: dict, cwd: str | None = None) -> str | None:

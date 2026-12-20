@@ -21,6 +21,7 @@ OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|u
 PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(state|fleet)\.json$)")  # these files carry the isolation itself and the check and review records
 
 
+DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$")  # what "green" means is not the agent's to change
 PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json")  # named by code that writes: these, and Claude's settings below
 SETTINGS_NAME = re.compile(r"settings(\.local)?\.json")
 PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
@@ -287,6 +288,9 @@ def edit_decision(tool_input: dict, allowed: list[str], workspace: str) -> int:
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
     if target and (not inside(target, allowed) or PROTECTED.search(os.path.realpath(target))):
         print(f"sdlc fleet: write outside workspace {workspace} or to a protected file denied: {target}", file=sys.stderr)
+        return 2
+    if target and DEFINITIONS.search(os.path.realpath(target)):
+        print(f"sdlc fleet: {target} is the check definition; agents do not edit it: a change goes through a PR a human merges", file=sys.stderr)
         return 2
     missing = process_gap(target or "", workspace)
     if missing:
