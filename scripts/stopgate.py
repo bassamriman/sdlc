@@ -48,6 +48,12 @@ def paused() -> bool:
     return bool(root) and os.environ.get("SDLC_AGENT_NAME") in fleet.held(Path(root))
 
 
+def outside_the_plan() -> bool:
+    """The orchestrator, a paused agent and a standing agent have no plan to be nudged along."""
+    name, root = os.environ.get("SDLC_AGENT_NAME"), os.environ.get("SDLC_FLEET_ROOT")
+    return name == "orchestrator" or paused() or bool(root and name and bus.standing(Path(root), name))
+
+
 def block(reason: str) -> int:
     print(json.dumps({"decision": "block", "reason": reason}))
     return 0
@@ -60,7 +66,7 @@ def main() -> int:
     if unread:
         return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
-    if not workspace or os.environ.get("SDLC_AGENT_NAME") == "orchestrator" or paused():
+    if not workspace or outside_the_plan():
         return 0
     if should_continue(clone(Path(workspace))):
         return block(NUDGE)
