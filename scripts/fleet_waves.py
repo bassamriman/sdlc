@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from fleet_clean import prune
+from fleet_disk import refusal
 from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
 from fleet_launch import launch_command, orchestrator_command
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
@@ -40,6 +41,9 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
+    if run and started and (full := refusal(root)):
+        print(full, file=sys.stderr)
+        return []
     for name in started:
         command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
         if run and subprocess.run(command, shell=True, check=False).returncode == 0:
@@ -150,7 +154,9 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
+    reaped = reap(root, run=run, finished=finished)
+    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -218,6 +224,8 @@ def up(root: Path, *, run: bool) -> dict:
     if state == "busy":
         return {"orchestrator": "busy"}
     if state == "absent":
+        if run and (full := refusal(root)):
+            return {"orchestrator": "refused", "reason": full}
         command = orchestrator_command(root, load_fleet(root))
         if run:
             subprocess.run(command, shell=True, check=False)

@@ -37,6 +37,13 @@ The bus file is the record; `send` wakes the recipient itself and `wake` is the 
 
 - Resource caps: `"env"` also carries worker limits (e.g. `VITEST_MAX_WORKERS`, `PYTEST_ADDOPTS`). Optional top-level `"check_slots": N` makes `check.py` take one of N fcntl locks under `<root>/.sdlc/slots/` for the length of the gate; unset means cores divided by 4 (at least 1) once the fleet has more than 3 agents and unlimited for a smaller fleet, and a value that is not a positive integer means 1. Cap test workers too with `"env"`, e.g. `{"VITEST_MAX_WORKERS": "2", "JEST_WORKERS": "2", "PYTEST_ADDOPTS": "-p no:cacheprovider", "UV_CONCURRENT_BUILDS": "2", "MAKEFLAGS": "-j2"}`; pytest-xdist users add `-n 2` to `PYTEST_ADDOPTS`. A waiting check prints `WAIT`; give it a long Bash timeout. `env` is pinned at `init`, `check_slots` is read on every check.
 
+## Storage
+- Each source repository is cloned once into `<root>/.sdlc/repos/`; every agent gets a linked worktree of it, so trusting the store once covers its agents. `"workspace": "clone"`, or a worktree that cannot be added, gives a `git clone --reference` of the store instead.
+- Dependencies: the stack pack's `deps` (`lockfile`, `dir`, `command`, `shared`) run once per lockfile hash; shared folders are copied with `cp -c` (copy on write). `"deps": [...]` replaces the list, `false` turns it off. `fleet.py deps --run` follows changed lockfiles.
+- Caches: `TURBO_CACHE_DIR` (and `PLAYWRIGHT_BROWSERS_PATH` when the user has no browsers yet) point under `<root>/.sdlc/cache`; npm, pnpm and uv keep their per-user caches.
+- `"limits": {"free_gb": 20, "disk_gb": 30}`: nothing launches under `free_gb` free (default 20) or once the fleet uses `disk_gb`. `fleet.py du` shows bytes per agent and shared; the watcher warns first.
+- Cleanup (`cleanup` gate): `orchestrate` removes a done agent's worktree once its PR merged and nothing is unpushed; the branch stays. At the epic's end installs and caches go too. `fleet.py sweep` lists stale clones of any fleet; `fleet.py migrate [--run]` converts full clones (gate `clone_delete`).
+
 ## Orchestrator and the bus
 - `fleet.py launch orchestrator --run` starts `sdlc/<epic>/orchestrator`, a session whose workspace is `<root>/orchestrator/` (its own context.md, fleet.json draft, outbox). It runs `/sdlc:orchestrate`.
 - `fleet.py orchestrate [--run]` is one step: launch every READY agent not yet launched (tracked in `orchestrator/launched.json`), report waves, the orchestrator's inbox and `epic_done`. `--wait <seconds>` blocks until any agent status or the message count changes; for a human watching in the foreground only, never inside the orchestrator session, which is woken by hooks.

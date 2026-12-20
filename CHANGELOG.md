@@ -2,6 +2,12 @@
 
 Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/plugin.json` and adds its entry here.
 
+## 0.4.0
+
+- One git store per fleet with a worktree per agent (fallback `clone --reference`); dependencies installed once per lockfile hash and copied copy-on-write; fleet-level build and browser caches.
+- `fleet.py du`, a free-space launch gate (20 GB by default) and `limits.disk_gb`, a watcher warning, disk rows in telemetry.
+- A done agent's worktree is removed once its PR merged; `fleet.py cleanup`, `sweep` (lists only), `migrate` and `deps`.
+
 ## 0.3.0
 
 - The README, SPEC goal and constraint 2, and plugin.json lead with the fleet mission (hand an epic to a fleet, walk away, trust what merges, gate every outward or irreversible action); the single-agent loop comes second.

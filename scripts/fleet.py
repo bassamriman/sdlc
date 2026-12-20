@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>]."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run]."""
 from __future__ import annotations
 
 import json
@@ -40,6 +40,10 @@ from fleet_waves import (  # noqa: F401
 from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,
 )
+from fleet_deps import sync  # noqa: F401
+from fleet_disk import du, log_usage, refusal  # noqa: F401
+from fleet_migrate import migrate  # noqa: F401
+from fleet_reap import reap, sweep  # noqa: F401
 from fleet_view import (  # noqa: F401
     agent_row, agents_table, ide, session_label, snapshot, status_report, view, wait_for_change,
 )
@@ -57,6 +61,29 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
     table = {"fanout-wake": lambda: wake_active(root, run=run), "up": lambda: up(root, run=run), "fanout": lambda: fanout(root, text, run=run), "prune": lambda: prune(root, finished="--done" in args, run=run),
              "orchestrate": lambda: orchestrate(root, run=run), "waves": lambda: waves(root)}
     return table.get(cmd, lambda: status_report(root))()
+
+
+def du_report(root: Path, args: list[str], run: bool) -> dict:
+    log_usage(root)
+    return du(root)
+
+
+def cleanup_report(root: Path, args: list[str], run: bool) -> dict:
+    return reap(root, run=run, finished=len(waves(root)["done"]) == len(load_fleet(root)["agents"]))
+
+
+def sweep_report(root: Path, args: list[str], run: bool) -> dict:
+    given = args[args.index("--days") + 1:][:1] if "--days" in args else []
+    days = int(given[0]) if given and given[0].isdigit() else 14
+    return {"stale": sweep(root.parent, days=days), "note": "nothing is deleted; fleet.py retire <agent> --delete-clone --run removes one"}
+
+
+def busy_agents(root: Path) -> frozenset:
+    return frozenset(a["name"] for a in load_fleet(root)["agents"] if session_state(root, a["name"]) in ("busy", "stuck"))
+
+
+STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
+           "migrate": lambda root, args, run: migrate(root, run=run), "deps": lambda root, args, run: sync(root, run=run, busy=busy_agents(root))}
 
 
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:
@@ -79,6 +106,9 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return 0
     if cmd == "view":
         return view(root, run="--run" in args)
+    if cmd in STORAGE:
+        print(json.dumps(STORAGE[cmd](root, args, "--run" in args), indent=2))
+        return 0
     if cmd == "launch":
         return launch(root, args)
     if cmd == "wake":
