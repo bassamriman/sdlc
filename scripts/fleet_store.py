@@ -1,0 +1,110 @@
+"""Fleet storage: one git store per source repository under <root>/.sdlc/repos, and a linked worktree of it per agent, so
+history is stored once. A worktree that cannot be added (or fleet.json "workspace": "clone") is a clone that borrows the
+store's objects. The store never has a branch checked out, and never carries .claude/settings.local.json: Claude Code reads
+the main repository's local settings for every worktree, so one there would override each agent's own."""
+from __future__ import annotations
+
+import hashlib
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from fleet_core import repo_dir
+
+
+def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def add_publish_remote(source: str, repo: Path) -> None:
+    """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
+    url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
+    target = url.stdout.strip()
+    if target and "://" not in target and not re.match(r"^[\w.-]+@[\w.-]+:", target) and not target.startswith("/"):
+        target = str((Path(source) / target).resolve())  # a relative origin means relative to the checkout, not to the clone
+    if url.returncode == 0 and target and target != str(Path(source).resolve()):
+        subprocess.run(["git", "-C", str(repo), "remote", "add", "github" if "github.com" in target else "upstream", target], capture_output=True)
+
+
+def source_of(agent: dict) -> str:
+    return agent.get("repo") or agent.get("path")
+
+
+def store_dir(root: Path, agent: dict) -> Path:
+    source = source_of(agent).rstrip("/")
+    name = Path(source).name.removesuffix(".git")
+    return root / ".sdlc" / "repos" / f"{name}-{hashlib.sha1(source.encode()).hexdigest()[:8]}"
+
+
+def is_worktree(repo: Path) -> bool:
+    return (repo / ".git").is_file()
+
+
+def ensure_store(root: Path, agent: dict) -> Path:
+    """The fleet's one copy of this source, fetched; created on first use with its HEAD detached so every branch is free."""
+    store, source = store_dir(root, agent), source_of(agent)
+    if store.exists():
+        run_git(store, "fetch", "-q", "origin")
+        return store
+    store.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "clone", "--quiet", "--no-checkout", source, str(store)], check=True)
+    head = run_git(store, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
+    if head:
+        local = run_git(store, "symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+        run_git(store, "update-ref", "--no-deref", "HEAD", head)
+        if local:
+            run_git(store, "branch", "-D", local)
+    run_git(store, "config", "gc.pruneExpire", "never")  # reference clones borrow these objects
+    if agent.get("path") and not agent.get("repo"):
+        add_publish_remote(source, store)
+    return store
+
+
+def add_worktree(store: Path, repo: Path, branch: str, base: str) -> bool:
+    run_git(store, "worktree", "prune")  # a folder deleted by hand must not keep its branch taken
+    if run_git(store, "rev-parse", "--verify", "-q", f"refs/heads/{branch}").returncode == 0:
+        return run_git(store, "worktree", "add", "-q", str(repo), branch).returncode == 0
+    start = f"origin/{base}" if run_git(store, "rev-parse", "--verify", "-q", f"origin/{base}").returncode == 0 else "HEAD"
+    return run_git(store, "worktree", "add", "-q", "--no-track", "-b", branch, str(repo), start).returncode == 0
+
+
+def reference_clone(store: Path, repo: Path, agent: dict, base: str) -> None:
+    source = source_of(agent)
+    subprocess.run(["git", "clone", "--quiet", "--reference", str(store), source, str(repo)], check=True)
+    if agent.get("path") and not agent.get("repo"):
+        add_publish_remote(source, repo)
+    if run_git(repo, "switch", "-c", agent["branch"], f"origin/{base}").returncode != 0:
+        run_git(repo, "switch", "-c", agent["branch"])
+
+
+def clone(root: Path, agent: dict, base: str, mode: str = "worktree") -> str:
+    repo = repo_dir(root, agent)
+    if repo.exists():
+        return "exists"
+    store = ensure_store(root, agent)
+    if mode != "clone" and add_worktree(store, repo, agent["branch"], base):
+        return "cloned"
+    shutil.rmtree(repo, ignore_errors=True)  # only what the failed add left: the folder did not exist above
+    reference_clone(store, repo, agent, base)
+    return "cloned"
+
+
+def trust_folder(repo: Path) -> Path:
+    """The folder the owner trusts for this workspace: a worktree shares its store's trust."""
+    if not is_worktree(repo):
+        return repo
+    common = run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    return Path(common).parent if common else repo
+
+
+def remove_workspace(repo: Path) -> None:
+    """Remove an agent's workspace folder; a worktree is unregistered from its store first, and its branch stays there."""
+    if is_worktree(repo):
+        store = trust_folder(repo)
+        run_git(store, "worktree", "remove", "--force", str(repo))
+        shutil.rmtree(repo, ignore_errors=True)
+        run_git(store, "worktree", "prune")
+        return
+    if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief
+        shutil.rmtree(repo)

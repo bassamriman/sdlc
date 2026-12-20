@@ -13,6 +13,11 @@
     "python",
     "typescript"
   ],
+  "deps": [
+    {"lockfile": "uv.lock", "dir": ".venv", "command": "uv sync --frozen", "shared": false},
+    {"lockfile": "frontend/pnpm-lock.yaml", "dir": "node_modules", "command": "pnpm install --frozen-lockfile", "shared": false},
+    {"lockfile": "frontend/package-lock.json", "dir": "node_modules", "command": "npm ci", "shared": true}
+  ],
   "commands": {
     "test": "uv run pytest -x -q",
     "typecheck": "uvx ty check",

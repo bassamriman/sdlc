@@ -8,6 +8,9 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - `merge_by` in fleet.json (`orchestrator` or `agent`): an agent's `gh pr merge` is denied unless it says `agent`. Unset means `orchestrator` when the fleet has one.
 - A pushed branch takes its base by merge, never by rebase; a lease push is the owner's last resort.
 - `scripts/e2e_allow.py --run` probes whether a hook allow is honoured ahead of the auto-mode classifier.
+- One git store per fleet with a worktree per agent (fallback `clone --reference`); dependencies installed once per lockfile hash and copied copy-on-write; fleet-level build and browser caches.
+- `fleet.py du`, a free-space launch gate (20 GB by default) and `limits.disk_gb`, a watcher warning, disk rows in telemetry.
+- A done agent's worktree is removed once its PR merged; `fleet.py cleanup`, `sweep` (lists only), `migrate` and `deps`.
 - The isolation hook ignores quoted text, comments and data heredocs, matches git only at command position, and counts an interpreter's paths only when its code writes. `sh -c`, `eval`, `ssh` and `$(...)` are still judged.
 - Interpreter code that writes `.claude` settings, `.claude.json` or `.git/` is denied, naming `fleet.py sync`.
 - `SendMessage` to the session's own subagents is no longer asked about.
