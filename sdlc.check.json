@@ -7,5 +7,5 @@
     "types": "uvx ty@1.5.0 check --extra-search-path scripts",
     "lint": "uvx ruff@0.17.8 check ."
   },
-  "ratchet": {"types": 82, "lint": 249}
+  "ratchet": {"types": 83, "lint": 254}
 }

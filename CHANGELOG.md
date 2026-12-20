@@ -2,6 +2,17 @@
 
 Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/plugin.json` and adds its entry here.
 
+## 0.4.0
+
+- Fleet gates are read live from `fleet.json`; `fleet.py sync` re-pins every folder and `up`, `orchestrate` and `wake` run it.
+- An unattended fleet session is denied at an `ask` gate, with the next step (`status blocked:<gate>`), instead of prompting into a dead session.
+- A command that is exactly one gated action under an `auto` gate is explicitly allowed. `gh pr merge --delete-branch` now also meets the `branch_delete` gate.
+- One sanctioned rebase push, `--force-with-lease=<branch>:<sha>` to the agent's own branch.
+- The review gate no longer reads `--head <own branch>` or a `cd` within the same repository as another HEAD.
+- A tracked `sdlc.check.json` is the check definition (`.sdlc/stack.json` only without one); fleet agents cannot write either.
+- A declared step whose tool cannot start is red, lint included; a step red on the base is ratcheted so its findings count cannot grow.
+- The green record is bound to the definition: one `/sdlc:check` is needed after upgrading. `init` runs each pack command on the base before writing it.
+
 ## 0.3.0
 
 - The README, SPEC goal and constraint 2, and plugin.json lead with the fleet mission (hand an epic to a fleet, walk away, trust what merges, gate every outward or irreversible action); the single-agent loop comes second.

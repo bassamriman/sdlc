@@ -89,7 +89,7 @@ The Python pack drops `pytest -x`: stopping at the first failure would make the 
 
 ## This repo's definition (sdlc.check.json)
 
-Steps: `test`, `test39` (`/usr/bin/python3` when present), `typecheck` (`claude plugin validate .`), `types` (ty 1.5.0, ratchet 82), `lint` (ruff 0.17.8, ratchet 249). Tool versions are pinned so a new release cannot move a count.
+Steps: `test`, `test39` (`/usr/bin/python3` when present), `typecheck` (`claude plugin validate .`), `types` (ty 1.5.0, ratchet 83), `lint` (ruff 0.17.8, ratchet 254). Tool versions are pinned so a new release cannot move a count.
 
 | Pitfall | Where | State |
 |---|---|---|

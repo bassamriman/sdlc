@@ -9,13 +9,14 @@ import re
 import sys
 
 import gates
+import notify
 
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
-PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/state\.json$)")  # these files carry the isolation itself and the check and review records
+PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(state|fleet)\.json$)")  # these files carry the isolation itself and the check and review records
 
 
 DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$")  # what "green" means is not the agent's to change
@@ -140,9 +141,16 @@ def write_targets(command: str, cwd: str) -> list[str]:
 
 
 def message_decision(tool_input: dict) -> None:
-    peer = str(tool_input.get("to", "")).startswith(f"sdlc/{os.environ.get('SDLC_EPIC', '')}/")
-    if not (peer and gates.current()["message"] == "auto"):
-        decide("ask", "sdlc fleet: confirm outbound message")
+    to = str(tool_input.get("to", ""))
+    gate = gates.current()["message"]
+    if gate == "auto" and to.startswith(f"sdlc/{os.environ.get('SDLC_EPIC', '')}/"):
+        return
+    text = "sdlc fleet: confirm outbound message"
+    if gate != "ask" or not gates.unattended(MODE[0]):
+        return decide("ask", text)
+    notify.gate_blocked("message", f"SendMessage to {to}")
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": text + gates.next_step("message")}}))
 
 
 def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
