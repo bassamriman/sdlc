@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -57,7 +58,7 @@ class HookTimingTests(unittest.TestCase):
         self.assertIn("permissionDecision", off)
 
     def rows(self, hook: str, version: str, values: list[float]) -> str:
-        return "".join(json.dumps({"ts": "2026-12-08T10:00:00+00:00", "v": version, "kind": "hook", "hook": hook, "ms": ms}) + "\n" for ms in values)
+        return "".join(json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "v": version, "kind": "hook", "hook": hook, "ms": ms}) + "\n" for ms in values)
 
     def test_reflect_reports_p95_against_the_budget_and_the_previous_version(self) -> None:
         (self.data / "hooks.jsonl").write_text(
@@ -69,7 +70,7 @@ class HookTimingTests(unittest.TestCase):
 
     def test_malformed_timing_rows_are_ignored(self) -> None:
         (self.data / "hooks.jsonl").write_text(
-            '{"ts": "2026-12-08T10:00:00+00:00", "kind": "hook", "hook": "guard", "ms": "slow"}\n[1]\n' + self.rows("guard", "1.0", [5]))
+            json.dumps({"ts": datetime.now(timezone.utc).isoformat(), "kind": "hook", "hook": "guard", "ms": "slow"}) + "\n[1]\n" + self.rows("guard", "1.0", [5]))
         self.assertEqual(json.loads(self.script("reflect.py").stdout)["hook_latency"]["hooks"]["guard"]["count"], 1)
 
 

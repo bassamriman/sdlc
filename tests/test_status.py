@@ -86,6 +86,9 @@ class Status(unittest.TestCase):
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(self.dir)
+        hermetic = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": self.data})  # in-process: nothing may reach the real log
+        hermetic.start()
+        self.addCleanup(hermetic.stop)
         with unittest.mock.patch.object(notify, "notify", return_value=True) as posted:
             state.main(["state.py", "status", "blocked"])
         posted.assert_called_once_with("status blocked; pr none")
