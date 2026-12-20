@@ -4,6 +4,7 @@ from __future__ import annotations
 import bus
 import gates
 import merges
+import trust
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from fleet_clean import prune
 from fleet_disk import refusal
+from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
 from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
@@ -33,27 +35,6 @@ def is_lost(root: Path, agent: dict) -> bool:
             and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
 
 
-def refusal_file(root: Path) -> Path:
-    """Why the last step launched nothing; present for as long as that episode lasts."""
-    return root / bus.ORCHESTRATOR / "launch.refused"
-
-
-def refused_launch(root: Path, waiting: list[str]) -> str | None:
-    """The disk refusal for agents waiting to launch, kept for the step's result and told to the owner once per episode."""
-    full = refusal(root) if waiting else None
-    marker = refusal_file(root)
-    if full is None:
-        marker.unlink(missing_ok=True)
-        return None
-    if not marker.exists():
-        from fleet_watch import tell_owner  # here: fleet_watch imports this module
-        tell_owner(root, f"{full} (waiting: {', '.join(waiting)})")
-    marker.parent.mkdir(exist_ok=True)
-    marker.write_text(full)
-    print(full, file=sys.stderr)
-    return full
-
-
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
     fleet, path = load_fleet(root), launched_file(root)
@@ -66,8 +47,12 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     if run and refused_launch(root, started):
         return []
     for name in started:
-        command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
-        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        agent = next(a for a in fleet["agents"] if a["name"] == name)
+        command = launch_command(root, agent, fleet)
+        untrusted = run and trust.refusal(repo_dir(root, agent))
+        if untrusted:
+            print(f"{name} {untrusted}", file=sys.stderr)
+        elif run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
     _store(path, sorted(launched | set(ran)))
     if ran:
@@ -171,6 +156,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     fleet, current = load_fleet(root), waves(root)
     moved = base_moved(root, fleet, run=run)
     started = launch_new(root, current["ready"], run=run)
+    untrusted = untrusted_agents(root, current["ready"], run=run)
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
@@ -183,7 +169,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
-    return {**current, **refused, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 

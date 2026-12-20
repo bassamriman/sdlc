@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import bus
 import gates
+import trust
 import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -115,7 +117,7 @@ def publish_remote(root: Path, agent: dict) -> tuple[str, str] | None:
     return None
 
 
-SDLC_RULES = ("Write(.sdlc/**)", "Edit(.sdlc/**)")
+SDLC_RULES = ("Read(.sdlc/**)", "Write(.sdlc/**)", "Edit(.sdlc/**)")
 
 
 GATED_RULES = {"push": ("Bash(git push:*)",), "pr": ("Bash(gh pr create:*)",), "merge": ("Bash(gh pr merge:*)",)}
@@ -127,6 +129,11 @@ def managed_rules(fleet: dict) -> tuple[list[str], list[str]]:
     allowed = [r for g, rules in GATED_RULES.items() if chosen[g] == "auto" for r in rules]
     owned = [r for rules in GATED_RULES.values() for r in rules]
     return list(SDLC_RULES) + allowed, [r for r in owned if r not in allowed]
+
+
+def folder_rules(workspace: Path) -> list[str]:
+    """The agent's own folder, one level above its clone, holds its brief; `//` marks an absolute path in a permission rule."""
+    return [f"{tool}(/{workspace.resolve()}/**)" for tool in ("Read", "Edit")]
 
 
 def replace_if_changed(target: Path, content: str) -> None:
@@ -160,7 +167,8 @@ def write_settings(root: Path, agent: dict, fleet: dict) -> None:
     repo = repo_dir(root, agent)
     if not repo.exists():
         return
-    pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root), managed_rules(fleet))
+    allowed, owned = managed_rules(fleet)
+    pin_settings(repo, agent_env(root, agent, fleet), shared_dir(root), (allowed + folder_rules(root / agent["name"]), owned))
     exclude_from_git(repo)  # .sdlc/ is session files, never work that keeps a clone alive
     exclude = exclude_file(repo)
     if exclude.parent.exists() and ".claude/settings.local.json" not in (exclude.read_text() if exclude.exists() else ""):
@@ -219,6 +227,7 @@ def prepare(root: Path, agent: dict, fleet: dict) -> str:
         outcome = clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
         write_settings(root, agent, fleet)
         if outcome == "cloned":
+            trust.mark_new(root, fleet, repo_dir(root, agent))
             failed = [f"{k}: {v}" for k, v in provide_all(root, repo_dir(root, agent)).items() if v.startswith("failed")]
             return f"cloned; deps {'; '.join(failed)}" if failed else outcome
         return outcome
@@ -236,6 +245,11 @@ def launch(root: Path, args: list[str]) -> int:
     if args[0] == bus.ORCHESTRATOR:
         command = orchestrator_command(root, fleet)
     else:
-        command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == args[0]), fleet)
+        agent = next(a for a in fleet["agents"] if a["name"] == args[0])
+        command = launch_command(root, agent, fleet)
+        untrusted = "--run" in args and trust.refusal(repo_dir(root, agent))
+        if untrusted:
+            print(f"{args[0]} {untrusted}", file=sys.stderr)
+            return 3
     print(command)
     return subprocess.run(command, shell=True).returncode if "--run" in args else 0

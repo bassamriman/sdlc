@@ -83,7 +83,7 @@ class Refused(Hermetic):
                 fleetpatch.patch("start_watch"), fleetpatch.patch("base_moved", return_value=None), fleetpatch.patch("prune", return_value={}), \
                 fleetpatch.patch("tell_owner") as told, unittest.mock.patch.object(fleet.subprocess, "run", return_value=unittest.mock.Mock(returncode=1, stdout="")):
             step = fleet.orchestrate(root, run=True)
-        self.told += told.call_count
+        self.told += sum("launch refused" in c.args[1] for c in told.call_args_list)
         return step
 
     def test_an_unattended_refusal_is_in_the_result_and_the_owner_hears_it_once_per_episode(self) -> None:

@@ -30,7 +30,7 @@ CD = re.compile(r"""(?:^|(?<=[;&|(\n]))\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)""")
 PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`]|\\.)*")""")  # text gh only prints; a $(...) in it still runs
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
-FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|migrate|deps)\b(?P<rest>[^|&;]*)""")
+FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|migrate|deps|trust)\b(?P<rest>[^|&;]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b")
 
 
@@ -210,6 +210,8 @@ def fleet_gate(command: str) -> str | None:
     if not found or "--run" not in found.group("rest").split():
         return None
     verb, rest = found.group("verb"), found.group("rest").split()
+    if verb == "trust":
+        return "trust"  # the owner's own yes: asked for whatever the gates say
     if verb == "retire":
         return "clone_delete" if "--delete-clone" in rest else "retire"
     if verb == "migrate":
@@ -220,7 +222,7 @@ def fleet_gate(command: str) -> str | None:
 def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     """The first gate set to ask that this command acts under, with the question to put; None when none does."""
     acting = fleet_gate(command)
-    if acting and gate[acting] == "ask":
+    if acting and (acting == "trust" or gate[acting] == "ask"):
         return acting, f"sdlc: confirm fleet action ({acting} gate)"
     push = PUSH.search(command)
     if push and REMOTE_DELETE.search(push.group("rest")) and gate["branch_delete"] == "ask":

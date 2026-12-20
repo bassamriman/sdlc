@@ -89,9 +89,10 @@ A reaped agent still reads `done` from `orchestrator/reaped.json`; its `.sdlc/` 
 | Several agents fetching one store can contend for ref locks | store | deferred, inferred |
 | `retire --delete-clone` on a full or cleaned clone deleted the outbox | `fleet_store.remove_workspace` | fixed (review): only the workspace goes |
 | Patterns only a clone ignored were lost on migration | `fleet_migrate.take_excludes` | fixed (review) |
+| `fleet_waves.py` passed 300 lines on merging main | `scripts/fleet_refusals.py` | fixed: refusal reporting moved there |
 | A disk refusal was silent on the unattended path | `fleet_waves.refused_launch` | fixed (orchestrator review): in the step result, owner told once per episode |
 
 ## Follow-ups
 - A wake or message to an agent whose worktree was cleaned has no folder to run in; the route today is `fleet.py reset <agent>` (wake belongs to lifecycle).
 - Local git config of a migrated clone is not carried; `migrate` says so.
-- After PR 20 (`fleet.py trust`, `trust.mark_new`), mark a new or migrated store trusted when the owner already trusted the fleet; until then `trust_once` is the route.
+- Done after PR 20: a new or migrated store is marked with `trust.mark_new` when the owner trusted the fleet; trust keys on the store, so its worktrees read as trusted. `trust_once` remains for an untrusted fleet.

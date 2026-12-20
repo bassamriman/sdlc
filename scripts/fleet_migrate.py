@@ -6,6 +6,7 @@ import os
 import shutil
 from pathlib import Path
 
+import trust
 from fleet_clean import CLEAN_DEFAULT, human
 from fleet_core import load_fleet, repo_dir
 from fleet_deps import provide_all, specs_for
@@ -110,6 +111,7 @@ def convert(root: Path, fleet: dict, agent: dict) -> str | None:
         return str(e)
     shutil.rmtree(old)
     write_settings(root, agent, fleet)
+    trust.mark_new(root, fleet, repo)  # the store is new to Claude Code; a fleet the owner trusted stays trusted
     provide_all(root, repo)
     return None
 
