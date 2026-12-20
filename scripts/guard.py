@@ -16,6 +16,7 @@ import allow
 import gates
 import isolate
 import notify
+import shellread
 import state as st
 
 VALUE = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
@@ -31,7 +32,7 @@ CD = re.compile(r"""(?:^|(?<=[;&|(\n]))\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)""")
 PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`]|\\.)*")""")  # text gh only prints; a $(...) in it still runs
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
-FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune)\b(?P<rest>[^|&;]*)""")
+FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|trust)\b(?P<rest>[^|&;]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
@@ -183,13 +184,12 @@ SHELL_BODY = re.compile(r"""(?:\b(?:ba|z|da)?sh(?:\s+-\w+)*\s+-\w*c|\beval)\s+([
 
 def writes_definition(command: str) -> bool:
     """A shell command or interpreter body that changes what the check gate runs. Heredoc data and quoted prose are not commands."""
-    shown = isolate.without_heredoc_bodies(command)
-    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in shown else [])
-    unquoted = isolate.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), shown)
-    unquoted = "\n".join([unquoted] + [body for _, body in SHELL_BODY.findall(shown)])
-    code = CODE_WRITE.search(shown)
-    body = shown[code.end():] if code else ""
-    return any(re.search(shell_writes(n), unquoted) or bool(re.search(n, body) and WRITE_SIGN.search(body)) for n in names)
+    line, fed = shellread.without_heredocs(command)
+    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in command else [])
+    unquoted = shellread.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), line)
+    unquoted = "\n".join([unquoted] + [body for _, body in SHELL_BODY.findall(line)])
+    bodies = [body for _, body in fed] + [body for body, _ in isolate.code_bodies(command, ".")]
+    return any(re.search(shell_writes(n), unquoted) or any(re.search(n, body) and shellread.WRITE_SIGN.search(body) for body in bodies) for n in names)
 
 
 def other_head(arguments: str, cwd: str | None) -> bool:
@@ -250,6 +250,8 @@ def fleet_gate(command: str) -> str | None:
     if not found or "--run" not in found.group("rest").split():
         return None
     verb, rest = found.group("verb"), found.group("rest").split()
+    if verb == "trust":
+        return "trust"  # the owner's own yes: asked for whatever the gates say
     if verb == "retire":
         return "clone_delete" if "--delete-clone" in rest else "retire"
     return {"prune": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
@@ -258,7 +260,7 @@ def fleet_gate(command: str) -> str | None:
 def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     """The first gate set to ask that this command acts under, with the question to put; None when none does."""
     acting = fleet_gate(command)
-    if acting and gate[acting] == "ask":
+    if acting and (acting == "trust" or gate[acting] == "ask"):
         return acting, f"sdlc: confirm fleet action ({acting} gate)"
     push = PUSH.search(command)
     if push and REMOTE_DELETE.search(push.group("rest")) and gate["branch_delete"] == "ask":
