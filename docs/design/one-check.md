@@ -60,3 +60,11 @@ flowchart LR
 |---|---|---|
 | A write through a script file or a variable path is not seen | guard.py writes_definition | deferred: text matching cannot see it; the tracked file shows in the PR diff and the record is bound to it |
 | Single-agent sessions can edit stack.json | guard.py, isolate.py | by design: a human is watching |
+
+## Test hygiene
+
+`tests/test_0hermetic.py` sorts first, so discovery points `HOME` at a scratch folder before any module copies the environment: a child that lost `SDLC_DATA_DIR` cannot reach the real telemetry log. The flaky watcher test patched the global `time.sleep`; subprocess waits under load used up its ticks. It now replaces only `fleet_watch`'s clock and never lists real sessions.
+
+| Pitfall | Where | State |
+|---|---|---|
+| A module run alone, without importing it, is not sandboxed | tests | deferred: the check runs discovery; the three leaking modules import it |
