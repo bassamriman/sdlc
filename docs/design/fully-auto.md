@@ -52,6 +52,12 @@ Whether a PreToolUse `allow` is honoured ahead of the auto-mode classifier is no
 `"autopilot": true`: have a launched agent run `git push -u origin <branch>` as one command; confirm it runs with no prompt and no classifier refusal, then repeat with
 `gh pr merge <n> --merge` on a disposable PR. If the classifier still refuses, the `permissions.allow` rules `sync` writes are the only other lever, and the refusal must be reported.
 
+## Observed: auto mode refused the lease push (2026-12-20)
+
+Command shape: `git push --force-with-lease=<own branch>:<old sha> origin <own branch>`, alone, after a rebase. Claude Code's auto mode refused it, category
+`[Destructive or Unwanted Actions]`, although the fleet pins a `Bash(git push:*)` allow rule. The branch was updated by merging the base in and pushing fast-forward.
+Epic rule since: rebase only branches not yet pushed; the skill and launch prompt change in the second PR.
+
 ## Pitfalls
 
 | Where | Hazard | State |
