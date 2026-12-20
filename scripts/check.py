@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import json
 import os
 import re
 import subprocess
@@ -32,10 +31,10 @@ SUMMARIES = (
 def findings(text: str, pattern: str | None) -> int | None:
     """The findings the last summary line reports, or None when the output has no count to hold against a ratchet."""
     if pattern:
-        found = re.findall(pattern, text, re.M)
+        found = re.findall(pattern, text, re.MULTILINE)
         return int(found[-1]) if found else None
     for line, number in SUMMARIES:
-        lines = re.findall(line, text, re.M)
+        lines = re.findall(line, text, re.MULTILINE)
         if lines:
             return sum(map(int, re.findall(number, lines[-1])))
     return None
@@ -94,7 +93,7 @@ def run_sequence(stack: dict, root, verdicts: dict) -> bool:
     for name in stack.get("check", []):
         if name in stack.get("unavailable", {}):
             print(f"MISSING {name}: {stack['unavailable'][name]} could not start at init. Install the tool, then /sdlc:init")
-            return None
+            return False
         if not commands.get(name) and (root / st.DEFINITION).exists():
             print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
             return False

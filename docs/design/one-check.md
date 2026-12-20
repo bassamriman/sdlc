@@ -86,3 +86,12 @@ The Python pack drops `pytest -x`: stopping at the first failure would make the 
 |---|---|---|
 | Findings from the session's own edits recorded as baseline | init.py probe | fixed: no ratchet on a dirty tree |
 | Probing runs the whole test suite at first init | init.py probe | accepted: it is the baseline the skill already asked for |
+
+## This repo's definition (sdlc.check.json)
+
+Steps: `test`, `test39` (`/usr/bin/python3` when present), `typecheck` (`claude plugin validate .`), `types` (ty 1.5.0, ratchet 82), `lint` (ruff 0.17.8, ratchet 249). Tool versions are pinned so a new release cannot move a count.
+
+| Pitfall | Where | State |
+|---|---|---|
+| Other merges can raise a count before this lands | sdlc.check.json | re-measure at the last rebase |
+| `uvx` needs the network the first time | sdlc.check.json | accepted |

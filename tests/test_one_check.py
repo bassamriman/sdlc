@@ -33,7 +33,7 @@ class Repo(unittest.TestCase):
         (self.dir / ".sdlc" / "stack.json").write_text(json.dumps(definition))
 
     def check(self):
-        return subprocess.run([sys.executable, str(SCRIPTS / "check.py")], cwd=self.dir, text=True, capture_output=True,
+        return subprocess.run([sys.executable, str(SCRIPTS / "check.py")], cwd=self.dir, text=True, capture_output=True, check=False,
                               env={**HERMETIC, "SDLC_DATA_DIR": self.data})
 
     def lint(self, command: str, **more):
@@ -108,7 +108,7 @@ class Record(Repo):
     def commit(self):
         event = {"cwd": str(self.dir), "tool_name": "Bash", "tool_input": {"command": self.COMMIT}}
         return subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], cwd=self.dir, input=json.dumps(event), text=True,
-                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data})
+                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data}, check=False)
 
     def record(self) -> dict:
         return json.loads((self.dir / ".sdlc" / "state.json").read_text())
@@ -148,7 +148,7 @@ class Protected(Repo):
         event = {"cwd": str(self.dir), "tool_name": tool, "tool_input": tool_input}
         agent = {"SDLC_AGENT_NAME": "api", "SDLC_AGENT_WORKSPACE": str(self.dir)} if fleet else {}
         return subprocess.run([sys.executable, str(SCRIPTS / script)], cwd=self.dir, input=json.dumps(event), text=True,
-                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data, **agent})
+                              capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data, **agent}, check=False)
 
     def denied(self, command: str, *, fleet: bool = True) -> bool:
         out = self.hook("guard.py", "Bash", fleet=fleet, command=command)
@@ -236,6 +236,15 @@ class Init(Repo):
         stack = self.write(test="touch probed")
         self.assertFalse((self.dir / "probed").exists())
         self.assertEqual(stack["commands"]["test"], "touch probed")
+
+
+class ThisRepo(unittest.TestCase):
+    def test_the_tracked_definition_covers_tests_plugin_types_and_lint(self) -> None:
+        found = json.loads((SCRIPTS.parent / "sdlc.check.json").read_text())
+        self.assertEqual(found["check"], ["test", "test39", "typecheck", "types", "lint"])
+        self.assertTrue(all(found["commands"].get(name) for name in found["check"]))
+        self.assertIn("/usr/bin/python3", found["commands"]["test39"])
+        self.assertEqual(sorted(found["ratchet"]), ["lint", "types"])
 
 
 if __name__ == "__main__":

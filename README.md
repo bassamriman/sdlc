@@ -39,7 +39,7 @@ Session-only: `claude --plugin-dir "$(pwd)"`, then `/reload-plugins` after edits
 | | `red <slice>` | failing test, human sets expectations | diff + failure line |
 | | `step <slice>` | smallest green diff, then stop | files + result |
 | | `why [file\|range]` | line-by-line rationale, guesses marked, 2 quiz questions | 12 |
-| | `check` | evidence gate: test, typecheck, lint; unblocks commit | script output |
+| | `check` | evidence gate: the steps of a tracked `sdlc.check.json` (else `.sdlc/stack.json`), red-on-base steps ratcheted; unblocks commit while the definition is unchanged | script output |
 | | `debug <error>` | reproduce, one hypothesis at a time, regression test | 10 min under a timebox |
 | | `wrap` | gate, review, simplify, 60-second summary with the user-visible impact line, commit message | 11 |
 | review | `review [range] [--lenses standards,arch,p99,db,tests,security,webperf,cls,seo,a11y] [--broad] [--no-refute] [--no-sweep] [--full]` | fan-out: one reviewer agent per lens (standards, arch, p99, db, tests, security; webperf, cls, seo and a11y when front-end files changed), big diffs split by directory, findings merged, focused on the diff and what it calls unless `--broad`, every finding refuted by an independent agent unless `--no-refute` | 15 |

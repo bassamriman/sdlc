@@ -12,7 +12,7 @@ import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_0hermetic  # noqa: E402,F401  (no telemetry reaches the real home)
+import test_0hermetic  # noqa: F401  (no telemetry reaches the real home)
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))

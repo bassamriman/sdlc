@@ -7,6 +7,8 @@ effort: low
 ---
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check.py"` and report its output verbatim. It stops at the first failure and records the working tree on success; the commit hook compares that record.
 
+A tracked `sdlc.check.json` at the repo root is the definition (`check`, `commands`, `ratchet`); `.sdlc/stack.json` only without one. The green record is bound to it, and only a PR a human merges changes it.
+
 Rules:
 - No "done", "fixed" or "passing" claim without this run's output in the same message.
 - On FAIL: show the failing command and the relevant lines, fix the cause, rerun. Never weaken a test or silence a check to get green. If the cause is unclear after one look, `/sdlc:debug`.

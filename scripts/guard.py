@@ -42,7 +42,7 @@ def gate_open(cwd: str | None) -> bool:
         return True
     definition = st.definition(root)
     if isinstance(definition, str):
-        raise RuntimeError(definition)  # an initialised repo without a usable definition is a closed gate
+        raise RuntimeError(definition)  # noqa: TRY004 - an initialised repo without a usable definition is a closed gate
     state = st.load(cwd)
     return state.get("checked_hash") == st.tree_hash(cwd) and state.get("checked_definition") == st.fingerprint(definition)
 
