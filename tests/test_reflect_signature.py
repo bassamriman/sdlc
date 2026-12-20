@@ -53,7 +53,7 @@ class ScanRuleTests(unittest.TestCase):
     def test_slice_rule_recorded_without_counts(self) -> None:
         import scan
         self.assertEqual(scan.rule_name("slice: 80 uncommitted lines in 5 files; run /sdlc:why and /sdlc:check, then commit, or split"), "slice")
-        self.assertEqual(scan.rule_name("standards: TODO without a ticket id, line 3"), "TODO without a ticket id")
+        self.assertEqual(scan.rule_name("standards: TODO without a ticket id, line 3"), "todo-no-ticket")
 
 
 if __name__ == "__main__":

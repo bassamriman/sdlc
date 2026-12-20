@@ -115,6 +115,26 @@ def log(name: str, began: float) -> None:
         pass
 
 
+def decided(code: int, out: str, err: str) -> tuple[str, str] | None:
+    """What a PreToolUse check said: its JSON decision, else a block by exit code; a silent pass is no decision."""
+    for line in out.splitlines():
+        try:
+            body = json.loads(line)["hookSpecificOutput"]
+            return body["permissionDecision"], str(body.get("permissionDecisionReason", ""))
+        except (ValueError, KeyError, TypeError):
+            continue
+    return ("block", err) if code == 2 else None
+
+
+def log_decision(name: str, answer: tuple[int, str, str], event: dict) -> None:
+    try:
+        import events
+        if outcome := decided(*answer):
+            events.decision(name, outcome, event.get("cwd"))
+    except Exception:  # telemetry must never turn a gate's answer into a crash
+        pass
+
+
 def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
     try:
         event = json.loads(raw) if raw.strip() else {}  # an empty PreToolUse event has no tool and is refused below
@@ -134,6 +154,8 @@ def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
         outs.append(out)
         errs.append(err)
         log(name, began)
+        if event_name == "PreToolUse":  # after the timing, so writing the row is not billed to the gate
+            log_decision(name, (code, out, err), event)
     worst = 2 if 2 in codes else next((c for c in codes if c), 0)
     return worst, merge(event_name, outs), "".join(errs)
 

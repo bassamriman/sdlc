@@ -10,6 +10,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import events
 import record
 
 DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
@@ -35,16 +36,24 @@ def read(log: str, days: float | None = None) -> list[dict]:
 
 
 def only_fleet(rows: list[dict], fleet: str | None) -> list[dict]:
-    return rows if fleet is None else [r for r in rows if r.get("cwd") == fleet]
+    return rows if fleet is None else [r for r in rows if fleet in (r.get("epic"), r.get("cwd"))]
+
+
+def who_of(row: dict) -> str | None:
+    """epic/agent for a fleet row, so two epics' agents of one name stay apart; the folder for any other session."""
+    agent, epic = row.get("agent"), row.get("epic")
+    if isinstance(agent, str):
+        return f"{epic}/{agent}" if isinstance(epic, str) else agent
+    return epic if isinstance(epic, str) else row.get("cwd") if isinstance(row.get("cwd"), str) else None
 
 
 def by_fleet(rows: list[dict]) -> dict:
-    """One block per working folder (a fleet's clones share a project name), so a busy fleet cannot drown the others."""
+    """One block per epic and agent (or folder outside a fleet), so a busy fleet cannot drown the others."""
     out: dict = {}
-    for cwd in sorted({r["cwd"] for r in rows if isinstance(r.get("cwd"), str)}):
-        mine = [r for r in rows if r.get("cwd") == cwd]
+    for name in sorted({n for r in rows if (n := who_of(r))}):
+        mine = [r for r in rows if who_of(r) == name]
         who = Counter(r.get("by") for r in mine)
-        out[cwd] = {"records": len(mine), "human": who["human"], "fleet": who["fleet"], "model": who["model"],
+        out[name] = {"records": len(mine), "human": who["human"], "fleet": who["fleet"], "model": who["model"],
                     "failures": sum(1 for r in mine if r.get("ok") is False), "skills": [list(x) for x in Counter(skill_names(mine)).most_common(5)]}
     return out
 
@@ -106,7 +115,8 @@ def p95(values: list[float]) -> float:
 
 
 def timing(rows: list[dict]) -> dict:
-    """One hook's latest plugin version against its budget and against the version before it."""
+    """One hook's latest plugin version against its budget and against the version before it, both timed the way the newest row was."""
+    rows = [r for r in rows if r.get("how") == rows[-1].get("how")]
     versions = list(dict.fromkeys(str(r.get("v")) for r in rows))
     current, previous = ([r["ms"] for r in rows if str(r.get("v")) == v] for v in (versions[-1], versions[-2] if len(versions) > 1 else None))
     now, before = p95(current), p95(previous) if previous else None
@@ -136,9 +146,11 @@ def mission(rows: list[dict]) -> dict:
     rows = sorted(rows, key=lambda r: r["ts"])
     in_fleet = [r for r in rows if isinstance(r.get("agent"), str)]
     human = [r for r in in_fleet if r.get("by") == "human"]
-    blocked, since, opened, merged, spans = {}, {}, {}, set(), []
+    blocked, since, opened = {}, {}, {}
+    merged = {(who_of(r), r.get("url")): r.get("minutes") for r in in_fleet if r["kind"] == "merge"}  # GitHub's times win
+    logged = {agent for agent, _ in merged}
     for r in in_fleet:
-        agent = r["agent"]
+        agent = who_of(r)
         if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
             since.setdefault(agent, r)  # later saves of the same spell do not restart it
         elif agent in since and (r.get("by") == "human" or r["kind"] == "status"):
@@ -147,10 +159,11 @@ def mission(rows: list[dict]) -> dict:
             opened[agent] = r
         elif r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False:
             start = opened.get(agent)
-            if (agent, start and start.get("url")) not in merged:  # a repeated `done` is the same merge
-                merged.add((agent, start and start.get("url")))
-                spans += [minutes(start, r)] if start else []
-    wakes = Counter(r["agent"] for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
+            url = start and start.get("url")
+            if (agent, url) not in merged and not (url is None and agent in logged):  # a repeated `done` is the same merge
+                merged[(agent, url)] = minutes(start, r) if start else None
+    spans = [span for span in merged.values() if isinstance(span, (int, float))]
+    wakes = Counter(who_of(r) for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
     return {"merged_prs": len(merged), "human_interventions": len(human),
             "interventions_per_merged_pr": round(len(human) / len(merged), 2) if merged else None,
             "blocked_on_human_minutes": blocked, "wakes_per_agent": dict(wakes),
@@ -171,6 +184,7 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), sh
         "hook_latency": hook_latency(hooks),
         "fleets": by_fleet(rows),
         "mission": mission(rows),
+        "loop": events.summarise(rows),
         "feedback": feedback_view(feedback, show_all),
     }
 

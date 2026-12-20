@@ -27,6 +27,7 @@ Mermaid diagrams of what the branch touches, kept current with every commit (`/s
 - **API**: each endpoint added or changed, with its request and response shape and error codes.
 A changed existing diagram is drawn before and after. Hazards are marked where they happen, and a `Pitfalls` table
 lists each with `file:line`, fixed or deferred, verified or inferred.
+A change that answers plugin feedback cites it on one line, `Feedback: <id>` (ids from reflect); `/sdlc:pr done` closes them.
 
 ## PR description
 

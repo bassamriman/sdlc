@@ -197,10 +197,17 @@ def slice_findings(file: str, root) -> list[str]:
     return found
 
 
+# A finding's message names lines, functions and counts; reflect counts rules by these ids, which never change with the wording.
+RULE_IDS = (
+    ("slice: ", "slice"), ("plan: ", "plan-drift"), (" lines, limit ", "long-function"), (" params, limit ", "many-params"),
+    ("positional bool", "bool-param"), ("mutable default", "mutable-default"), ("bare except", "bare-except"),
+    ("history comment", "history-comment"), ("negative or tentative", "negative-comment"), ("TODO without", "todo-no-ticket"),
+    ("commented-out code", "commented-code"), ("comment density", "comment-density"), ("secret literal", "secret-literal"),
+)
+
+
 def rule_name(item: str) -> str:
-    if item.startswith("slice:"):
-        return "slice"  # its message carries line and file counts that would make every firing a distinct rule
-    return item.split(": ", 1)[-1].split(",")[0].split(";")[0]
+    return next((rule for phrase, rule in RULE_IDS if phrase in item), "other")
 
 
 def report(found: list[str], file: str, cwd: str) -> None:

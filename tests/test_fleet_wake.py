@@ -14,6 +14,13 @@ import fleetpatch  # noqa: E402
 SID = "aaaaaaaa-1111-2222-3333-444444444444"
 
 
+def setUpModule() -> None:
+    """These tests wake and check in-process; the rows they write go to a scratch folder, never the developer's log."""
+    scratch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": tempfile.mkdtemp()})
+    scratch.start()
+    unittest.addModuleCleanup(scratch.stop)
+
+
 def busy_row() -> dict:
     return {"sessionId": SID, "id": SID[:8], "name": "sdlc/epic/api", "status": "busy", "state": "done", "pid": 1}
 

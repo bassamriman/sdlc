@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import merges
 import os
 import subprocess
 import sys
@@ -128,6 +129,13 @@ def base_moved(root: Path, fleet: dict, *, run: bool) -> str | None:
     return now
 
 
+def log_merges(root: Path, done: list[str]) -> None:
+    try:
+        merges.sweep(root, done)
+    except Exception:  # telemetry must never cost the fleet its step
+        pass
+
+
 def orchestrate(root: Path, *, run: bool) -> dict:
     """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     fleet, current = load_fleet(root), waves(root)
@@ -137,6 +145,8 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
+    if run:
+        log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done

@@ -10,12 +10,22 @@ import select
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 import unittest.mock
 
 from test_fleet_slices import ROOT, bus, clone_dir, fleet, make_root
 import fleetpatch  # noqa: E402
-from test_scripts import HERMETIC
+from test_scripts import HERMETIC as BASE_ENV, SCRATCH_DATA
+
+HERMETIC = {**BASE_ENV, "SDLC_DATA_DIR": SCRATCH_DATA}
+
+
+def setUpModule() -> None:
+    """These tests wake and check in-process; the rows they write go to a scratch folder, never the developer's log."""
+    scratch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": tempfile.mkdtemp()})
+    scratch.start()
+    unittest.addModuleCleanup(scratch.stop)
 
 
 def watch_ticks(root, ticks: int) -> None:

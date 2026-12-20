@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> <PR or commit>`. Always exits 0."""
+"""Opt-in, local-only usage log. Hook: reads one event on stdin. CLI: `on|off|status`, `feedback <text> [about]`, `resolve <id> --by <PR or commit>`. Always exits 0."""
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import os
@@ -35,10 +36,30 @@ def version() -> str:
         return "?"
 
 
+@functools.lru_cache(maxsize=None)
+def commit_of(root: Path) -> str | None:
+    """The checkout's HEAD, read from git's files: starting git would cost every hook more than the hook itself. None outside a checkout."""
+    try:
+        git = root / ".git"
+        if git.is_file():  # a worktree: its refs live in the main repository
+            git = (root / git.read_text().split(":", 1)[1].strip()).resolve()
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref: "):
+            return head[:12]
+        common = (git / (git / "commondir").read_text().strip()) if (git / "commondir").exists() else git
+        ref = head[5:]
+        if (common / ref).exists():
+            return (common / ref).read_text().strip()[:12]
+        return next(line.split()[0][:12] for line in (common / "packed-refs").read_text().splitlines() if line.endswith(" " + ref))
+    except (OSError, IndexError, StopIteration):
+        return None
+
+
 def append(record: dict, log: str = "usage") -> dict | None:
     if log == "usage" and not enabled():
         return None
-    stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **record}
+    sha = commit_of(Path(__file__).resolve().parent.parent)
+    stamped = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "v": version(), **({"sha": sha} if sha else {}), **record}
     data_dir().mkdir(parents=True, exist_ok=True)
     with (data_dir() / f"{log}.jsonl").open("a") as f:
         f.write(json.dumps(stamped) + "\n")
@@ -123,7 +144,7 @@ def outcome(event: dict) -> bool | None:
 
 
 TYPED_SKILL = re.compile(r"(?:<command-name>|^)/(sdlc:[\w-]+)(?:</command-name>)?\s*(.*)", re.S)
-AUTOMATED = ("Fleet:", "Fleet orchestrator:", "You are fleet agent ", "You are the orchestrator of epic ")  # wake and launch prompts written by fleet.py, not by a human
+AUTOMATED = ("Fleet:", "Fleet orchestrator:", "Fleet hourly tick", "Fleet tick", "Merge check", "You are fleet agent ", "You are the orchestrator of epic ")  # wake, launch and scheduled-tick prompts written by the fleet, not by a human
 
 
 def from_prompt(base: dict, prompt: str) -> dict | None:
@@ -143,6 +164,9 @@ def from_event(event: dict) -> dict | None:
     base = {"cwd": os.path.basename(event.get("cwd", "")), "sid": event.get("session_id"),
             **fleet_identity()}
     tool, tool_input = event.get("tool_name"), event.get("tool_input", {})
+    import events  # events imports this module for the log itself
+    if found := events.lifecycle(event):
+        return {**base, **found}
     if event.get("hook_event_name") == "UserPromptSubmit":
         return from_prompt(base, event.get("prompt", "").strip())
     if tool == "Skill":
@@ -185,13 +209,17 @@ def feedback(rest: list[str]) -> str:
 
 
 def resolve(rest: list[str]) -> str:
-    """`resolve <id> <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    """`resolve <id> --by <PR or commit>` closes a feedback entry by appending a resolution row; the entry itself is never edited."""
+    rest = [a for a in rest if a != "--by"]
     if len(rest) < 2:
-        return "usage: resolve <id> <PR url or commit>"
+        return "usage: resolve <id> --by <PR url or commit>"
     path = data_dir() / "feedback.jsonl"
-    known = {feedback_id(r) for r in map(_load, path.read_text().splitlines() if path.exists() else []) if r.get("kind") == "feedback"}
+    rows = list(map(_load, path.read_text().splitlines() if path.exists() else []))
+    known = {feedback_id(r) for r in rows if r.get("kind") == "feedback"}
     if rest[0] not in known:
         return f"no feedback entry {rest[0]}; ids are printed by reflect.py"
+    if any(r.get("kind") == "resolution" and r.get("of") == rest[0] for r in rows):
+        return f"feedback {rest[0]} is already resolved"
     append({"kind": "resolution", "by": "human", "of": rest[0], "resolved_by": rest[1][:ARGS_MAX]}, log="feedback")
     return f"feedback {rest[0]} resolved by {rest[1]}"
 
