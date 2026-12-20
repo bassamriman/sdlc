@@ -150,6 +150,32 @@ def pr_merged_by_branch(repo: Path, branch: str) -> bool:
     return any(contains(oid) for oid in heads)
 
 
+def pr_merged(repo: Path, pr: str | None) -> bool | None:
+    """GitHub's answer when it can give one: a squash or rebase merge leaves the branch's commits outside origin/<base>."""
+    if not pr:
+        return None
+    try:
+        out = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo, capture_output=True, text=True)
+    except OSError:
+        return None
+    return out.stdout.strip() == "MERGED" if out.returncode == 0 and out.stdout.strip() else None
+
+
+def landed(root: Path, name: str) -> bool:
+    """True when the agent's branch is already contained in origin/<base>: its PR merged, so its pr-open status is stale."""
+    fleet = load_fleet(root)
+    agent = next((a for a in fleet["agents"] if a["name"] == name), None)
+    repo = repo_dir(root, agent) if agent else None
+    if not agent or not repo or not repo.exists():
+        return False
+    verdict = pr_merged(repo, read_status(root, agent)["pr"])
+    if verdict is not None:
+        return verdict
+    subprocess.run(["git", "fetch", "-q", "origin"], cwd=repo, capture_output=True)
+    return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{agent['branch']}", f"origin/{fleet.get('base', 'main')}"],
+                          cwd=repo, capture_output=True).returncode == 0
+
+
 def deps(agent: dict, phase: str) -> list[str]:
     return [d["on"] for d in agent.get("depends", []) if d.get("phase", "start") == phase]
 

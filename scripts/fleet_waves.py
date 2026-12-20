@@ -5,6 +5,7 @@ import bus
 import fleet_wakes
 import gates
 import merges
+import trust
 import os
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import time
 from pathlib import Path
 
 from fleet_clean import prune
-from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
+from fleet_core import _load, _store, active, held, landed, pr_merged, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
@@ -44,8 +45,12 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
     for name in started:
-        command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
-        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        agent = next(a for a in fleet["agents"] if a["name"] == name)
+        command = launch_command(root, agent, fleet)
+        untrusted = run and trust.refusal(repo_dir(root, agent))
+        if untrusted:
+            print(f"{name} {untrusted}", file=sys.stderr)
+        elif run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
     _store(path, sorted(launched | set(ran)))
     if ran:
@@ -54,30 +59,27 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
-def pr_merged(repo: Path, pr: str | None) -> bool | None:
-    """GitHub's answer when it can give one: a squash or rebase merge leaves the branch's commits outside origin/<base>."""
-    if not pr:
-        return None
-    try:
-        out = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo, capture_output=True, text=True)
-    except OSError:
-        return None
-    return out.stdout.strip() == "MERGED" if out.returncode == 0 and out.stdout.strip() else None
+def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> list[str]:
+    """READY agents whose folder Claude Code would refuse; the owner hears about each folder once, since nobody reads the watcher's stderr."""
+    by_name, skip = {a["name"]: a for a in load_fleet(root)["agents"]}, parked(root)
+    found = {n: trust.refusal(repo_dir(root, by_name[n])) for n in ready if n in by_name and n not in skip}
+    refused = {n: why for n, why in found.items() if why}
+    if run:
+        tell_untrusted(root, refused)
+    return list(refused)
 
 
-def landed(root: Path, name: str) -> bool:
-    """True when the agent's branch is already contained in origin/<base>: its PR merged, so its pr-open status is stale."""
-    fleet = load_fleet(root)
-    agent = next((a for a in fleet["agents"] if a["name"] == name), None)
-    repo = repo_dir(root, agent) if agent else None
-    if not agent or not repo or not repo.exists():
-        return False
-    verdict = pr_merged(repo, read_status(root, agent)["pr"])
-    if verdict is not None:
-        return verdict
-    subprocess.run(["git", "fetch", "-q", "origin"], cwd=repo, capture_output=True)
-    return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{agent['branch']}", f"origin/{fleet.get('base', 'main')}"],
-                          cwd=repo, capture_output=True).returncode == 0
+def tell_untrusted(root: Path, refused: dict[str, str]) -> None:
+    from fleet_watch import tell_owner  # fleet_watch imports this module
+    path = root / bus.ORCHESTRATOR / "untrusted.json"
+    told = _load(path, [])
+    folders = {n: str(repo_dir(root, a)) for a in load_fleet(root)["agents"] for n in [a["name"]] if n in refused}
+    for name, why in refused.items():
+        if folders[name] not in told:
+            tell_owner(root, f"{name} {why}")
+    if refused or told:
+        path.parent.mkdir(exist_ok=True)
+        _store(path, sorted(folders.values()))
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -155,6 +157,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     fleet, current = load_fleet(root), waves(root)
     moved = base_moved(root, fleet, run=run)
     started = launch_new(root, current["ready"], run=run)
+    untrusted = untrusted_agents(root, current["ready"], run=run)
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
@@ -164,7 +167,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=False, run=run)  # stray copies only: finished sessions stay listed until `prune --done`
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 

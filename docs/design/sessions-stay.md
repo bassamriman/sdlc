@@ -116,3 +116,7 @@ session to call it and the receiver can hold or refuse it.
 | two processes writing one ledger lost a key | `record` | fixed with a write lock, inferred |
 | follow-up work with no file changed yet, and an old **PR** line, reads as done | `nothing_newer` | deferred: `/sdlc:save` rewrites the line, inferred |
 | "sent" means the resume exited 0, not that the message was read | `attempt_wake` | deferred: the message stays unread on the bus, inferred |
+
+## Merge of main (PR 20)
+`orchestrate` keeps both behaviours: it reports `untrusted` clones and prunes stray copies only. `landed` and `pr_merged` moved to
+`fleet_core.py` to keep each module under 300 lines.

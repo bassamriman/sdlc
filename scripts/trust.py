@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Folder trust, once per fleet. The owner runs `fleet.py trust --run`; from then on the plugin marks each clone it creates the
+documented manual way, `projects.<repository>.hasTrustDialogAccepted` in Claude Code's own .claude.json. Nothing else in that file changes."""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import bus
+import gates
+from fleet_core import load_fleet, repo_dir, shared_dir
+
+KEY = "hasTrustDialogAccepted"
+
+
+def config_file() -> Path:
+    home = os.environ.get("CLAUDE_CONFIG_DIR")
+    return Path(home or Path.home()) / ".claude.json"
+
+
+def projects() -> dict:
+    """Raises ValueError on a file that cannot be read back, so a writer never replaces what it did not understand."""
+    file = config_file()
+    return json.loads(file.read_text()) if file.exists() else {}
+
+
+def trust_key(folder: Path) -> str:
+    """Claude Code keys trust on the repository; a linked worktree shares its main repository's. A folder that only sits
+    inside a repository keys on itself, so marking it never trusts the whole repository."""
+    if not (folder / ".git").exists():
+        return str(folder.resolve())
+    found = subprocess.run(["git", "-C", str(folder), "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True)
+    common = Path((found.stdout or "").strip() or "-")
+    return str(common.parent.resolve() if common.name == ".git" else folder.resolve())
+
+
+def is_trusted(folder: Path) -> bool:
+    try:
+        return bool(projects().get("projects", {}).get(trust_key(folder), {}).get(KEY))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def write_atomically(file: Path, data: dict) -> None:
+    file = file.resolve()  # a dotfiles symlink stays a link
+    mode = file.stat().st_mode & 0o777 if file.exists() else 0o600
+    handle, scratch = tempfile.mkstemp(dir=file.parent, prefix=".claude.json.")
+    with os.fdopen(handle, "w") as out:
+        json.dump(data, out, indent=2)
+    os.chmod(scratch, mode)
+    os.replace(scratch, file)
+
+
+def mark(folders: list[Path]) -> list[str]:
+    data = projects()
+    entries = data.setdefault("projects", {})
+    keys = [trust_key(f) for f in folders]
+    for key in keys:
+        entries[key] = {**entries.get(key, {}), KEY: True}
+    write_atomically(config_file(), data)
+    return keys
+
+
+def marker(root: Path) -> Path:
+    """The owner's yes, outside every agent's and the orchestrator's workspace, so no session can write it."""
+    return root / ".sdlc" / "trusted.json"
+
+
+def allowed(fleet: dict) -> bool:
+    return gates.parse(gates.encode(fleet))["trust"] != "off"
+
+
+def mark_new(root: Path, fleet: dict, folder: Path) -> None:
+    """A clone the plugin just made, in a fleet the owner trusted."""
+    if marker(root).exists() and allowed(fleet):
+        try:
+            mark([folder])
+        except (OSError, ValueError) as error:
+            print(f"sdlc: {folder} not marked trusted, {config_file()} could not be updated ({error})", file=sys.stderr)
+
+
+def refusal(repo: Path) -> str | None:
+    """Why launching here would die, and both ways out; None when Claude Code already trusts the folder."""
+    if not (repo / ".git").exists() or is_trusted(repo):
+        return None
+    return (f"not launched: {repo} is not a trusted folder, and claude --bg refuses one. Trust the fleet once: "
+            f"python3 {Path(__file__).with_name('fleet.py')} trust --run (the owner, from the fleet root); "
+            f"or this folder only: cd {shlex.quote(str(repo))} && claude")
+
+
+def fleet_folders(root: Path, fleet: dict) -> list[Path]:
+    clones = [repo_dir(root, a) for a in fleet["agents"]]
+    return [f for f in [*clones, root / bus.ORCHESTRATOR, shared_dir(root)] if f.is_dir()]
+
+
+def command(root: Path, args: list[str]) -> int:
+    """`trust [--run]`: without --run, list the folders that would be marked and change nothing."""
+    fleet = load_fleet(root)
+    if not allowed(fleet):
+        print('the trust gate is off for this fleet ("gates": {"trust": "off"}): trust each folder by running claude in it', file=sys.stderr)
+        return 2
+    if "--run" in args and os.environ.get("SDLC_AGENT_WORKSPACE"):
+        print("only the owner trusts folders: run this from your own shell, not from a fleet session", file=sys.stderr)
+        return 2
+    folders = fleet_folders(root, fleet)
+    if "--run" not in args:
+        print(json.dumps({"would_trust": [str(f) for f in folders], "file": str(config_file())}, indent=2))
+        return 0
+    return grant(root, folders)
+
+
+def grant(root: Path, folders: list[Path]) -> int:
+    """Mark the folders, then remember the owner's yes; a file we cannot update records neither."""
+    try:
+        marked = mark(folders)
+    except (OSError, ValueError) as error:
+        print(f"nothing trusted: {config_file()} could not be read or written ({error})", file=sys.stderr)
+        return 2
+    marker(root).write_text(json.dumps({"trusted_at": time.time()}) + "\n")
+    print(json.dumps({"trusted": marked, "file": str(config_file())}, indent=2))
+    return 0
