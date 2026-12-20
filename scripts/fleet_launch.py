@@ -4,10 +4,12 @@ from __future__ import annotations
 import bus
 import gates
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -147,6 +149,20 @@ def managed_rules(fleet: dict) -> tuple[list[str], list[str]]:
     return list(SDLC_RULES) + allowed, [r for r in owned if r not in allowed]
 
 
+def replace_if_changed(target: Path, content: str) -> None:
+    """Wakes sync concurrently while sessions read: an unchanged file is left alone, a changed one is swapped in whole."""
+    if target.exists() and target.read_text() == content:
+        return
+    handle, staged = tempfile.mkstemp(dir=target.parent, prefix=target.name, suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(content)
+        os.replace(staged, target)
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
+
+
 def pin_settings(folder: Path, env: dict, resources: Path, rules: tuple[list[str], list[str]] = ([], [])) -> None:
     """Every session started in this folder, launched or opened by hand, gets the fleet env, no nested worktree, and read access to resources/."""
     target = folder / ".claude" / "settings.local.json"
@@ -154,7 +170,7 @@ def pin_settings(folder: Path, env: dict, resources: Path, rules: tuple[list[str
     current = _load(target, {})
     extra = sorted(set(current.get("permissions", {}).get("additionalDirectories", [])) | {str(resources)})
     allow = [r for r in current.get("permissions", {}).get("allow", []) if r not in rules[1] and r not in rules[0]] + rules[0]
-    target.write_text(json.dumps({**current, "env": {**{k: v for k, v in current.get("env", {}).items() if k != "SDLC_GATES"}, **env},
+    replace_if_changed(target, json.dumps({**current, "env": {**{k: v for k, v in current.get("env", {}).items() if k != "SDLC_GATES"}, **env},
                                   "worktree": {**current.get("worktree", {}), "bgIsolation": "none"},
                                   "permissions": {**current.get("permissions", {}), "additionalDirectories": extra, **({"allow": allow} if allow else {})}}, indent=2) + "\n")
 

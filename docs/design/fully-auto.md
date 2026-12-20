@@ -52,6 +52,12 @@ Whether a PreToolUse `allow` is honoured ahead of the auto-mode classifier is no
 `"autopilot": true`: have a launched agent run `git push -u origin <branch>` as one command; confirm it runs with no prompt and no classifier refusal, then repeat with
 `gh pr merge <n> --merge` on a disposable PR. If the classifier still refuses, the `permissions.allow` rules `sync` writes are the only other lever, and the refusal must be reported.
 
+## Observed: auto mode refused the lease push (2026-12-20)
+
+Command shape: `git push --force-with-lease=<own branch>:<old sha> origin <own branch>`, alone, after a rebase. Claude Code's auto mode refused it, category
+`[Destructive or Unwanted Actions]`, although the fleet pins a `Bash(git push:*)` allow rule. The branch was updated by merging the base in and pushing fast-forward.
+Epic rule since: rebase only branches not yet pushed; the skill and launch prompt change in the second PR.
+
 ## Pitfalls
 
 | Where | Hazard | State |
@@ -69,4 +75,5 @@ Whether a PreToolUse `allow` is honoured ahead of the auto-mode classifier is no
 | `scripts/allow.py` `own_pull_request` | a bare PR number merges in whatever repo gh resolves | fixed: URL only for the orchestrator; verified |
 | `scripts/fleet_launch.py` `GATED_RULES` | the pinned `Bash(git push:*)` rules still approve pushes the hook gives no decision on, the base included | deferred: predates this change; needs the owner's call (drop the rules, or deny such pushes) |
 | `scripts/guard.py` `MOVES_HEAD` | `sh -c 'git switch x'`, `if git switch`, `timeout 9 git switch` hide a HEAD move from the review gate | deferred: predates this change |
+| `scripts/fleet_launch.py` `replace_if_changed` | concurrent wakes rewrote settings.local.json in place, so a session could read half a file and lose its isolation | fixed: unchanged is left alone, changed is swapped in with os.replace; verified |
 | hook `allow` | may not outrank the classifier | deferred: needs the live probe above; unverified |
