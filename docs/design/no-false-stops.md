@@ -41,7 +41,7 @@ stateDiagram-v2
   [*] --> Untrusted
   Untrusted --> Trusted: owner runs fleet.py trust --run (fleet sessions are refused)
   Trusted --> Trusted: init clones, plugin marks the clone in .claude.json
-  Untrusted --> Untrusted: launch refused with the report, nothing recorded as launched
+  Untrusted --> Untrusted: launch refused, listed as untrusted by orchestrate, owner told once
 ```
 
 ## API
@@ -62,4 +62,6 @@ stateDiagram-v2
 | Quoted parentheses made substitutions recurse exponentially | `scripts/shellread.py` closing_paren | fixed: quote-aware, outermost only; verified by test |
 | A launcher or quoted shell string not on the list hides a write | `scripts/shellread.py` AT_COMMAND, SHELL_CODE | deferred: the lists are finite; the ones review found are covered |
 | A session gives itself trust | `scripts/isolate.py` grants_trust, `scripts/trust.py` | fixed for the direct, shell and module routes; a hook reading text cannot close every route |
+| A bare name written after a `cd` out of the workspace was no target | `scripts/isolate.py` walk | fixed: the folder is a target; verified by test |
+| `find -delete`, `find -exec rm` and the new path of `git worktree add` are not targets | `scripts/isolate.py` | deferred: not blocking in the orchestrator's review, same as main |
 | Code that builds a path at run time evades the hook | `scripts/isolate.py` writes_protected | deferred: the hook reads text, it is not a sandbox; inferred |

@@ -36,7 +36,7 @@ from fleet_launch import (  # noqa: F401
 )
 from fleet_waves import (  # noqa: F401
     LAUNCH_GRACE, base_moved, base_sha, behind_base, contains_base, fanout, is_lost, landed, launch_new, orchestrate,
-    order_rebase, pr_merged, recently_launched, start_watch, up, wake, wake_active, wake_reasons, wake_waiting, watcher_alive,
+    order_rebase, pr_merged, recently_launched, tell_untrusted, untrusted_agents, start_watch, up, wake, wake_active, wake_reasons, wake_waiting, watcher_alive,
 )
 from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,

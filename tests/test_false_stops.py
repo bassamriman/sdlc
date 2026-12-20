@@ -109,6 +109,24 @@ class ReviewFindings(Hook):
             self.assertIsNone(self.bash(command), command)
 
 
+class WritesFromAnotherFolder(Hook):
+    def test_a_bare_name_written_from_outside_the_workspace_is_stopped(self) -> None:
+        for command in ("cd /etc && touch f", "(cd /etc; touch f)", "(cd /etc && rm f) ; ls", "cd /etc && ls > f", "if true; then cd /etc; rm f; fi",
+                        "cd /etc && sh -c 'touch f'"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+    def test_reading_there_or_writing_after_the_subshell_ends_passes(self) -> None:
+        for command in ("cd /etc && cat hosts", "cd /etc && ls 2>/dev/null", "(cd /etc; ls) && touch f", "(cd /etc) ; echo x > f",
+                        "cd . && touch f", "(cd .; touch f)"):
+            self.assertIsNone(self.bash(command), command)
+
+
+class StartedOutside(Hook):
+    def test_a_session_already_outside_writes_a_bare_name(self) -> None:
+        self.assertEqual(self.run_hook("Bash", {"command": "touch f"}, cwd="/etc"), "ask")
+        self.assertIsNone(self.run_hook("Bash", {"command": "cat hosts"}, cwd="/etc"))
+
+
 class ProtectedFromCode(Hook):
     def test_code_that_writes_a_protected_file_is_denied_with_the_route(self) -> None:
         for command in (

@@ -125,6 +125,37 @@ class LaunchRefusesUntrusted(Fleet):
         self.assertIn("fleet.py trust --run", err.getvalue())
 
 
+class UntrustedIsNeverSilent(Fleet):
+    def test_orchestrate_names_the_agent_and_tells_the_owner_once(self) -> None:
+        self.init("api")
+        with fleetpatch.patch("tell_owner") as told, fleetpatch.patch("start_watch"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                redirect_stderr(io.StringIO()):
+            first = fleet.orchestrate(self.root, run=True)
+            again = fleet.orchestrate(self.root, run=True)
+        self.assertEqual((first["untrusted"], again["untrusted"]), (["api"], ["api"]))
+        self.assertEqual(told.call_count, 1)
+        self.assertIn("fleet.py trust --run", told.call_args[0][1])
+
+    def test_a_trusted_fleet_reports_none(self) -> None:
+        self.init("api")
+        self.quiet("trust", "--run")
+        with fleetpatch.patch("tell_owner") as told:
+            self.assertEqual(fleet.untrusted_agents(self.root, ["api"], run=True), [])
+        told.assert_not_called()
+
+
+class StoreWithWorktrees(Fleet):
+    def test_trust_is_the_stores_and_settings_stay_in_each_worktree(self) -> None:
+        (self.root / "api").mkdir()
+        tree = self.root / "api" / "source"
+        subprocess.run(["git", "-C", str(self.source), "worktree", "add", "-q", str(tree), "-b", "api"], check=True)
+        self.assertEqual(trust.mark([tree]), [str(self.source)])
+        self.assertIsNone(trust.refusal(tree))
+        fleet.write_settings(self.root, {"name": "api", "path": str(self.source)}, {"name": "e", "agents": []})
+        self.assertTrue((tree / ".claude" / "settings.local.json").exists())
+        self.assertFalse((self.source / ".claude").exists())
+
+
 class OnlyTheOwnerTrusts(unittest.TestCase):
     def test_trust_gate_is_ask_or_off_and_autopilot_leaves_it_ask(self) -> None:
         self.assertIn("trust=ask", gates.encode({"autopilot": True}))

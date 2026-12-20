@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -338,8 +339,9 @@ class WatchSignatureUnread(unittest.TestCase):
                 bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")  # arrives while the watcher sleeps
             if tick == 4:
                 raise KeyboardInterrupt
-        with fleetpatch.patch("wake_now", side_effect=wake), fleetpatch.patch("orchestrate", return_value={}), \
-                unittest.mock.patch.object(fleet.time, "sleep", side_effect=nap):
+        clock = types.SimpleNamespace(sleep=nap)  # the watcher's clock only: patching time.sleep also counted sleeps inside subprocess waits
+        with fleetpatch.patch("wake_now", side_effect=wake), fleetpatch.patch("orchestrate", return_value={}), fleetpatch.patch("listed_sessions", return_value=[]), \
+                unittest.mock.patch.object(sys.modules["fleet_watch"], "time", clock):
             with self.assertRaises(KeyboardInterrupt):
                 fleet.watch(root)
         self.assertEqual(len(calls), 3)  # busy twice, woke once, then quiet: no loop

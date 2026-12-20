@@ -56,6 +56,29 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
+def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> list[str]:
+    """READY agents whose folder Claude Code would refuse; the owner hears about each folder once, since nobody reads the watcher's stderr."""
+    by_name, skip = {a["name"]: a for a in load_fleet(root)["agents"]}, parked(root)
+    found = {n: trust.refusal(repo_dir(root, by_name[n])) for n in ready if n in by_name and n not in skip}
+    refused = {n: why for n, why in found.items() if why}
+    if run:
+        tell_untrusted(root, refused)
+    return list(refused)
+
+
+def tell_untrusted(root: Path, refused: dict[str, str]) -> None:
+    from fleet_watch import tell_owner  # fleet_watch imports this module
+    path = root / bus.ORCHESTRATOR / "untrusted.json"
+    told = _load(path, [])
+    folders = {n: str(repo_dir(root, a)) for a in load_fleet(root)["agents"] for n in [a["name"]] if n in refused}
+    for name, why in refused.items():
+        if folders[name] not in told:
+            tell_owner(root, f"{name} {why}")
+    if refused or told:
+        path.parent.mkdir(exist_ok=True)
+        _store(path, sorted(folders.values()))
+
+
 def pr_merged(repo: Path, pr: str | None) -> bool | None:
     """GitHub's answer when it can give one: a squash or rebase merge leaves the branch's commits outside origin/<base>."""
     if not pr:
@@ -146,6 +169,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     fleet, current = load_fleet(root), waves(root)
     moved = base_moved(root, fleet, run=run)
     started = launch_new(root, current["ready"], run=run)
+    untrusted = untrusted_agents(root, current["ready"], run=run)
     woken, stalled = wake_waiting(root, current, run=run)
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
@@ -155,7 +179,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 

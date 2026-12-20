@@ -25,7 +25,7 @@ SETTINGS_NAME = re.compile(r"settings(\.local)?\.json")
 PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
 
 
-CD = re.compile(r"^\s*cd\s+([^\s(){}]+)\s*$")  # a bare cd only: one in a subshell or group does not move what follows
+CD = re.compile(r"cd\s+([^\s(){}]+)[\s)}]*$")  # matched at command position; walk() undoes a subshell's cd when it closes
 TRUST_RUN = re.compile(r"fleet\.py[\"']?\s+trust\b.*--run", re.S)
 TRUST_CODE = re.compile(r"\btrust\.(?:mark|grant|command)\b|\bfrom\s+trust\s+import\b|\bfleet\.(?:main|dispatch)\([^)]*trust")
 RUNS_FLEET = re.compile(rf"[\"']?(?:{shellread.INTERPRETER}|\S*fleet\.py)")
@@ -113,18 +113,43 @@ def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
     return targets
 
 
+def walk(line: str, cwd: str):
+    """(segment, masked segment, folder it runs in) for every simple command but cd; a cd inside ( ) ends with its subshell."""
+    outer: list[str] = []
+    for segment, shown in shellread.segments(line):
+        opens = re.match(r"[\s(]*", shown).group(0).count("(")
+        outer += [cwd] * opens
+        moved = CD.match(segment, shellread.AT_COMMAND.match(shown).end())
+        if moved:
+            cwd = resolve(moved.group(1), cwd)
+        else:
+            yield segment, shown, cwd
+        for _ in range(shown.count(")") - (shown.count("(") - opens)):
+            cwd = outer.pop() if outer else cwd
+
+
+def writes_files(segment: str, shown: str) -> bool:
+    """A write verb or a file redirect, here or in what this command hands to a shell: a bare name lands in the folder it runs in."""
+    verb = VERB.match(shown, shellread.AT_COMMAND.match(shown).end())
+    if verb or any(not segment[m.start(1):].startswith("/dev/") for m in REDIRECT.finditer(shown)):
+        return True
+    return any(line_writes(inner) for inner in shell_strings(segment, shown) + shellread.substitutions(segment))
+
+
+def line_writes(command: str) -> bool:
+    return any(writes_files(segment, shown) for segment, shown in shellread.segments(shellread.without_heredocs(command)[0]))
+
+
 def write_targets(command: str, cwd: str) -> list[str]:
     """Every path the command writes, simple command by simple command, following `cd` so relative targets resolve where they land."""
     line, codes = shellread.without_heredocs(command)
     targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd)]
     for _, body in codes:
         targets += segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
-    for segment, shown in shellread.segments(line):
-        cd = CD.match(segment)
-        if cd:
-            cwd = resolve(cd.group(1), cwd)
-            continue
-        targets += command_targets(segment, shown, cwd)
+    for segment, shown, here in walk(line, cwd):
+        targets += command_targets(segment, shown, here)
+        if here != cwd and writes_files(segment, shown):
+            targets.append(here)
     return targets
 
 
@@ -142,12 +167,10 @@ def code_bodies(command: str, cwd: str) -> list[tuple[str, str]]:
     """(code, folder it runs in) for every piece of interpreter code on the line, inline or fed by a heredoc, however a shell wraps it."""
     line, fed = shellread.without_heredocs(command)
     found = [(body, cwd) for _, body in fed] + [c for inner in shellread.substitutions(line) for c in code_bodies(inner, cwd)]
-    for segment, shown in shellread.segments(line):
-        cd = CD.match(segment)
-        cwd = resolve(cd.group(1), cwd) if cd else cwd
-        found += [c for inner in shell_strings(segment, shown) for c in code_bodies(inner, cwd)]
+    for segment, shown, here in walk(line, cwd):
+        found += [c for inner in shell_strings(segment, shown) for c in code_bodies(inner, here)]
         at = shellread.AT_COMMAND.match(shown).end()
-        found += [(segment[at:], cwd)] if shellread.INLINE_CODE.match(shown, at) else []
+        found += [(segment[at:], here)] if shellread.INLINE_CODE.match(shown, at) else []
     return found
 
 
@@ -218,7 +241,8 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
         return decide("deny", "sdlc fleet: only the owner trusts folders; ask them to run fleet.py trust --run from their own shell")
     if any(writes_protected(code, folder) for code, folder in code_bodies(command, cwd)):
         return decide("deny", f"sdlc fleet: code writes a protected file (.claude settings, .claude.json or .git/); {PROTECTED_ROUTE}")
-    targets = [t for t in write_targets(command, cwd) if "$" in t or real_place(t)]
+    written = write_targets(command, cwd) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(command) else [])
+    targets = [t for t in written if "$" in t or real_place(t)]
     protected = next((t for t in targets if "$" not in t and PROTECTED.search(os.path.realpath(t))), None)
     if protected:
         return decide("deny", f"sdlc fleet: command writes a protected file (.claude/settings*.json or .git/): {protected}")
