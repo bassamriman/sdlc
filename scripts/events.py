@@ -21,8 +21,16 @@ def row(kind: str, cwd: str | None, **fields) -> None:
         pass
 
 
+PATH = re.compile(r"(?<![\w.*])(?:~?/)[^\s:;,)]+")
+
+
 def short(reason: str) -> str:
-    return next(iter(reason.strip().splitlines()), "")[:REASON_MAX]
+    """The first line with what a gate quotes from the command removed: isolate puts the path after a colon, a crash puts it in brackets."""
+    line = next(iter(reason.strip().splitlines()), "")
+    if line.startswith("sdlc fleet: "):
+        line = "sdlc fleet: " + line[len("sdlc fleet: "):].split(": ", 1)[0]
+    line = re.sub(r"could not run \(.*", "could not run", line)
+    return PATH.sub("<path>", line)[:REASON_MAX]
 
 
 def decision(hook: str, outcome: tuple[str, str], cwd: str | None) -> None:
@@ -51,7 +59,7 @@ def lifecycle(event: dict) -> dict | None:
     if name != "PermissionDenied":
         return None
     outcome, policy = classify_denial(str(event.get("reason", "")))
-    command = str(event.get("tool_input", {}).get("command", ""))
+    command = str((event.get("tool_input") or {}).get("command", ""))
     return {"kind": "denial", "tool": event.get("tool_name"), "sig": record.signature(command) or "", "outcome": outcome, "policy": policy}
 
 
@@ -64,8 +72,9 @@ def wake(root: Path, name: str, result: str) -> None:
     row("wake", None, agent=name, epic=epic, result=result)
 
 
-def check(definition: str, steps: dict, green: bool, cwd: str) -> None:
-    row("check", cwd, definition=definition, steps=steps, green=green)
+def check(cwd: str, result: dict) -> None:
+    """result: the definition hash, each step's verdict and whether the run was green."""
+    row("check", cwd, **result)
 
 
 def summarise(rows: list) -> dict:

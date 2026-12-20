@@ -37,12 +37,14 @@ sequenceDiagram
   D->>L: decision (only deny, ask, allow or exit 2)
   CC->>R: StopFailure, SessionEnd, PermissionDenied
   R->>L: death, session_end, denial
-  F->>L: wake (sent, held, busy, absent, not-stopped, forked, failed)
+  F->>L: wake (sent, held, busy, absent, no-command, not-stopped, forked, failed)
   F->>L: check (check.py run_checks)
-  F->>GH: orchestrate: pr view of each done agent not yet logged
+  F->>GH: orchestrate: pr view of each done agent not yet noted (ledger locked)
   alt MERGED
     F->>L: merge once per url (orchestrator/merges.json)
-  else not merged or gh failed
+  else CLOSED
+    F->>F: url noted, no row
+  else open or gh failed
     F-->>F: nothing written, asked again next step
   end
 ```
@@ -73,10 +75,12 @@ A design doc that answers feedback cites it on a `Feedback: <id>` line; that lin
 | Hazard | Where | Status |
 |---|---|---|
 | a log that cannot be written changes a gate's answer or a wake | scripts/events.py row() | fixed, verified (never raises) |
-| a reason or signature leaks a secret from a command | scripts/events.py decision(), lifecycle() | fixed, verified by test; isolate reasons can name local paths |
+| a reason or signature leaks a secret from a command | scripts/events.py decision(), lifecycle() | fixed, verified by test; paths are cut or replaced in reasons |
 | a finding's rule name changed with the function it named | scripts/scan.py rule_name() | fixed, verified |
 | in-process hook times compared with whole-process times read as a speed-up | scripts/reflect.py timing() | fixed, verified |
 | the Claude Code payloads of StopFailure and PermissionDenied come from its docs, not from a captured event | scripts/events.py lifecycle() | inferred; every field read has a default |
 | PermissionDenied wording that names no verdict or "unavailable" is counted as a verdict | scripts/events.py classify_denial() | deferred, no other wording is documented |
 | scan and hook rows written before this change keep their old names and have no `how` | usage.jsonl | accepted, old rows are never rewritten |
-| every orchestrate step asks GitHub about a done PR it has not seen merged | scripts/merges.py seen() | accepted: a done agent's PR is merged except in odd cases |
+| every orchestrate step asked GitHub again about a closed PR | scripts/merges.py note() | fixed, verified |
+| a failing merge log aborted the orchestrate step | scripts/fleet_waves.py log_merges() | fixed |
+| the decision row was billed to the gate's latency | scripts/dispatch.py dispatch() | fixed |

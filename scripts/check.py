@@ -66,7 +66,7 @@ def run_checks(stack: dict, root) -> bool:
     """True only when at least one command ran and every one passed; stops at the first failure."""
     verdicts: dict = {}
     green = run_sequence(stack, root, verdicts)
-    events.check(definition_hash(stack), verdicts, green, str(root))
+    events.check(str(root), {"definition": definition_hash(stack), "steps": verdicts, "green": green})
     return green
 
 

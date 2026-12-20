@@ -126,12 +126,11 @@ def decided(code: int, out: str, err: str) -> tuple[str, str] | None:
     return ("block", err) if code == 2 else None
 
 
-def log_decision(name: str, outcome: tuple[str, str] | None, event: dict) -> None:
-    if not outcome:
-        return
+def log_decision(name: str, answer: tuple[int, str, str], event: dict) -> None:
     try:
         import events
-        events.decision(name, outcome, event.get("cwd"))
+        if outcome := decided(*answer):
+            events.decision(name, outcome, event.get("cwd"))
     except Exception:  # telemetry must never turn a gate's answer into a crash
         pass
 
@@ -151,12 +150,12 @@ def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
         code, out, err = run_one(name, check, raw)
         if code and event_name == "PreToolUse" and code != 2:
             code, err = 2, err or f"sdlc: {name} hook failed\n"
-        if event_name == "PreToolUse":
-            log_decision(name, decided(code, out, err), event)
         codes.append(code)
         outs.append(out)
         errs.append(err)
         log(name, began)
+        if event_name == "PreToolUse":  # after the timing, so writing the row is not billed to the gate
+            log_decision(name, (code, out, err), event)
     worst = 2 if 2 in codes else next((c for c in codes if c), 0)
     return worst, merge(event_name, outs), "".join(errs)
 

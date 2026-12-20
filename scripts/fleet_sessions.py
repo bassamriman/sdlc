@@ -159,15 +159,22 @@ def wake_now(root: Path, name: str, text: str) -> bool:
 
 
 def attempt_wake(root: Path, name: str, text: str) -> str:
-    """sent, or why nothing reached the session: held, busy, absent, not-stopped, forked or failed."""
+    """sent, or why nothing reached the session: held, busy, absent, no-command, not-stopped, forked or failed."""
     if name in held(root):
         return "held"
     state = session_state(root, name)
     command = wake_command(root, name, text)
-    if state in ("busy", "absent") or not command:
-        return state if state == "busy" else "absent"
+    if state in ("busy", "absent"):
+        return state
+    if not command:
+        return "no-command"
     if state in ("idle", "stuck") and not stop_and_wait(root, name):
         return "not-stopped"
+    return resume_with(command)
+
+
+def resume_with(command: str) -> str:
+    """Run the resume and say whether it reached the session: sent, forked or failed."""
     out = subprocess.run(command, shell=True, capture_output=True, text=True)
     copy = re.search(r"started a copy as ([0-9a-f]+)", out.stderr + out.stdout)
     if copy:  # the original was still alive after all: discard the fork, keep the identity clean
