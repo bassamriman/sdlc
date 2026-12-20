@@ -7,8 +7,10 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 
 import gates
+import shellread
 
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
@@ -16,6 +18,17 @@ PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
 PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/state\.json$)")  # these files carry the isolation itself and the check and review records
+
+
+PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/state\.json")  # named by code that writes: these, and Claude's settings below
+SETTINGS_NAME = re.compile(r"settings(\.local)?\.json")
+PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
+
+
+CD = re.compile(r"^\s*cd\s+([^\s(){}]+)\s*$")  # a bare cd only: one in a subshell or group does not move what follows
+TRUST_RUN = re.compile(r"fleet\.py[\"']?\s+trust\b.*--run", re.S)
+TRUST_CODE = re.compile(r"\btrust\.(?:mark|grant|command)\b|\bfrom\s+trust\s+import\b|\bfleet\.(?:main|dispatch)\([^)]*trust")
+RUNS_FLEET = re.compile(rf"[\"']?(?:{shellread.INTERPRETER}|\S*fleet\.py)")
 
 
 MODE: list = [None]  # the session's permission mode, from the hook event
@@ -37,11 +50,10 @@ def real_place(path: str) -> bool:
     return os.path.exists(path) or os.path.isdir(os.path.dirname(path.rstrip("/")) or "/") and path.count("/") > 1
 
 
-SEGMENT = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")  # a newline ends a command too
-REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?(?![>&])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and is none
-VERB = re.compile(r"^(?:\w+=\S*\s+)*(?:sudo\s+)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed\s+-i|perl\s+-p?i|(?:python[0-9.]*|node|perl|ruby)\s+-[ce])\b")
+REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
+VERB = re.compile(r"[\"']?(?:\S*/)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed[\"']?\s+-i|perl[\"']?\s+-p?i)\b")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
-GIT_WRITE = re.compile(r"\bgit\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
+GIT_WRITE = re.compile(r"[\"']?(?:\S*/)?git[\"']?\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+|-c\s+\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
 BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose"}  # list modifiers: read-only alone, but they do not force list mode
 BRANCH_LISTS = {"-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged"}  # these force list mode
 BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track)\b)")
@@ -72,80 +84,140 @@ def segment_paths(segment: str, cwd: str) -> list[str]:
     return [p if p.startswith("/") or "$" in p else os.path.join(cwd, p) for p in found]
 
 
-def segment_targets(segment: str, cwd: str) -> list[str]:
-    """What one command segment writes: redirect files, every path given to a write verb, dd's output, a git write's repository."""
-    targets = [resolve(t, cwd) for t in REDIRECT.findall(segment)]
-    bare = REDIRECT.sub(" ", segment)
-    if VERB.search(bare):
-        targets += segment_paths(bare, cwd)
-    targets += [resolve(t, cwd) for t in DD_OUT.findall(segment)]
-    for git in GIT_WRITE.finditer(segment):  # every git in the segment: a read first must not hide a write after it
-        if not git_read_only(git.group(2), git.group(3)):
-            places = [next(p for p in m if p) for m in GIT_PLACE.findall(git.group(1))]
-            targets += [resolve(p, cwd) for p in places] or [cwd]
+def redirect_targets(segment: str, shown: str, cwd: str) -> list[str]:
+    return [resolve(segment[m.start(1):m.end(1)], cwd) for m in REDIRECT.finditer(shown)]
+
+
+def git_targets(segment: str, git: re.Match | None, cwd: str) -> list[str]:
+    """The repository a git write at command position changes; `git` matched the masked segment, so its words are read back from the original."""
+    if not git or git_read_only(git.group(2), segment[git.start(3):git.end(3)]):
+        return []
+    places = [next(p for p in m if p) for m in GIT_PLACE.findall(segment[git.start(1):git.end(1)])]
+    return [resolve(p, cwd) for p in places] or [cwd]
+
+
+def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
+    """What one simple command writes: redirect files, every path given to a write verb, dd's output, a git write's repository,
+    what the code handed to a shell writes, and the paths of interpreter code that shows a write."""
+    at = shellread.AT_COMMAND.match(shown).end()
+    targets = redirect_targets(segment, shown, cwd) + git_targets(segment, GIT_WRITE.match(shown, at), cwd)
+    targets += [resolve(segment[m.start(1):m.end(1)], cwd) for m in DD_OUT.finditer(shown)]
+    if VERB.match(shown, at):
+        targets += segment_paths(REDIRECT.sub(" ", segment), cwd)
+    elif shellread.SHELL_CODE.match(shown, at):
+        code = shellread.SHELL_CODE.match(shown, at).end()
+        for inner in shellread.quoted_words(segment[code:]) or [segment[code:]]:
+            targets += write_targets(inner, cwd)
+    elif shellread.INLINE_CODE.match(shown, at) and shellread.WRITE_SIGN.search(segment):
+        targets += segment_paths(segment[at:], cwd)
     return targets
-
-
-HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)(\w+)\1")
-QUOTED = re.compile(r"'[^']*'|\"[^\"]*\"")
-DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--file|--body-file)\s*-(?:\s|$)")  # a heredoc fed to these is text; to a shell or interpreter it is commands
-
-
-def heredoc_opening(line: str):
-    """The heredoc this line opens, only when its << is real (not inside quotes, not in a comment) and it feeds a data sink; else None, and the body is judged as commands."""
-    comment = line.find(" #")
-    spans = [m.span() for m in QUOTED.finditer(line)]
-    for found in HEREDOC.finditer(line):
-        if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
-            continue
-        command = re.split(r"&&|\|\||;|\|", QUOTED.sub("''", line[:found.start()]))[-1].strip()
-        return found if DATA_SINK.search(command) else None
-    return None
-
-
-SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
-
-
-def without_heredoc_bodies(command: str) -> str:
-    """A heredoc body fed to cat, tee, echo, printf or a `-F -` / `--body-file -` flag is data, never one fed to a shell or interpreter. A quoted delimiter keeps it literal, so it is dropped; an unquoted one still runs its
-    $(...) and backticks, so those stay. The line that opens the heredoc, and everything after the closing delimiter, is still judged."""
-    out, pending, lines = [], None, command.split("\n")
-    for number, line in enumerate(lines):
-        if pending is None:
-            out.append(line)
-            found = heredoc_opening(line)
-            closed = found and any(later.strip() == found.group(2) for later in lines[number + 1:])  # no closing line: it is not a heredoc, judge everything
-            pending = (found.group(2), bool(found.group(1))) if closed else None
-        elif line.strip() == pending[0]:
-            out.append(";")
-            pending = None
-        elif not pending[1]:
-            out.extend(SUBSTITUTION.findall(line))
-    return "\n".join(out)
 
 
 def write_targets(command: str, cwd: str) -> list[str]:
-    """Every path the command writes, segment by segment, following `cd` so relative targets resolve where they land."""
-    targets = []
-    for segment in SEGMENT.split(without_heredoc_bodies(command)):
-        cd = re.match(r"^cd\s+(\S+)\s*$", segment.strip())
+    """Every path the command writes, simple command by simple command, following `cd` so relative targets resolve where they land."""
+    line, codes = shellread.without_heredocs(command)
+    targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd)]
+    for _, body in codes:
+        targets += segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
+    for segment, shown in shellread.segments(line):
+        cd = CD.match(segment)
         if cd:
             cwd = resolve(cd.group(1), cwd)
             continue
-        targets += segment_targets(segment, cwd)
+        targets += command_targets(segment, shown, cwd)
     return targets
 
 
-def message_decision(tool_input: dict) -> None:
-    peer = str(tool_input.get("to", "")).startswith(f"sdlc/{os.environ.get('SDLC_EPIC', '')}/")
+def segment_targets(text: str, cwd: str) -> list[str]:
+    return write_targets(text, cwd)
+
+
+def shell_strings(segment: str, shown: str) -> list[str]:
+    """The command strings this simple command hands to another shell."""
+    shell = shellread.SHELL_CODE.match(shown, shellread.AT_COMMAND.match(shown).end())
+    return shellread.quoted_words(segment[shell.end():]) if shell else []
+
+
+def code_bodies(command: str, cwd: str) -> list[tuple[str, str]]:
+    """(code, folder it runs in) for every piece of interpreter code on the line, inline or fed by a heredoc, however a shell wraps it."""
+    line, fed = shellread.without_heredocs(command)
+    found = [(body, cwd) for _, body in fed] + [c for inner in shellread.substitutions(line) for c in code_bodies(inner, cwd)]
+    for segment, shown in shellread.segments(line):
+        cd = CD.match(segment)
+        cwd = resolve(cd.group(1), cwd) if cd else cwd
+        found += [c for inner in shell_strings(segment, shown) for c in code_bodies(inner, cwd)]
+        at = shellread.AT_COMMAND.match(shown).end()
+        found += [(segment[at:], cwd)] if shellread.INLINE_CODE.match(shown, at) else []
+    return found
+
+
+def writes_protected(code: str, cwd: str) -> bool:
+    claude_settings = SETTINGS_NAME.search(code) and ".claude" in code + cwd
+    return bool(shellread.WRITE_SIGN.search(code) and (PROTECTED_NAME.search(code) or claude_settings))
+
+
+def grants_trust(command: str, cwd: str) -> bool:
+    """Trust is the owner's to give: the line runs `fleet.py trust --run` or the trust module, directly or through a shell or code."""
+    if any(TRUST_CODE.search(code) for code, _ in code_bodies(command, cwd)):
+        return True
+    line, _ = shellread.without_heredocs(command)
+    nested = shellread.substitutions(line)
+    for segment, shown in shellread.segments(line):
+        nested += shell_strings(segment, shown)
+        at = shellread.AT_COMMAND.match(shown).end()
+        if RUNS_FLEET.match(segment, at) and TRUST_RUN.search(segment[at:]):
+            return True
+    return any(grants_trust(inner, cwd) for inner in nested)
+
+
+def overrides_fleet(command: str) -> bool:
+    """The line sets or unsets an SDLC_* variable as a command, itself or in code it hands to a shell; text that only mentions one does not."""
+    line, _ = shellread.without_heredocs(command)
+    if OVERRIDES.search(shellread.mask(line)):
+        return True
+    nested = list(shellread.substitutions(line))
+    for segment, shown in shellread.segments(line):
+        code = shellread.SHELL_CODE.match(shown, shellread.AT_COMMAND.match(shown).end())
+        nested += shellread.quoted_words(segment[code.end():]) if code else []
+    return any(overrides_fleet(inner) for inner in nested)
+
+
+def recorded_name(meta: Path) -> str | None:
+    """The name a subagent was spawned under; an unreadable record names nobody, so that recipient stays gated."""
+    try:
+        return str(json.loads(meta.read_text()).get("name") or "") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def own_subagents(event: dict) -> set:
+    """Every id and name this session's subagents are recorded under, next to its transcript."""
+    transcript = str(event.get("transcript_path") or "")
+    folder = Path(transcript[: -len(".jsonl")] if transcript.endswith(".jsonl") else transcript) / "subagents"
+    known = set()
+    for meta in folder.glob("agent-*.meta.json") if transcript else ():
+        known |= {meta.name[len("agent-"):-len(".meta.json")], recorded_name(meta)}
+    return known - {None, ""}
+
+
+def message_decision(tool_input: dict, event: dict) -> None:
+    """Talking to its own subagents, or a subagent to its parent, never leaves the session; every other recipient is another session."""
+    to = str(tool_input.get("to", ""))
+    if (to == "main" and event.get("agent_id")) or (not to.startswith("sdlc/") and to in own_subagents(event)):
+        return
+    peer = to.startswith(f"sdlc/{os.environ.get('SDLC_EPIC', '')}/")
     if not (peer and gates.current()["message"] == "auto"):
         decide("ask", "sdlc fleet: confirm outbound message")
 
 
 def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
     command = tool_input.get("command", "")
-    if OVERRIDES.search(command):
+    if overrides_fleet(command):
         return decide("deny", "sdlc fleet: command sets or unsets an SDLC_* variable; run it without the prefix")
+    if grants_trust(command, cwd):
+        return decide("deny", "sdlc fleet: only the owner trusts folders; ask them to run fleet.py trust --run from their own shell")
+    if any(writes_protected(code, folder) for code, folder in code_bodies(command, cwd)):
+        return decide("deny", f"sdlc fleet: code writes a protected file (.claude settings, .claude.json or .git/); {PROTECTED_ROUTE}")
     targets = [t for t in write_targets(command, cwd) if "$" in t or real_place(t)]
     protected = next((t for t in targets if "$" not in t and PROTECTED.search(os.path.realpath(t))), None)
     if protected:
@@ -220,7 +292,7 @@ def _main() -> int:
     MODE[0] = event.get("permission_mode")
     tool, tool_input, allowed = event.get("tool_name"), event.get("tool_input", {}), writable(workspace, event)
     if tool == "SendMessage":
-        message_decision(tool_input)
+        message_decision(tool_input, event)
     elif tool == "Bash":
         bash_decision(tool_input, allowed, event.get("cwd") or workspace)
     else:
