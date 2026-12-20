@@ -155,8 +155,10 @@ STATUSES = ("not-started", "in-progress", "blocked", "pr-open", "done")
 def set_status(args: list[str]) -> int:
     """`status <value> [--pr <url|none>]`: rewrite only the Status and PR fields of .sdlc/context.md, tell the orchestrator and the
     usage log what the saving hook would have; /sdlc:save stays for the full snapshot."""
-    if not args or args[0] not in STATUSES:
-        print(f"usage: state.py status {'|'.join(STATUSES)} [--pr <url|none>]", file=sys.stderr)
+    import gates
+
+    if not args or args[0] not in [*STATUSES, *(f"blocked:{g}" for g in gates.ACTIONS)]:
+        print(f"usage: state.py status {'|'.join(STATUSES)}|blocked:<gate> [--pr <url|none>]", file=sys.stderr)
         return 2
     status, pr = args[0], None
     if "--pr" in args[1:]:

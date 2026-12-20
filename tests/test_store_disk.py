@@ -77,6 +77,26 @@ class Gate(Hermetic):
         self.assertFalse(any("claude" in str(c) for c in ran.call_args_list))
 
 
+class Refused(Hermetic):
+    def tick(self, root: Path, free_gb: float) -> dict:
+        with disk(free_gb), fleetpatch.patch("session_state", return_value="absent"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("start_watch"), fleetpatch.patch("base_moved", return_value=None), fleetpatch.patch("prune", return_value={}), \
+                fleetpatch.patch("tell_owner") as told, unittest.mock.patch.object(fleet.subprocess, "run", return_value=unittest.mock.Mock(returncode=1, stdout="")):
+            step = fleet.orchestrate(root, run=True)
+        self.told += told.call_count
+        return step
+
+    def test_an_unattended_refusal_is_in_the_result_and_the_owner_hears_it_once_per_episode(self) -> None:
+        root, self.told = make_fleet(), 0
+        set_limits(root, {})
+        self.assertIn("launch refused", self.tick(root, 1)["launch_refused"])
+        self.assertIn("launch refused", self.tick(root, 1)["launch_refused"])
+        self.assertEqual(self.told, 1)
+        self.assertNotIn("launch_refused", self.tick(root, 60))
+        self.tick(root, 1)
+        self.assertEqual(self.told, 2, "a new episode is said again")
+
+
 class Watcher(unittest.TestCase):
     def test_warns_once_before_it_gets_tight_and_again_after_recovery(self) -> None:
         root = make_fleet()

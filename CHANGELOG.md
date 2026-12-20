@@ -7,6 +7,11 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 - One git store per fleet with a worktree per agent (fallback `clone --reference`); dependencies installed once per lockfile hash and copied copy-on-write; fleet-level build and browser caches.
 - `fleet.py du`, a free-space launch gate (20 GB by default) and `limits.disk_gb`, a watcher warning, disk rows in telemetry.
 - A done agent's worktree is removed once its PR merged; `fleet.py cleanup`, `sweep` (lists only), `migrate` and `deps`.
+- Fleet gates are read live from `fleet.json`; `fleet.py sync` re-pins every folder and `up`, `orchestrate` and `wake` run it.
+- An unattended fleet session is denied at an `ask` gate, with the next step (`status blocked:<gate>`), instead of prompting into a dead session.
+- A command that is exactly one gated action under an `auto` gate is explicitly allowed. `gh pr merge --delete-branch` now also meets the `branch_delete` gate.
+- One sanctioned rebase push, `--force-with-lease=<branch>:<sha>` to the agent's own branch.
+- The review gate no longer reads `--head <own branch>` or a `cd` within the same repository as another HEAD.
 
 ## 0.3.0
 

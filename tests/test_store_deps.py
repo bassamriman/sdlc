@@ -49,7 +49,7 @@ class Deps(unittest.TestCase):
         root, counter = fleet_with_deps(names=("a",))
         a = clone_of(root, "a")
         (a / "package-lock.json").write_text("v2")
-        report = fleet_deps.sync(root, run=True)
+        report = fleet_deps.sync_deps(root, run=True)
         self.assertEqual(runs(counter), 2)
         self.assertEqual((a / "node_modules" / "p" / "i").read_text(), "v2")
         self.assertEqual(len(report["dropped"]), 1)

@@ -118,7 +118,7 @@ def unused_keys(root: Path) -> list[Path]:
     return [p for p in sorted(store.iterdir()) if p.name not in used] if store.is_dir() else []
 
 
-def sync(root: Path, *, run: bool, busy: frozenset = frozenset()) -> dict:
+def sync_deps(root: Path, *, run: bool, busy: frozenset = frozenset()) -> dict:
     """Bring every idle workspace's dependencies to its lockfile, then drop the shared installs nobody uses."""
     fleet = load_fleet(root)
     repos = {a["name"]: repo_dir(root, a) for a in fleet["agents"] if a["name"] not in busy}

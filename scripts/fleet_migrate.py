@@ -139,4 +139,5 @@ def migrate(root: Path, *, run: bool) -> dict:
         freed += size
     verdict = {"migrated" if run else "would_migrate": done, "skipped": skipped,
                "freed_bytes" if run else "would_free_bytes": freed, "freed" if run else "would_free": human(freed)}
-    return {**verdict, "trust_once": [f"cd {s} && claude" for s in sorted(stores)]} if done else verdict
+    note = "git config set only in an old clone (identity, hooksPath, credential settings) is not carried over"
+    return {**verdict, "note": note, "trust_once": [f"cd {s} && claude" for s in sorted(stores)]} if done else verdict

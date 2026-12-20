@@ -73,6 +73,9 @@ def read_status(root: Path, agent: dict) -> dict:
     if (sdlc / "context.md").exists():
         line = next((l for l in (sdlc / "context.md").read_text().splitlines() if l.startswith("**Status**")), "")
         status = line.split(":", 1)[-1].strip() or "in-progress"
+    head, _, detail = status.partition(":")
+    gate = detail.strip() if head == "blocked" and detail.strip() in gates.ACTIONS else None
+    status = "blocked" if head == "blocked" else status
     if (sdlc / "state.json").exists():
         pr = json.loads((sdlc / "state.json").read_text()).get("pr_url")
     hooked = bool(pr)  # only the gh pr create hook writes state.json pr_url; a URL mentioned in context.md proves nothing
@@ -85,7 +88,8 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     if hooked and status == "done" and repo.exists() and pr_is_open(repo, pr):
         status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
-    return {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
+    found = {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
+    return {**found, "gate": gate} if gate and found["status"] == "blocked" else found
 
 
 def _merged_marker(sdlc: Path, pr: str) -> bool:
@@ -143,7 +147,8 @@ def classify(agent: dict, status: dict) -> tuple[str, object]:
         return "done", name
     if current in RUNNING:
         waits = [d for d in deps(agent, "merge") if status[d]["status"] != "done"]
-        return "running", {"name": name, "status": current, "pr": status[name]["pr"], "cannot_land_until": waits}
+        gate = {"gate": status[name]["gate"]} if status[name].get("gate") else {}
+        return "running", {"name": name, "status": current, "pr": status[name]["pr"], "cannot_land_until": waits, **gate}
     blockers = [d for d in deps(agent, "start") if status[d]["status"] not in EXISTS]
     return ("blocked", (name, blockers)) if blockers else ("ready", name)
 

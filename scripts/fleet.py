@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run]."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | sync."""
 from __future__ import annotations
 
 import json
@@ -30,8 +30,8 @@ from fleet_clean import (  # noqa: F401
 )
 from fleet_launch import (  # noqa: F401
     GATED_RULES, PUBLISH_REMOTES, ROOT_GITIGNORE, SDLC_RULES, SHARED_README, add_publish_remote, clone, init, launch,
-    launch_command, managed_rules, merge_rule, orchestrator_command, pin_settings, prepare, publish_remote, seed_shared,
-    start_contract, write_settings,
+    launch_command, managed_rules, merge_rule, orchestrator_command, pin_orchestrator, pin_settings, prepare, publish_remote,
+    seed_shared, start_contract, sync, write_settings,
 )
 from fleet_waves import (  # noqa: F401
     LAUNCH_GRACE, base_moved, base_sha, behind_base, contains_base, fanout, is_lost, landed, launch_new, orchestrate,
@@ -40,7 +40,7 @@ from fleet_waves import (  # noqa: F401
 from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,
 )
-from fleet_deps import sync  # noqa: F401
+from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
 from fleet_reap import occupied, reap, sweep  # noqa: F401
@@ -59,7 +59,7 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
     if cmd == "orchestrate" and "--wait" in args:
         return {"changed": wait_for_change(root, float(args[args.index("--wait") + 1]))}
     table = {"fanout-wake": lambda: wake_active(root, run=run), "up": lambda: up(root, run=run), "fanout": lambda: fanout(root, text, run=run), "prune": lambda: prune(root, finished="--done" in args, run=run),
-             "orchestrate": lambda: orchestrate(root, run=run), "waves": lambda: waves(root)}
+             "orchestrate": lambda: orchestrate(root, run=run), "sync": lambda: sync(root), "waves": lambda: waves(root)}
     return table.get(cmd, lambda: status_report(root))()
 
 
@@ -83,7 +83,7 @@ def busy_agents(root: Path) -> frozenset:
 
 
 STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
-           "migrate": lambda root, args, run: migrate(root, run=run), "deps": lambda root, args, run: sync(root, run=run, busy=busy_agents(root))}
+           "migrate": lambda root, args, run: migrate(root, run=run), "deps": lambda root, args, run: sync_deps(root, run=run, busy=busy_agents(root))}
 
 
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:

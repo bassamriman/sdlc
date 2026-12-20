@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import gates
 import merges
 import os
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 from fleet_clean import prune
 from fleet_disk import refusal
 from fleet_core import _load, _store, active, held, launched_file, load_fleet, parked, read_status, refuse_held, repo_dir, retired, waves
-from fleet_launch import launch_command, orchestrator_command
+from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_name, session_state, wake_command, wake_now
 
 
@@ -32,6 +33,27 @@ def is_lost(root: Path, agent: dict) -> bool:
             and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
 
 
+def refusal_file(root: Path) -> Path:
+    """Why the last step launched nothing; present for as long as that episode lasts."""
+    return root / bus.ORCHESTRATOR / "launch.refused"
+
+
+def refused_launch(root: Path, waiting: list[str]) -> str | None:
+    """The disk refusal for agents waiting to launch, kept for the step's result and told to the owner once per episode."""
+    full = refusal(root) if waiting else None
+    marker = refusal_file(root)
+    if full is None:
+        marker.unlink(missing_ok=True)
+        return None
+    if not marker.exists():
+        from fleet_watch import tell_owner  # here: fleet_watch imports this module
+        tell_owner(root, f"{full} (waiting: {', '.join(waiting)})")
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text(full)
+    print(full, file=sys.stderr)
+    return full
+
+
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
     fleet, path = load_fleet(root), launched_file(root)
@@ -41,8 +63,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
-    if run and started and (full := refusal(root)):
-        print(full, file=sys.stderr)
+    if run and refused_launch(root, started):
         return []
     for name in started:
         command = launch_command(root, next(a for a in fleet["agents"] if a["name"] == name), fleet)
@@ -85,7 +106,10 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     name, reasons = entry["name"], []
     if bus.unread_count(root, name):
         reasons.append("you have unread fleet messages")
-    if entry["status"] == "blocked" and not entry["cannot_land_until"]:
+    gate = entry.get("gate")
+    if gate and gates.current_of(load_fleet(root))[gate] == "auto":
+        reasons.append(f"the {gate} gate is auto now: retry what it refused")
+    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"]:
         reasons.append("every merge dependency landed: you may land now")
     if entry["status"] == "pr-open" and landed(root, name):
         reasons.append("your branch is on the base now: /sdlc:load and save **Status**: done")
@@ -142,6 +166,8 @@ def log_merges(root: Path, done: list[str]) -> None:
 
 def orchestrate(root: Path, *, run: bool) -> dict:
     """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
+    if run:
+        sync(root)
     fleet, current = load_fleet(root), waves(root)
     moved = base_moved(root, fleet, run=run)
     started = launch_new(root, current["ready"], run=run)
@@ -156,7 +182,8 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
-    return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
+    return {**current, **refused, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -188,7 +215,8 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             continue
         marker.parent.mkdir(parents=True, exist_ok=True)
         if not (sent.exists() and sent.read_text().strip() == tip):  # the message goes out once per tip; only the wake is retried
-            bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), /sdlc:save pr-open, then tell the orchestrator on the bus.")
+            bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase, /sdlc:check (a merge is denied until a check ran against that base), push with "
+                                                         "git push --force-with-lease=<branch>:<sha> (on its own, your branch only), /sdlc:save pr-open, then tell the orchestrator on the bus.")
             sent.write_text(tip)
         if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save."):  # a busy or absent agent is woken again next step
             marker.write_text(tip)
@@ -219,6 +247,7 @@ def up(root: Path, *, run: bool) -> dict:
     """Make sure the orchestrator session exists and is awake: launch it when absent, wake it when idle, leave it when busy;
     and keep the merge watcher running."""
     if run:
+        sync(root)
         start_watch(root)
     state = session_state(root, bus.ORCHESTRATOR)
     if state == "busy":
@@ -260,6 +289,8 @@ def wake(root: Path, args: list[str]) -> int:
     if args and args[0] in held(root):
         return refuse_held(args[0])
     text = " ".join(a for a in args[1:] if a != "--run") or "Fleet: new messages, act on them and continue your brief."
+    if "--run" in args:
+        sync(root)
     command = wake_command(root, args[0], text)
     print(command or f"no session found named {session_name(root, args[0])}; launch it first")
     if "--run" in args and command:
