@@ -710,10 +710,10 @@ class ReflectFixTests(Repo):
 
 
 class MissingToolTests(Repo):
-    def test_missing_linter_passes_with_a_hint_but_missing_tests_fail(self) -> None:
+    def test_a_missing_linter_and_missing_tests_are_both_red(self) -> None:
         self.stack({"test": "echo ok", "lint": "definitely-not-a-tool-xyz ."}, ["test", "lint"])
         out = run("check.py", cwd=self.dir)
-        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertNotEqual(out.returncode, 0, out.stdout)
         self.assertIn("MISSING lint", out.stdout)
         self.stack({"test": "definitely-not-a-tool-xyz"}, ["test"])
         self.assertNotEqual(run("check.py", cwd=self.dir).returncode, 0, "tests never pass by absence")

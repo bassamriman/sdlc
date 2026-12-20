@@ -20,17 +20,42 @@ import state as st
 
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
-OPTIONAL = {"lint", "format", "fmt"}  # a missing linter is an environment gap; tests and types never pass by absence
+NOT_STARTED = (126, 127)  # the shell could not execute the command
+# how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
+SUMMARIES = (
+    (r"^Found \d+ (?:errors?|diagnostics?)\b.*", r"Found (\d+)"),
+    (r"^✖ \d+ problems?\b.*", r"✖ (\d+)"),
+    (r"^FAILED \(.*\)", r"(?:failures|errors)=(\d+)"),
+    (r"^.*\b(?:failed|errors?)\b.* in [\d.]+s\b.*", r"(\d+) (?:failed|errors?)\b"),
+)
 
 
-def run(command: str, cwd) -> tuple[str, str]:
-    """pass, fail or missing (the tool itself could not be started), with the output tail."""
+def findings(text: str, pattern: str | None) -> int | None:
+    """The findings the last summary line reports, or None when the output has no count to hold against a ratchet."""
+    if pattern:
+        found = re.findall(pattern, text, re.M)
+        return int(found[-1]) if found else None
+    for line, number in SUMMARIES:
+        lines = re.findall(line, text, re.M)
+        if lines:
+            return sum(map(int, re.findall(number, lines[-1])))
+    return None
+
+
+def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None) -> tuple[str, str]:
+    """pass, ratchet (red, with no more findings than recorded), fail or missing (the tool could not be started), with what to show."""
     out = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
     text = (out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
     if out.returncode == 0:
         return "pass", tail
-    return ("missing" if out.returncode == 127 or MISSING_TOOL.search(text[-600:]) else "fail"), tail
+    if ratchet is not None and out.returncode not in NOT_STARTED:  # findings quote source, so their text does not say what started
+        count = findings(text, pattern)
+        if count is not None:
+            if count <= ratchet:
+                return "ratchet", f"{count} of at most {ratchet}"
+            return "fail", f"{tail}\n{count} findings, the ratchet allows {ratchet}"
+    return ("missing" if out.returncode in NOT_STARTED or MISSING_TOOL.search(text[-600:]) else "fail"), tail
 
 
 def load_stack(root) -> dict | str:
@@ -50,16 +75,16 @@ def definition_hash(stack: dict) -> str:
     return hashlib.sha1(json.dumps([stack.get("check", []), chosen], sort_keys=True).encode()).hexdigest()[:12]
 
 
-def run_step(name: str, command: str, root, verdicts: dict) -> bool:
-    verdict, tail = run(command, root)
-    verdicts[name] = verdict
-    if verdict == "missing" and name in OPTIONAL:
-        print(f"MISSING {name}: {command} (tool not installed; not blocking). Fix .sdlc/stack.json, e.g. `uvx ruff check .` or `npx eslint .`")
-        return True
+def run_one(name: str, stack: dict, root) -> str:
+    command = stack["commands"][name]
+    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name))
+    if verdict == "ratchet":
+        print(f"RATCHET {name}: {shown}: {command}")
+        return verdict
     print(f"{verdict.upper()} {name}: {command}")
     if verdict != "pass":
-        print(tail)
-    return verdict == "pass"
+        print(shown)
+    return verdict
 
 
 def run_checks(stack: dict, root) -> bool:
@@ -77,7 +102,8 @@ def run_sequence(stack: dict, root, verdicts: dict) -> bool:
             print(f"SKIP {name}: no command in stack.json")
             continue
         ran += 1
-        if not run_step(name, commands[name], root, verdicts):
+        verdicts[name] = run_one(name, stack, root)
+        if verdicts[name] not in ("pass", "ratchet"):
             return False
     if stack.get("mode") == "docs-only":
         print("DOCS-ONLY: this repo has no runnable test command (init recorded mode docs-only); only the checks above ran. Add a command to .sdlc/stack.json and drop mode once code lands")
