@@ -69,4 +69,5 @@ Whether a PreToolUse `allow` is honoured ahead of the auto-mode classifier is no
 | `scripts/allow.py` `own_pull_request` | a bare PR number merges in whatever repo gh resolves | fixed: URL only for the orchestrator; verified |
 | `scripts/fleet_launch.py` `GATED_RULES` | the pinned `Bash(git push:*)` rules still approve pushes the hook gives no decision on, the base included | deferred: predates this change; needs the owner's call (drop the rules, or deny such pushes) |
 | `scripts/guard.py` `MOVES_HEAD` | `sh -c 'git switch x'`, `if git switch`, `timeout 9 git switch` hide a HEAD move from the review gate | deferred: predates this change |
+| `scripts/fleet_launch.py` `replace_if_changed` | concurrent wakes rewrote settings.local.json in place, so a session could read half a file and lose its isolation | fixed: unchanged is left alone, changed is swapped in with os.replace; verified |
 | hook `allow` | may not outrank the classifier | deferred: needs the live probe above; unverified |

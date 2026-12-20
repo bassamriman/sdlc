@@ -255,5 +255,26 @@ class GatesFile(Fleet):
         self.assertIn("--force-with-lease=<branch>:<sha>", (SCRIPTS / "fleet_waves.py").read_text())
 
 
+class Pinning(Fleet):
+    def target(self) -> Path:
+        return self.repo / ".claude" / "settings.local.json"
+
+    def test_an_unchanged_pin_leaves_the_file_alone(self) -> None:
+        self.script("fleet.py", "sync")
+        os.utime(self.target(), (1000, 1000))
+        self.script("fleet.py", "sync")
+        self.assertEqual(self.target().stat().st_mtime, 1000)
+
+    def test_a_changed_pin_replaces_the_file_whole(self) -> None:
+        self.script("fleet.py", "sync")
+        before = self.target().read_text()
+        with open(self.target()) as reader:  # a session reading while another wake syncs
+            self.fleet(gates={"push": "auto"})
+            self.script("fleet.py", "sync")
+            self.assertEqual(reader.read(), before)
+        self.assertIn("push=auto", self.target().read_text())
+        self.assertEqual([f.name for f in self.target().parent.iterdir()], ["settings.local.json"])
+
+
 if __name__ == "__main__":
     unittest.main()
