@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from fleet_core import _load, held, load_fleet, read_status, repo_dir, sessions_file
+from fleet_core import _load, held, load_fleet, read_status, repo_dir, retired, sessions_file
 from fleet_sessions import listed_sessions, row_of, session_id, session_state
 from fleet_waves import watcher_alive
 
@@ -32,7 +32,7 @@ def status_report(root: Path) -> dict:
     fleet = load_fleet(root)
     titles = {r.get("sessionId"): r.get("name") for r in listed_sessions()}
     ids = _load(sessions_file(root), {})
-    return {"epic": fleet["name"], "watcher": "alive" if watcher_alive(root) else "dead", "agents": [{**read_status(root, a), "held": a["name"] in held(root), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
+    return {"epic": fleet["name"], "watcher": "alive" if watcher_alive(root) else "dead", "agents": [{**read_status(root, a), "held": a["name"] in held(root), "retired": a["name"] in retired(root), **session_label(a["name"], ids.get(a["name"]), titles)} for a in fleet["agents"]]}
 
 
 def session_label(agent: str, sid: str | None, titles: dict) -> dict:
@@ -43,7 +43,7 @@ def session_label(agent: str, sid: str | None, titles: dict) -> dict:
 def agent_row(root: Path, name: str, status: dict, listing: list[dict]) -> list[str]:
     """One table line: the session is found by its recorded id, so a retitled one still reads as its agent."""
     row = row_of(listing, session_id(root, name, listing))
-    label = status.get("status", "-") + (" (paused)" if name in held(root) else "")
+    label = status.get("status", "-") + (" (paused)" if name in held(root) else "") + (" (retired)" if name in retired(root) else "")
     return [name, label, session_state(root, name, listing), ((row or {}).get("name") or "-")[:60], status.get("pr") or "-"]
 
 

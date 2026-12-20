@@ -13,6 +13,7 @@ from pathlib import Path
 
 import bus
 import fleet
+import fleet_core
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -26,20 +27,13 @@ def clone(workspace: Path) -> Path:
     return next((p for p in sorted(workspace.iterdir()) if (p / ".git").exists()), workspace)
 
 
-def saved_status(repo: Path) -> str:
-    context = repo / ".sdlc" / "context.md"
-    lines = context.read_text().splitlines() if context.exists() else []
-    line = next((l for l in lines if l.startswith("**Status**")), "")
-    return line.split(":", 1)[-1].strip().lower() or "in-progress"
-
-
 def head(repo: Path) -> str:
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
 
 
 def should_continue(repo: Path) -> bool:
     """In progress, with a plan, and a commit landed since the last nudge (or no nudge yet)."""
-    if not (repo / ".sdlc" / "plan.md").exists() or not saved_status(repo).startswith("in-progress"):
+    if not (repo / ".sdlc" / "plan.md").exists() or not fleet_core.saved_status(repo).startswith("in-progress"):
         return False
     marker = repo / ".sdlc" / "nudged-at"
     now = head(repo)

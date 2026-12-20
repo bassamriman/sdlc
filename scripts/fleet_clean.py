@@ -6,18 +6,24 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from fleet_core import _load, load_fleet, repo_dir, retired, waves
+from fleet_core import _load, load_fleet, repo_dir, retired, saved_status
 from fleet_sessions import is_duplicate, listed_sessions, session_id, session_name
+
+
+def wrapped(root: Path) -> set[str]:
+    """Agents whose session has nothing left: they saved done themselves and have read every message."""
+    return {a["name"] for a in load_fleet(root)["agents"]
+            if saved_status(repo_dir(root, a)).startswith("done") and not bus.unread_count(root, a["name"])}
 
 
 def prune_victims(root: Path, *, finished: bool) -> list[str]:
     """Only the fleet's own leftovers: an idle session carrying a fleet session name (sdlc/<epic>/<agent>) that is not that
-    agent's recorded session; with finished, also done agents' real sessions. A session the human opened (any other name),
+    agent's recorded session; with finished, also the real sessions of agents that saved done. A session the human opened (any other name),
     or anything busy, is never touched."""
     names = [a["name"] for a in load_fleet(root)["agents"]] + [bus.ORCHESTRATOR]
     titles = {session_name(root, n): n for n in names}
     owner = {sid: n for n in names for sid in [session_id(root, n)] if sid}  # resolve by name first, so an empty cache never marks live sessions stray
-    done = set(waves(root)["done"])
+    done = wrapped(root)
     victims = []
     for row in listed_sessions():
         sid, title = row.get("sessionId"), row.get("name", "")
@@ -103,7 +109,7 @@ def clean_retired(root: Path, *, run: bool) -> list[dict]:
 
 def prune(root: Path, *, finished: bool, run: bool) -> dict:
     """Remove stray copies under the fleet root (sessions that are not the recorded real ones); with finished=True also the real
-    sessions of done agents. Also empties the rebuildable leftovers of retired agents' clones, and reports the space freed."""
+    sessions of agents that saved done. Also empties the rebuildable leftovers of retired agents' clones, and reports the space freed."""
     victims = prune_victims(root, finished=finished)
     if run:
         for sid in victims:

@@ -49,6 +49,14 @@ def repo_dir(root: Path, agent: dict) -> Path:
     return root / agent["name"] / Path(source.rstrip("/")).name.removesuffix(".git")
 
 
+def saved_status(repo: Path) -> str:
+    """The agent's own **Status** line, lower-cased, never inferred from GitHub; in-progress when nothing is saved."""
+    context = repo / ".sdlc" / "context.md"
+    lines = context.read_text().splitlines() if context.exists() else []
+    line = next((l for l in lines if l.startswith("**Status**")), "")
+    return line.split(":", 1)[-1].strip().lower() or "in-progress"
+
+
 def read_status(root: Path, agent: dict) -> dict:
     repo = repo_dir(root, agent)
     sdlc = repo / ".sdlc"

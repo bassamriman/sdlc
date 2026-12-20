@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
-from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, read_status, refuse_held, repo_dir, retired, retired_file
+from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, refuse_held, repo_dir, retired, retired_file, saved_status
 from fleet_launch import launch, write_settings
 from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, wake_now
 
@@ -73,13 +73,25 @@ def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
             "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
 
 
+def keep_reasons(root: Path, agent: dict) -> list[str]:
+    """Why this agent's session still has something to do. A self-retiring agent is busy by definition."""
+    name = agent["name"]
+    saved, unread = saved_status(repo_dir(root, agent)), bus.unread_count(root, name)
+    reasons = [] if saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
+    if unread:
+        reasons.append(f"it has {unread} unread message(s)")
+    if os.environ.get("SDLC_AGENT_NAME") != name and session_state(root, name) == "busy":
+        reasons.append("it is busy")
+    return reasons
+
+
 def retire_run(root: Path, plan: dict) -> None:
+    """End the session's process; the session itself stays listed (only `prune --done` removes it)."""
     if plan["session"] and os.environ.get("SDLC_AGENT_NAME") == plan["agent"]:
-        later = f"sleep 20; claude stop {plan['session']}; claude rm {plan['session']}"  # retiring itself: let this turn end first
+        later = f"sleep 20; claude stop {plan['session']}"  # retiring itself: let this turn end first
         subprocess.Popen(["sh", "-c", later], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     elif plan["session"]:
         stop_and_wait(root, plan["agent"])
-        subprocess.run(["claude", "rm", plan["session"]], capture_output=True)
     if plan["clone"] != "kept":
         shutil.rmtree(Path(plan["clone"]).parent)
     elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
@@ -88,15 +100,16 @@ def retire_run(root: Path, plan: dict) -> None:
 
 
 def retire(root: Path, args: list[str]) -> int:
-    """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session and drop it from the agent view; the
-    clone stays unless --delete-clone, which refuses while anything is unpushed; the fleet.json record stays for dependents."""
+    """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session, which stays listed and marked retired.
+    Refused, unless --force, while it has unread messages, is busy, or has not itself saved done. The clone stays unless
+    --delete-clone, which refuses while anything is unpushed; the fleet.json record stays for dependents."""
     name = known_agent(root, args)
     if name is None:
         return 2
     agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
-    status = read_status(root, agent)["status"]
-    if status != "done" and "--force" not in args:
-        print(f"{agent['name']} is {status}, not done; pass --force to retire it anyway")
+    reasons = [] if "--force" in args else keep_reasons(root, agent)
+    if reasons:
+        print(f"{name} is not retired: {'; '.join(reasons)}. Pass --force to retire it anyway.")
         return 2
     plan = retire_plan(root, agent, args)
     if "--run" in args:

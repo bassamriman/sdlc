@@ -155,7 +155,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
         log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
-    pruned = prune(root, finished=finished, run=run)  # copies always; finished agents' sessions once the epic is done
+    pruned = prune(root, finished=False, run=run)  # stray copies only: finished sessions stay listed until `prune --done`
     return {**current, "launched_now": started, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 

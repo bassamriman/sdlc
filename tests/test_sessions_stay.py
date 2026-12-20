@@ -1,6 +1,8 @@
 """Sessions stay alive and visible. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -12,6 +14,7 @@ from pathlib import Path
 
 from test_fleet_slices import clone_dir, fleet, make_root
 import bus  # noqa: E402
+import fleetpatch  # noqa: E402
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 
@@ -44,6 +47,73 @@ class StopDelivers(unittest.TestCase):
         fleet._store(fleet.held_file(root), ["api"])
         bus.send((root, "orchestrator"), "api", "you are paused")
         self.assertIn("you are paused", self.stop(root, "api"))
+
+
+SID = "aaaaaaaa-1111-2222-3333-444444444444"
+
+
+def row(status: str = "idle", **extra) -> dict:
+    return {"sessionId": SID, "id": SID[:8], "name": "sdlc/epic/api", "status": status, "pid": os.getpid(), **extra}
+
+
+def agent_root(status: str) -> Path:
+    root = make_root()
+    (clone_dir(root) / "context.md").write_text(f"**Status**: {status}\n")
+    return root
+
+
+class RetireKeeps(unittest.TestCase):
+    def retire(self, root, *args, rows=None, env=None):
+        out, calls = io.StringIO(), []
+
+        def fake(command, *a, **k):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with fleetpatch.patch("listed_sessions", return_value=rows or [row()]), fleetpatch.patch("stop_and_wait", return_value=True), \
+                unittest.mock.patch.object(fleet.subprocess, "run", side_effect=fake), unittest.mock.patch.object(fleet.subprocess, "Popen", side_effect=fake), \
+                unittest.mock.patch.dict(os.environ, env or {}), contextlib.redirect_stdout(out):
+            code = fleet.retire(root, ["api", *args])
+        return code, out.getvalue(), " ".join(str(c) for c in calls)
+
+    def test_retire_never_removes_the_session_from_the_view(self) -> None:
+        for env in ({}, {"SDLC_AGENT_NAME": "api"}):
+            code, _, calls = self.retire(agent_root("done"), "--run", env=env)
+            self.assertEqual(code, 0)
+            self.assertNotIn("'rm'", calls)
+            self.assertNotIn("claude rm", calls)
+
+    def test_refused_while_unread_busy_or_not_saved_done(self) -> None:
+        unread = agent_root("done")
+        bus.send((unread, "orchestrator"), "api", "one more thing")
+        for root, rows, why in ((unread, None, "unread"), (agent_root("done"), [row("busy")], "busy"), (agent_root("pr-open"), None, "not done")):
+            with fleetpatch.patch("merged_on_github", return_value=True):  # GitHub says merged; the agent has not saved done
+                code, out, _ = self.retire(root, "--run", rows=rows)
+            self.assertEqual(code, 2, why)
+            self.assertIn(why, out)
+            self.assertEqual(fleet.retired(root), set())
+            self.assertEqual(self.retire(root, "--run", "--force", rows=rows)[0], 0, "the human can still force it")
+
+    def test_a_retired_agent_stays_listed_and_marked(self) -> None:
+        root = agent_root("done")
+        self.retire(root, "--run")
+        with fleetpatch.patch("listed_sessions", return_value=[row()]):
+            self.assertIn("done (retired)", fleet.agents_table(root))
+            self.assertTrue(fleet.status_report(root)["agents"][0]["retired"])
+
+    def test_only_prune_done_removes_sessions_and_only_of_agents_that_saved_done(self) -> None:
+        with fleetpatch.patch("listed_sessions", return_value=[row()]), fleetpatch.patch("merged_on_github", return_value=True):
+            self.assertEqual(fleet.prune_victims(agent_root("pr-open"), finished=True), [])
+            self.assertEqual(fleet.prune_victims(agent_root("done"), finished=True), [SID[:8]])
+            unread = agent_root("done")
+            bus.send((unread, "orchestrator"), "api", "x")
+            self.assertEqual(fleet.prune_victims(unread, finished=True), [])
+
+    def test_orchestrate_never_removes_finished_sessions(self) -> None:
+        with fleetpatch.patch("prune", return_value={}) as prune, fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("base_sha", return_value=None), fleetpatch.patch("merged_on_github", return_value=True):
+            fleet.orchestrate(agent_root("done"), run=False)
+        self.assertFalse(prune.call_args.kwargs["finished"])
 
 
 if __name__ == "__main__":
