@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import bus
+import fleet_standing_config
 import gates
 import json
 import os
@@ -258,6 +259,11 @@ def held(root: Path) -> set[str]:
 def parked(root: Path) -> set[str]:
     """Agents no orchestrate step or broadcast may start or wake: retired or paused."""
     return retired(root) | held(root)
+
+
+def standing_names(root: Path) -> list[str]:
+    """Standing agents live beside "agents", so nothing that walks the epic ever counts them."""
+    return fleet_standing_config.names(_load(root / ".sdlc" / "fleet.json", {}))
 
 
 def known_agent(root: Path, args: list[str]) -> str | None:

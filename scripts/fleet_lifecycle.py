@@ -11,15 +11,17 @@ import fleet_wakes
 from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
-from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file
+from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file, standing_names
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
 from fleet_store import clone, is_worktree, remove_workspace
-from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, wake_now
+from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
 def pause(root: Path, args: list[str]) -> int:
     """`pause <agent>`. A busy session is not killed: it is told on the bus and its stop gate lets it end."""
+    if args and args[0] in standing_names(root):
+        return pause_standing(root, args[0])
     name = known_agent(root, args)
     if name is None:
         return 2
@@ -30,8 +32,16 @@ def pause(root: Path, args: list[str]) -> int:
     return 0
 
 
+def pause_standing(root: Path, name: str) -> int:
+    """A standing session has no bus and nothing to save, so pausing stops it."""
+    _store(held_file(root), sorted(held(root) | {name}))
+    stop_named(root, name)
+    print(f"{name} is paused")
+    return 0
+
+
 def resume(root: Path, args: list[str]) -> int:
-    name = known_agent(root, args)
+    name = args[0] if args and args[0] in standing_names(root) else known_agent(root, args)
     if name is None:
         return 2
     _store(held_file(root), sorted(held(root) - {name}))
