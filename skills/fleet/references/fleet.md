@@ -23,6 +23,7 @@ Lives at `<root>/.sdlc/fleet.json` (or anywhere; `init` copies it there). `<root
 
 - `repo` is cloned; `path` clones from a local checkout instead (its `origin` is that checkout). `init` also adds the checkout's own `origin` URL to the clone as remote `github` (a github.com URL) or `upstream`, and the launch prompt names it, so the agent pushes its branch to the real remote with `git push -u <name> <branch>`.
 - Optional top-level `plugin_dir`: launched sessions get `--plugin-dir <path>`, for running the plugin from source.
+- `merge_by: orchestrator|agent`: who merges an agent's PR; unset is `orchestrator` when the fleet has one. An agent pushes only its own branch to its publish remote.
 - `phase: start`: the agent cannot begin until the dependency's status is `pr-open` or `done`; its launch prompt names each start dependency's PR and branch, so same-repo agents rebase onto that branch (then onto `origin/<base>` after it merges) and cross-repo agents read the PR for the contract.
 - `phase: merge`: the agent may build now but cannot land until the dependency is `done`.
 - Status per agent comes from `<root>/<agent>/<repo>/.sdlc/context.md` (`**Status**` line written by `/sdlc:save`) and the PR URL from `state.json`. Values: `not-started`, `in-progress`, `blocked`, `pr-open`, `done`, or `no-workspace` before `init`.

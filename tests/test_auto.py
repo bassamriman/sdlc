@@ -68,18 +68,19 @@ class Fleet(unittest.TestCase):
 class LiveGates(Fleet):
     def test_fleet_json_beats_the_pinned_env(self) -> None:
         self.fleet(gates={"push": "ask"})
-        self.assertEqual(self.guard("git push", env=self.env(SDLC_GATES="push=auto")), "ask")
+        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=auto")), "ask")
         self.fleet(gates={"push": "auto"})
-        self.assertNotEqual(self.guard("git push", env=self.env(SDLC_GATES="push=ask")), "ask")
+        self.assertNotEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=ask")), "ask")
 
     def test_env_is_the_fallback_without_a_fleet_file(self) -> None:
         (self.root / ".sdlc" / "fleet.json").unlink()
-        self.assertEqual(self.guard("git push", env=self.env(SDLC_GATES="push=ask")), "ask")
-        self.assertEqual(self.guard("git push", env=self.env(SDLC_GATES="push=auto")), "")
+        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=ask")), "ask")
+        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=auto")), "")
 
     def test_an_unreadable_fleet_file_is_the_strictest(self) -> None:
         (self.root / ".sdlc" / "fleet.json").write_text("{half")
-        self.assertEqual(self.guard("git push", env=self.env(SDLC_GATES="push=auto")), "ask")
+        self.assertEqual(self.guard("git branch -D old", env=self.env(SDLC_GATES="branch_delete=auto")), "ask")
+        self.assertEqual(self.guard("git push origin feat", env=self.env(SDLC_GATES="push=auto")), "deny")  # no own branch can be known
 
 
 class Sync(Fleet):
@@ -126,7 +127,7 @@ class Unattended(Fleet):
     def test_an_ask_gate_is_denied_with_the_next_step_and_told_once(self) -> None:
         self.fleet(gates={"push": "ask"})
         for mode in ("auto", "dontAsk", "bypassPermissions"):
-            decision, reason = self.hook("guard.py", "Bash", {"command": "git push"}, mode)
+            decision, reason = self.hook("guard.py", "Bash", {"command": "git push origin feat"}, mode)
             self.assertEqual(decision, "deny", mode)
             self.assertIn("status blocked:push", reason)
         inbox = (self.root / "api" / "outbox.jsonl").read_text().splitlines()
@@ -137,7 +138,7 @@ class Unattended(Fleet):
     def test_interactive_modes_keep_asking(self) -> None:
         self.fleet(gates={"push": "ask", "merge": "ask"})
         for mode in ("default", "acceptEdits", "plan", None):
-            self.assertEqual(self.guard("git push", mode), "ask", mode)
+            self.assertEqual(self.guard("git push origin feat", mode), "ask", mode)
 
     def test_a_fleet_action_gate_is_denied_too(self) -> None:
         self.fleet(gates={"retire": "ask"})
@@ -186,7 +187,7 @@ class Allow(Fleet):
                         "git push origin {feat,main}", "git push origin feat > out", "git branch -D main", "gh pr create --repo o/r",
                         "gh pr create --body-file /etc/passwd", "gh pr create --head other", "gh pr merge --admin", "gh pr merge 3 --merge", "gh pr merge https://github.com/evil/other/pull/1 --squash",
                         "git -C ~/dev push origin feat", "git push upstream feat", "git push .. feat", f"python3 {SCRIPTS / 'fleet.py'} retire api --force --run", "python3 fleet.py retire api --run", "git status"):
-            self.assertEqual(self.guard(command, "auto"), "", command)
+            self.assertNotEqual(self.guard(command, "auto"), "allow", command)
 
     def test_an_agent_is_approved_for_no_fleet_action_but_retiring_itself(self) -> None:
         fleet_py = SCRIPTS / "fleet.py"
@@ -210,7 +211,7 @@ class Allow(Fleet):
 
     def test_the_launch_prompt_says_to_run_gated_actions_alone(self) -> None:
         prompt = self.script("fleet.py", "launch", "api").stdout
-        for needle in ("on its own", "git -C", "no cd prefix", "--force-with-lease=feat:"):
+        for needle in ("on its own", "git -C", "no cd prefix", "never rebase a pushed branch"):
             self.assertIn(needle, prompt)
 
 
@@ -252,7 +253,7 @@ class GatesFile(Fleet):
         skill = (SCRIPTS.parent / "skills" / "rebase" / "SKILL.md").read_text()
         self.assertIn("--force-with-lease=<branch>:<sha>", skill)
         self.assertLess(skill.count("\n"), 30)
-        self.assertIn("--force-with-lease=<branch>:<sha>", (SCRIPTS / "fleet_waves.py").read_text())
+        self.assertNotIn("--force-with-lease", (SCRIPTS / "fleet_waves.py").read_text())  # agents merge; only the owner lease-pushes
 
 
 class Pinning(Fleet):

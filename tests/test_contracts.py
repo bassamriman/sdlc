@@ -46,7 +46,7 @@ class Hooks(Fleet):
 class Contracts(Hooks):
     def test_the_skills_still_name_every_gated_step(self) -> None:
         gated = [c for c in literal_commands() if GATED.search(c)]
-        for needle in ("git push -u origin feat", "gh pr create --draft", "git branch -D feat", "--delete feat", "retire", "--force-with-lease="):
+        for needle in ("git push -u origin feat", "gh pr create --draft", "git branch -D feat", "--delete feat", "retire", "git push origin feat"):
             self.assertTrue(any(needle in c for c in gated), needle)
 
     def test_autopilot_runs_every_skill_command_and_approves_the_gated_ones(self) -> None:

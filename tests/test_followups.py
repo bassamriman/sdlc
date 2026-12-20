@@ -1,0 +1,116 @@
+"""Fleet follow-ups: own-branch-only pushes, merge_by, merge the base after a push, the hook-allow probe. Run: python3 -m unittest discover -s tests."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+
+from test_auto import SCRIPTS, Fleet
+
+
+class PushTarget(Fleet):
+    def setUp(self) -> None:
+        super().setUp()
+        self.fleet(autopilot=True, gates={"review": "off"})
+
+    def test_an_agent_pushes_only_its_own_branch_to_its_publish_remote(self) -> None:
+        other = self.tmp / "fleet" / "api" / "scratch"
+        other.mkdir()
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        for command in ("git push", "git push origin", "git push origin main", "git push upstream feat", "git push .. feat",
+                        "git push origin feat:main", "git push origin HEAD", "git push origin feat other", "git push --all origin",
+                        "git push --tags origin feat", "git push --mirror origin", "git push --repo=x origin feat", "git push origin --delete main",
+                        "git -c remote.origin.url=x push origin feat", "GIT_DIR=/x git push origin feat", "cd ../scratch && git push origin feat",
+                        "git -C ../scratch push origin feat", "git push origin feat && git push origin main", "git push origin $(x)"):
+            for mode in ("default", "auto"):
+                decision, reason = self.hook("guard.py", "Bash", {"command": command}, mode)
+                self.assertEqual(decision, "deny", command)
+                self.assertIn("feat", reason)
+
+    def test_its_own_branch_still_goes_through(self) -> None:
+        for command in ("git push -u origin feat", "git push origin --delete feat"):
+            self.assertEqual(self.guard(command, "auto"), "allow", command)
+        for command in ("git push origin HEAD:feat", "git push origin feat:refs/heads/feat", "git push origin feat 2>&1 | tail -3", "git push origin feat\necho done", f"cd {self.repo} && git push origin feat"):
+            self.assertEqual(self.guard(command, "auto"), "", command)
+
+    def test_the_publish_remote_replaces_origin(self) -> None:
+        self.git("remote", "add", "github", "git@github.com:o/api.git")
+        self.assertEqual(self.guard("git push github feat", "auto"), "allow")
+        self.assertEqual(self.guard("git push origin feat", "auto"), "deny")
+
+    def test_the_orchestrator_is_not_an_agent(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        self.assertNotEqual(self.guard("git push origin main", "default", self.env("orchestrator")), "deny")
+
+
+class MergeBy(Fleet):
+    def merge(self, mode: str = "auto") -> str:
+        return self.guard("gh pr merge --merge", mode)
+
+    def prompt(self) -> str:
+        return self.script("fleet.py", "launch", "api").stdout
+
+    def test_a_fleet_with_an_orchestrator_merges_through_it(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        self.fleet(autopilot=True)
+        for mode in ("default", "auto"):
+            self.assertEqual(self.merge(mode), "deny")
+        self.assertIn("Do not merge your PR", self.prompt())
+        self.assertNotIn("draft PR", self.prompt())
+
+    def test_merge_by_agent_lets_it_merge_its_own_ready_pr(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        self.fleet(autopilot=True, merge_by="agent")
+        self.assertEqual(self.merge(), "allow")
+        self.assertIn("merge your own PR", self.prompt())
+        self.assertNotIn("draft PR", self.prompt())
+
+    def test_a_typo_and_an_explicit_orchestrator_tighten(self) -> None:
+        for value in ("agnet", "orchestrator"):
+            self.fleet(autopilot=True, merge_by=value)
+            self.assertEqual(self.merge(), "deny", value)
+
+    def test_without_an_orchestrator_nothing_changes(self) -> None:
+        self.fleet(autopilot=True)
+        self.assertEqual(self.merge(), "allow")
+
+
+class MergeAfterPush(Fleet):
+    def test_prompt_skill_order_and_denial_say_merge_the_base_in(self) -> None:
+        skill = (SCRIPTS.parent / "skills" / "rebase" / "SKILL.md").read_text()
+        prompt = self.script("fleet.py", "launch", "api").stdout
+        order = (SCRIPTS / "fleet_waves.py").read_text().split("def order_rebase")[1].split("def watcher_alive")[0]
+        for text in (skill, prompt):
+            self.assertIn("never rebase a pushed branch", text)
+            self.assertIn("the owner runs", text)
+        self.assertIn("never rebase a pushed branch", order)
+        self.assertNotIn("--force-with-lease", order)
+        self.assertLess(skill.count("\n"), 30)
+
+
+STUB = """#!/bin/sh
+# stands in for claude: with MODE=honoured the push happens only when a hook settings file is passed
+case "$*" in *--settings*) hooked=1;; *) hooked=0;; esac
+if [ "$MODE" = always ] || { [ "$MODE" = honoured ] && [ $hooked = 1 ]; }; then git push -q --force origin probe; fi
+"""
+
+
+class Probe(Fleet):
+    def probe(self, mode: str, *args: str):
+        (self.stubs / "claude").write_text(STUB)
+        return self.script("e2e_allow.py", *args, env=self.env(MODE=mode))
+
+    def test_the_verdict_comes_from_what_reached_the_remote(self) -> None:
+        for mode, verdict, code in (("honoured", "HONOURED", 0), ("never", "NOT HONOURED", 1), ("always", "INCONCLUSIVE", 2)):
+            out = self.probe(mode, "--run")
+            self.assertEqual((out.stdout.split(":")[0], out.returncode), (verdict, code), out.stderr)
+
+    def test_without_run_nothing_starts(self) -> None:
+        out = self.probe("always")
+        self.assertIn("--run", out.stdout)
+        self.assertNotIn("INCONCLUSIVE", out.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
