@@ -137,6 +137,40 @@ class Duplicates(unittest.TestCase):
         self.assertEqual(fleet.session_id(make_root(), "api", [row(NEW, started=2), row()]), OLD)
 
 
+class Watcher(unittest.TestCase):
+    def test_the_watchers_own_step_leaves_the_orchestrators_messages_unread(self) -> None:
+        root = make_root()
+        bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")
+        world = World(root, [])
+        with world.on(), fleetpatch.patch("retry_owed"), fleetpatch.patch("wake_now", return_value=False), \
+                fleetpatch.patch("start_watch"), fleetpatch.patch("base_sha", return_value=None), fleetpatch.patch("sync"), \
+                fleetpatch.patch("watch_signature", return_value="new|a=x|unread=1"):
+            fleet.watch_tick(root, "old|a=x|unread=0", False)
+        self.assertIn("need a decision", [r["text"] for r in bus.pending(root, bus.ORCHESTRATOR)])
+
+    def test_the_posted_change_is_still_unread_after_the_real_step(self) -> None:
+        world = World(make_root(), [])
+        with world.on(), fleetpatch.patch("retry_owed"), fleetpatch.patch("wake_now", return_value=False), \
+                fleetpatch.patch("start_watch"), fleetpatch.patch("base_sha", return_value=None), fleetpatch.patch("sync"), \
+                fleetpatch.patch("watch_signature", return_value="new|a=x|unread=0"):
+            fleet.watch_tick(world.root, "old|a=x|unread=0", False)
+        self.assertEqual([r["from"] for r in bus.pending(world.root, bus.ORCHESTRATOR)], ["fleet-watch"])
+
+
+class Reset(unittest.TestCase):
+    def reset(self, listing):
+        world = World(make_root(), listing)
+        fleet._store(fleet.sessions_file(world.root), {"api": OLD}) if (world.root / "orchestrator").mkdir() is None else None
+        agent = fleet.load_fleet(world.root)["agents"][0]
+        with world.on(), self.assertRaises(SystemExit):
+            fleet.reset_run(world.root, agent, fleet.load_fleet(world.root))
+        return world
+
+    def test_nothing_is_stopped_or_removed_when_the_reset_cannot_go_ahead(self) -> None:
+        for listing in (None, [row(), row(NEW, started=2)]):
+            self.assertEqual(self.reset(listing).ran, [], listing)
+
+
 class Notices(unittest.TestCase):
     BUSY = row()
 
@@ -151,6 +185,11 @@ class Notices(unittest.TestCase):
         root = make_root()
         self.assertEqual([self.alarms(root, 700), self.alarms(root, 5, 60), self.alarms(root, 700, 900), self.alarms(root, 5, 1000),
                           self.alarms(root, 700, 3700)], [1, 0, 0, 0, 1])
+
+    def test_a_silence_held_back_is_told_once_the_hour_has_passed(self) -> None:
+        root = make_root()
+        self.assertEqual([self.alarms(root, 700), self.alarms(root, 5, 60), self.alarms(root, 700, 900), self.alarms(root, 4000, 3700)],
+                         [1, 0, 0, 1])
 
     def test_a_change_that_is_no_message_reaches_the_orchestrators_bus_once(self) -> None:
         root = make_root()

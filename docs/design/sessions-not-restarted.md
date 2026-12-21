@@ -159,3 +159,12 @@ flowchart TD
 
 Also: the stuck notice is at most once an hour per session, and a change only the watcher saw is posted to the
 orchestrator's bus (it no longer restarts an idle orchestrator by itself).
+
+### Review of the follow-up
+
+| Pitfall | Where | State |
+|---|---|---|
+| the watcher's step marked the orchestrator's messages read, so with no restart they reached nobody | `watch_step` | fixed, verified by test |
+| a refused reset had already stopped and removed the session, or removed the other live copy | `reset_run` | fixed, verified by test |
+| a stuck notice held back by the hour rule was never sent | `stall_alarms` | fixed, verified by test |
+| a copy was reported stopped without the stop succeeding | `one_each` | fixed, inferred |

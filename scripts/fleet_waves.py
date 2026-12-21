@@ -144,7 +144,7 @@ def log_merges(root: Path, done: list[str]) -> None:
         pass
 
 
-def orchestrate(root: Path, *, run: bool) -> dict:
+def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     if run:
         sync(root)
@@ -165,7 +165,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
-    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": bus.inbox(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if read else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 

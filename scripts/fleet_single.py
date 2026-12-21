@@ -50,13 +50,28 @@ def one_each(root: Path) -> None:
             continue
         kept = str(fleet_sessions.session_id(root, name, listing))
         others = [r for r in live if r["sessionId"] != kept]
-        for row in (r for r in others if r.get("status") == "idle"):
-            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-                subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True, check=False, timeout=30)
-        tell_duplicate(root, name, kept, others)
+        stopped = {r["sessionId"] for r in others if r.get("status") == "idle" and stop(r["sessionId"])}
+        tell_duplicate(root, name, kept, others, stopped)
 
 
-def tell_duplicate(root: Path, name: str, kept: str, others: list[dict]) -> None:
+def stop(sid: str) -> bool:
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        return subprocess.run(["claude", "stop", sid[:8]], capture_output=True, check=False, timeout=30).returncode == 0
+    return False
+
+
+def reset_refusal(root: Path, name: str) -> str | None:
+    """Why this agent cannot be reset now, asked before anything is stopped: the sessions cannot be listed, or a second live
+    copy would be left running in the tree."""
+    listing = fleet_sessions.listing_or_none()
+    if listing is None:
+        return f"{name}: the sessions could not be listed (claude agents)"
+    kept = fleet_sessions.session_id(root, name, listing)
+    others = [r["sessionId"][:8] for r in live_rows(listing, root, name) if r["sessionId"] != kept]
+    return f"{name} also runs in session {', '.join(others)}: stop it first" if others else None
+
+
+def tell_duplicate(root: Path, name: str, kept: str, others: list[dict], stopped: set[str]) -> None:
     from fleet_watch import tell_owner  # fleet_watch imports this module
 
     path = root / bus.ORCHESTRATOR / "duplicates.json"
@@ -65,5 +80,5 @@ def tell_duplicate(root: Path, name: str, kept: str, others: list[dict]) -> None
     if told.get(name) == ids:
         return
     _store(path, {**told, name: ids})
-    copies = ", ".join(f"{r['sessionId'][:8]} ({'stopped' if r.get('status') == 'idle' else 'left running: ' + str(r.get('status'))})" for r in others)
+    copies = ", ".join(f"{r['sessionId'][:8]} ({'stopped' if r['sessionId'] in stopped else 'left running: ' + str(r.get('status'))})" for r in others)
     tell_owner(root, f"{name} had more than one live session in one folder: kept {kept[:8]}, copies {copies}.")
