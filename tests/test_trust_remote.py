@@ -8,6 +8,7 @@ import shlex
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr
+from pathlib import Path
 
 # isort: off
 import fleetpatch  # puts scripts/ on the path
@@ -112,6 +113,15 @@ class Refused(Fleet):
             out = self.quiet("launch", "api", "--run")[1]
         self.assertIn(f"cd {shlex.quote(self.store())} && claude", out)
         self.assertNotIn("trust --run", out)
+
+class Documented(unittest.TestCase):
+    def test_readme_and_fleet_reference_explain_the_store(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        for name in ("README.md", "skills/fleet/references/fleet.md"):
+            text = (root / name).read_text()
+            for part in ('sdlc-trust() { (cd "$1" && python3 <plugin>/scripts/fleet.py trust --run); }', ".sdlc/repos/", "trust --check",
+                         "marking the agent folder is not enough"):
+                self.assertIn(part, text, name)
 
 
 if __name__ == "__main__":

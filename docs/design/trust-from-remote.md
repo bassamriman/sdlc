@@ -74,3 +74,6 @@ pass them. A later slice would need (1) a check at run time that no PermissionRe
 answer, for which no documented listing exists; (2) proof inside the script that a prompt was shown, which no hook input
 gives; and (3) the undocumented cases above (allow rule against hook `ask`, `bypassPermissions`, mods) tested on the
 installed version.
+
+## Docs
+README and the fleet reference explain the store, `trust --check` and the `sdlc-trust` function.
