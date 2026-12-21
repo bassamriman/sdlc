@@ -156,7 +156,7 @@ class Stuck(unittest.TestCase):
         self.assertIn("fleet.py wake api --force-restart --run", first[0])
         self.assertEqual(self.alarms(root, BUSY, 800), [])
         self.assertEqual(self.alarms(root, BUSY, 5), [])
-        self.assertEqual(len(self.alarms(root, BUSY, 700)), 1, "a new silence is told again")
+        self.assertEqual(self.alarms(root, BUSY, 700), [], "a new silence within the hour is not")
 
     def test_a_quiet_session_within_the_limit_is_not_stuck(self) -> None:
         self.assertEqual(self.alarms(make_root(), BUSY, 500), [])

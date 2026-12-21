@@ -23,6 +23,12 @@ WATCH_INTERVAL = 60
 STALL_SECONDS = 600
 
 
+STUCK_NOTICE_SECONDS = 3600  # a slow check under load goes silent again and again
+
+
+OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
+
+
 def tell_owner(root: Path, text: str) -> None:
     """Reach the human: a desktop notification where there is one, always the log and the orchestrator's inbox."""
     log = root / bus.ORCHESTRATOR / "stalls.log"
@@ -62,6 +68,8 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
     path = root / bus.ORCHESTRATOR / "stalls.json"
     told = _load(path, {})
     sent, current = [], {}
+    stamps_file = root / bus.ORCHESTRATOR / "stuck_told.json"
+    stamps = _load(stamps_file, {})
     for name in [*active(root), bus.ORCHESTRATOR]:
         row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
         found = stall(root, name, row) if row else None
@@ -69,10 +77,14 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
             continue
         key, text = found
         current[name] = key
-        if told.get(name) != key:
+        recent = time.time() - stamps.get(key, 0) < STUCK_NOTICE_SECONDS
+        if told.get(name) != key and not recent:
+            if key.startswith("stuck:"):
+                stamps[key] = time.time()
             tell_owner(root, text)
             sent.append(name)
     _store(path, current)
+    _store(stamps_file, stamps)
     return sent
 
 
@@ -107,6 +119,8 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     if tight := warning(root):
         tell_owner(root, tight)
     last = last or now
+    if now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0] and not bus.waking(root, bus.ORCHESTRATOR):  # a merge no message tells of
+        bus.send((root, OUTSIDE), bus.ORCHESTRATOR, "Fleet: a merge or a status changed outside the sessions; run fleet.py orchestrate --run.")
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     retry_owed(root)
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody

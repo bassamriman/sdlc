@@ -26,7 +26,10 @@ def listing_or_none() -> list[dict] | None:
         out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):  # no claude on PATH, or it hangs
         return None
-    return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
+    try:
+        return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
+    except ValueError:
+        return None
 
 
 def session_name(root: Path, name: str) -> str:
@@ -42,11 +45,13 @@ def session_id(root: Path, name: str, listing: list[dict] | None = None) -> str 
     rows = [r for r in listing if r.get("name") == wanted and r.get("sessionId")]
     if not rows:
         return ids.get(name)  # the cache only stands in when claude cannot be listed
-    newest = max(rows, key=lambda r: r.get("startedAt", 0))["sessionId"]  # a relaunch supersedes an older session of the same name
-    if ids.get(name) != newest:
-        ids[name] = newest
+    live = [r["sessionId"] for r in sorted(rows, key=lambda r: r.get("startedAt", 0)) if alive(r)]
+    newest = max(rows, key=lambda r: r.get("startedAt", 0))["sessionId"]  # with none running, a relaunch supersedes an older one
+    chosen = ids[name] if ids.get(name) in live else live[0] if live else newest  # a newer copy never takes over a running session
+    if ids.get(name) != chosen:
+        ids[name] = chosen
         _store(path, ids)
-    return newest
+    return chosen
 
 
 def alive(row: dict) -> bool:
@@ -184,14 +189,15 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = (), *, force: b
     return result == "sent"
 
 
-QUIET_RESULTS = ("repeat", "pending", "live", "cooldown")
+QUIET_RESULTS = ("repeat", "pending", "live", "cooldown", "running")
 
 
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> str:
     """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
     no-command,
-    not-stopped, unconfirmed, forked or failed."""
-    import fleet_delivery  # both read session state from this module
+    not-stopped, unconfirmed, running, forked or failed."""
+    import fleet_delivery  # all three read session state from this module
+    import fleet_single
     import fleet_wakes
 
     if name in held(root):
@@ -225,6 +231,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
             fleet_wakes.record(root, name, list(keys), "stopped")
         elif not confirm_gone(root, name):
             return "unconfirmed"
+        if not live and fleet_single.live_rows(listed_sessions(), root, name):
+            return "running"  # another live session carries the name: a resume would put two in one folder
         fleet_delivery.started(root, name)
         result = resume_with(command)
         if result == "sent":

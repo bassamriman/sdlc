@@ -60,7 +60,8 @@ class WatchStart(unittest.TestCase):
 class LaunchedRecord(unittest.TestCase):
     def launch(self, root, *, run, code):
         done = subprocess.CompletedProcess("x", code)
-        with unittest.mock.patch.object(fleet.subprocess, "run", return_value=done), fleetpatch.patch("session_state", return_value="absent"):
+        with unittest.mock.patch.object(fleet.subprocess, "run", return_value=done), fleetpatch.patch("session_state", return_value="absent"), \
+                fleetpatch.patch("listing_or_none", return_value=[]):
             return fleet.launch_new(root, ["api"], run=run)
 
     def recorded(self, root):

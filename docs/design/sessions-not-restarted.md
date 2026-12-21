@@ -131,3 +131,31 @@ Slice 3 also: `test_fleet_stall.py` (a silent busy session is now a stall) and `
 | an agent's typed wake text was posted as the orchestrator's or the owner's | `post_text` | fixed, verified by test |
 | `env -u SDLC_AGENT_NAME` gets past the `--force-restart` refusal | `force_refusal`, `isolate.py OVERRIDES` | deferred: that variable is self-declared everywhere, `wake` by an agent is never auto-allowed, inferred |
 | `state.py status` starts the detached wake before it records its ring | `state.py` | deferred: the wake stops nothing that is not already overdue, inferred |
+
+## Follow-up (item 7): at most one live session per agent
+
+Cause: `launch --run` recorded nothing and `launch_new` trusted only `launched.json`, so `orchestrate` started a second
+session beside a running one, in the same worktree. That copy also read the first one's inbox.
+
+```mermaid
+flowchart TD
+  S[launch, launch_new, up, reset] --> L{sessions listed?}
+  L -->|no| N[start nothing]
+  L -->|yes| A{live session with this name?}
+  A -->|yes| R[start nothing, record it, say its id]
+  A -->|no| G[claude --bg, record launched.json and launched_at.json]
+  T[orchestrate step] --> D{two live with one name?}
+  D -->|yes| K[keep sessions.json's else oldest, stop an idle copy, tell owner once]
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a hand launch was invisible to orchestrate | `launch` | fixed, verified by test |
+| sync re-pointed `sessions.json` at a newer copy | `session_id` | fixed, verified by test |
+| a reset would have rewritten a tree a session still ran in | `reset_run` | fixed, inferred |
+| two launches by hand before the first is listed | `refuse_second` | deferred: `claude` lists a new session after a moment, inferred |
+| standing triage sessions have their own start path | `fleet_standing_triage.py` | deferred: not agents of the epic, inferred |
+| two processes writing `launched.json` at once can lose a name | `record_started` | deferred: the listing guard still refuses a second start, inferred |
+
+Also: the stuck notice is at most once an hour per session, and a change only the watcher saw is posted to the
+orchestrator's bus (it no longer restarts an idle orchestrator by itself).

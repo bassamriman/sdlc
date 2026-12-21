@@ -4,6 +4,7 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 
 ## 0.4.0
 
+- At most one live session per agent: no launch, reset or resume starts a second one; `launch --run` records itself; a duplicate is reported and an idle copy stopped.
 - A live fleet session is no longer restarted to deliver a message: senders ring it with `SendMessage`, its hooks deliver, and a stop needs a message unread for `unread_restart_seconds` while idle, once per `restart_cooldown_seconds`, logged in `orchestrator/restarts.log`.
 - A stuck session is reported to the owner, not stopped; `fleet.py wake <agent> --force-restart --run` stops it.
 - A moved base wakes only open PRs that lack it; no resume runs unless the old process is confirmed gone.

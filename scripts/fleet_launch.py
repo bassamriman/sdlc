@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from fleet_single import record_started, refuse_second
 from fleet_deps import provide_all
 from fleet_disk import refusal
 from fleet_core import _load, agent_env, checked, deps, held, load_fleet, reaped_file, read_status, refuse_held, repo_dir, shared_dir
@@ -258,4 +259,12 @@ def launch(root: Path, args: list[str]) -> int:
             print(f"{args[0]} {untrusted}", file=sys.stderr)
             return 3
     print(command)
-    return subprocess.run(command, shell=True).returncode if "--run" in args else 0
+    if "--run" not in args:
+        return 0
+    if running := refuse_second(root, args[0]):
+        print(running)
+        return 4
+    code = subprocess.run(command, shell=True).returncode
+    if code == 0:
+        record_started(root, args[0])
+    return code

@@ -18,6 +18,7 @@ from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
 from fleet_core import _load, _store, active, launched_file, load_fleet, parked, read_status, repo_dir, waves
+from fleet_single import one_each, record_started, refuse_second
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
@@ -57,12 +58,13 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
         untrusted = run and trust.refusal(repo_dir(root, agent))
         if untrusted:
             print(f"{name} {untrusted}", file=sys.stderr)
+        elif run and (running := refuse_second(root, name)):
+            print(running, file=sys.stderr)
         elif run and subprocess.run(command, shell=True, check=False).returncode == 0:
             ran.append(name)
-    _store(path, sorted(launched | set(ran)))
-    if ran:
-        stamps = root / bus.ORCHESTRATOR / "launched_at.json"
-        _store(stamps, {**_load(stamps, {}), **{n: time.time() for n in ran}})
+    _store(path, sorted(set(_load(path, [])) | set(ran)))  # written even when empty; a running session was recorded above
+    for name in ran:
+        record_started(root, name)
     return ran if run else started
 
 
@@ -146,6 +148,7 @@ def orchestrate(root: Path, *, run: bool) -> dict:
     """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     if run:
         sync(root)
+        one_each(root)  # before prune, which would remove a copy without a word
     fleet, current = load_fleet(root), waves(root)
     moved = base_moved(root, fleet, run=run)
     started = launch_new(root, current["ready"], run=run)
@@ -235,8 +238,10 @@ def up(root: Path, *, run: bool) -> dict:
         if run and (full := refusal(root)):
             return {"orchestrator": "refused", "reason": full}
         command = orchestrator_command(root, load_fleet(root))
-        if run:
-            subprocess.run(command, shell=True, check=False)
+        if run and (running := refuse_second(root, bus.ORCHESTRATOR)):
+            return {"orchestrator": "refused", "reason": running}
+        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+            record_started(root, bus.ORCHESTRATOR)
         return {"orchestrator": "launched" if run else "absent", "command": command}
     text = "Fleet: run fleet.py orchestrate --run, continue /sdlc:orchestrate."
     return {"orchestrator": state, "woken": wake_now(root, bus.ORCHESTRATOR, text) if run else None}

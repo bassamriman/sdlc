@@ -43,6 +43,7 @@ from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,
 )
 from fleet_delivery import ring_all
+from fleet_single import one_each  # noqa: F401
 from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
