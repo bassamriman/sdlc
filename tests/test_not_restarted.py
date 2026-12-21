@@ -198,10 +198,11 @@ class NeverFork(unittest.TestCase):
         return {"sessionId": SID, "id": SID[:8], "name": self.ROW_NAME, "pid": pid}
 
     def gone(self, listing, listable=True) -> bool:
-        with fleetpatch.patch("listed_sessions", return_value=listing), \
-                fleetpatch.patch("listing_or_none", return_value=listing if listable else None), \
+        with fleetpatch.patch("listing_or_none", return_value=listing if listable else None) as asked, \
                 fleetpatch.patch("session_id", return_value=SID):
-            return fleet_sessions.confirm_gone(make_root(), "api")
+            gone = fleet_sessions.confirm_gone(make_root(), "api")
+        self.assertEqual(asked.call_count, 1, "one `claude agents` per confirmation")
+        return gone
 
     def test_gone_needs_a_listing_and_a_dead_or_absent_process(self) -> None:
         self.assertEqual((self.gone([self.row(os.getpid())]), self.gone([self.row(None)]), self.gone([]), self.gone([], listable=False)),

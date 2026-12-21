@@ -132,7 +132,7 @@ def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
 
 def confirm_gone(root: Path, name: str) -> bool:
     """True only when the sessions could be listed and none of them runs a process under this agent's session id."""
-    listing = listed_sessions() or listing_or_none()
+    listing = listing_or_none()
     if listing is None:
         return False
     row = row_of(listing, session_id(root, name, listing))

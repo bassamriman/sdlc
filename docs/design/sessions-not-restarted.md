@@ -127,7 +127,7 @@ Slice 3 also: `test_fleet_stall.py` (a silent busy session is now a stall) and `
 |---|---|---|
 | a lone run of the new tests could reach the real claude CLI | `tests/test_not_restarted.py` | fixed, verified |
 | `force` was a positional boolean | `wake_now`, `attempt_wake` | fixed (keyword-only) |
-| an empty listing was asked for twice per poll | `confirm_gone` | fixed, verified by test |
+| an empty listing was asked for twice per poll (the first fix still asked twice; the test now counts the calls) | `confirm_gone` | fixed, verified by test |
 | an agent's typed wake text was posted as the orchestrator's or the owner's | `post_text` | fixed, verified by test |
 | `env -u SDLC_AGENT_NAME` gets past the `--force-restart` refusal | `force_refusal`, `isolate.py OVERRIDES` | deferred: that variable is self-declared everywhere, `wake` by an agent is never auto-allowed, inferred |
 | `state.py status` starts the detached wake before it records its ring | `state.py` | deferred: the wake stops nothing that is not already overdue, inferred |
