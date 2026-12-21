@@ -77,3 +77,6 @@ installed version.
 
 ## Docs
 README and the fleet reference explain the store, `trust --check` and the `sdlc-trust` function.
+
+The orchestrator folder is listed and marked before it exists (the launch that creates it needs it), and a new
+reference clone marks its store too, so a trusted fleet reads as trusted from `--check`.

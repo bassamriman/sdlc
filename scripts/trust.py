@@ -103,7 +103,8 @@ def fleet_folders(root: Path, fleet: dict) -> list[Path]:
     """Every folder a launch can depend on, the shared stores included, a store with no working copy yet too."""
     clones = [repo_dir(root, a) for a in fleet["agents"]]
     stores = sorted((root / ".sdlc" / "repos").glob("*/"))
-    return [f for f in [*clones, root / bus.ORCHESTRATOR, shared_dir(root), *stores] if f.is_dir()]
+    found = [f for f in [*clones, shared_dir(root), *stores] if f.is_dir()]
+    return [*found, root / bus.ORCHESTRATOR]  # listed before it exists: the launch that creates it needs it trusted
 
 
 def keyed(root: Path, fleet: dict) -> dict[str, list[str]]:
@@ -119,13 +120,14 @@ def keyed(root: Path, fleet: dict) -> dict[str, list[str]]:
 
 def check(root: Path, fleet: dict) -> int:
     """`trust --check`: one line per key, read only. 0 all trusted, 1 some are not, 2 the file cannot be read."""
+    found = keyed(root, fleet)
     try:
         entries = projects().get("projects", {})
-        states = {key: bool(entries.get(key, {}).get(KEY)) for key in keyed(root, fleet)}
+        states = {key: bool(entries.get(key, {}).get(KEY)) for key in found}
     except (OSError, ValueError, AttributeError) as error:
         print(f"{config_file()} could not be read ({error}): nothing is known about trust", file=sys.stderr)
         return 2
-    for key, users in keyed(root, fleet).items():
+    for key, users in found.items():
         print(f"{'trusted  ' if states[key] else 'untrusted'} {key}" + (f"  (for {', '.join(users)})" if users else ""))
     return 0 if all(states.values()) else 1
 

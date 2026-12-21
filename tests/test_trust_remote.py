@@ -79,6 +79,37 @@ class Check(Fleet):
         self.assertIsNone(guard.fleet_gate(command))
         self.assertFalse(isolate.grants_trust(command, os.getcwd()))
 
+    def test_the_orchestrator_is_covered_before_it_exists(self) -> None:
+        self.init("api")
+        self.quiet("trust", "--run")
+        code, lines = self.lines()
+        self.assertEqual(code, 0, lines)
+        self.assertIn(f"trusted   {self.root / 'orchestrator'}", lines)
+
+    def test_a_trusted_clone_mode_fleet_marks_a_new_store_too(self) -> None:
+        self.init("api", workspace="clone")
+        self.quiet("trust", "--run")
+        other = self.home / "other"
+        fleet_store.subprocess.run(["git", "clone", "-q", str(self.source), str(other)], check=True)
+        spec = json.loads((self.root / ".sdlc" / "fleet.json").read_text())
+        spec["agents"].append({"name": "web", "path": str(other), "branch": "web"})
+        (self.root / "fleet.json").write_text(json.dumps(spec))
+        fleet.init(self.root / "fleet.json")
+        code, lines = self.lines()
+        self.assertEqual(code, 0, lines)
+
+    def test_check_with_run_writes_nothing_and_stays_gated(self) -> None:
+        self.init("api")
+        before = self.config.read_bytes()
+        for flags in (("--check", "--run"), ("--run", "--check")):
+            self.quiet("trust", *flags)
+            command = "python3 /p/scripts/fleet.py trust " + " ".join(flags)
+            self.assertEqual(guard.fleet_gate(command), "trust", command)
+            self.assertTrue(isolate.grants_trust(command, os.getcwd()), command)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(trust.marker(self.root).exists())
+
+
 class Refused(Fleet):
     def store(self) -> str:
         return str(fleet_store.store_dir(self.root, {"path": str(self.source)}).resolve())
