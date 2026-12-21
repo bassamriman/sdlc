@@ -53,3 +53,10 @@ def post(root: Path, name: str, reasons: list) -> None:
     for reason in (r for r in reasons if r.key and not r.key.startswith("unread:") and f"posted:{r.key}" not in seen):
         bus.send((root, bus.ORCHESTRATOR), name, f"Fleet: {reason}. Then continue your brief and /sdlc:save.")
         fleet_wakes.record(root, name, [f"posted:{reason.key}"], "posted")
+
+
+def ring_all(root: Path, me: str = bus.ORCHESTRATOR) -> list[str]:
+    """One SendMessage line per live idle recipient with something unread: the caller's session delivers them."""
+    names = [a["name"] for a in load_fleet(root)["agents"]] + [bus.ORCHESTRATOR]
+    listing = fleet_sessions.listed_sessions()
+    return [line for name in names if name != me and (line := fleet_wakes.ring(root, name, listing))]

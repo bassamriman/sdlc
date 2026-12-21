@@ -224,7 +224,8 @@ def set_status(args: list[str]) -> int:
     except Exception:  # telemetry never breaks the report
         pass
     try:
-        notify.notify(f"status {status}; pr {shown_pr}")
+        if notify.notify(f"status {status}; pr {shown_pr}") and (line := notify.ring_orchestrator()):
+            print(line)
     except Exception as exc:  # the saved line is the truth; a failed report must not undo it
         print(f"state.py status: saved, but the orchestrator was not told ({exc})", file=sys.stderr)
     print(f"status {status}; pr {shown_pr}")

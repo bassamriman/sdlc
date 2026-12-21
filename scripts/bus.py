@@ -148,12 +148,17 @@ def cleaned_advice(name: str) -> str:
 
 
 def ring_recipient(root: Path, me: str, to: str) -> None:
-    """One named idle recipient is reached by this session's SendMessage; the detached wake then holds off for the grace time."""
-    if to in ("all", me):
+    """Every live idle recipient is reached by this session's SendMessage; the detached wake then holds off for the grace time."""
+    if to == me:
         return
     try:
+        import fleet_delivery
         import fleet_state
         import fleet_wakes
+
+        if to == "all":
+            print(*fleet_delivery.ring_all(root, me), sep="\n")
+            return
 
         if fleet_state.is_cleaned(root, to):
             print(cleaned_advice(to))

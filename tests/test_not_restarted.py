@@ -9,11 +9,14 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+# isort: off
+from test_fleet_slices import fleet, make_root  # first: it puts scripts/ on the path
+
 import bus
 import fleet_sessions
 import fleet_wakes
 import fleetpatch
-from test_fleet_slices import fleet, make_root
+# isort: on
 
 SID = "cccccccc-1111-2222-3333-444444444444"
 
@@ -92,6 +95,47 @@ class LiveSessionsStayUp(unittest.TestCase):
         root = make_root()
         self.assertEqual(wake(root, state="busy", force=True), ("sent", 1, 1))
         self.assertEqual(wake(root, state="waiting", force=True), ("waiting", 0, 0))
+
+
+class Rings(unittest.TestCase):
+    def session(self):
+        return unittest.mock.patch.dict(os.environ, {"CLAUDECODE": "1", "SDLC_AGENT_NAME": ""})
+
+    def test_a_pending_ring_holds_off_every_wake_of_that_agent(self) -> None:
+        root = make_root({"message": "auto"})
+        said(root)
+        with later(2000):
+            with self.session(), fleetpatch.patch("session_state", return_value="idle"):
+                self.assertIsNotNone(fleet_wakes.ring(root, "api"))
+            self.assertEqual(wake(root, ["another:key"]), ("pending", 0, 0))
+        with later(2000 + fleet_wakes.RING_GRACE + 1):
+            self.assertEqual(wake(root, ["another:key"]), ("sent", 1, 1))
+
+    def test_the_same_message_is_rung_once_so_the_grace_cannot_be_renewed(self) -> None:
+        root = make_root({"message": "auto"})
+        said(root)
+        with self.session(), fleetpatch.patch("session_state", return_value="idle"):
+            self.assertIsNotNone(fleet_wakes.ring(root, "api"))
+            self.assertIsNone(fleet_wakes.ring(root, "api"))
+
+    def test_a_broadcast_rings_every_live_idle_recipient(self) -> None:
+        root = make_root({"message": "auto"})
+        bus.send((root, "web"), "all", "heads up")
+        out = io.StringIO()
+        with self.session(), fleetpatch.patch("session_state", return_value="idle"), contextlib.redirect_stdout(out):
+            bus.ring_recipient(root, "web", "all")
+        self.assertEqual([to for to in ("sdlc/epic/api", "sdlc/epic/orchestrator") if f'to="{to}"' in out.getvalue()],
+                         ["sdlc/epic/api", "sdlc/epic/orchestrator"])
+
+    def test_fanout_and_orchestrate_print_the_rings(self) -> None:
+        for command in (["fanout", "freeze", "--run"], ["orchestrate", "--run"]):
+            root = make_root({"message": "auto"})
+            bus.send((root, bus.ORCHESTRATOR), "api", "hi")
+            out = io.StringIO()
+            with self.session(), fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now", return_value=False), \
+                    fleetpatch.patch("orchestrate", return_value={}), contextlib.redirect_stdout(out):
+                fleet.dispatch(root, command[0], command[1:])
+            self.assertIn('sdlc/epic/api', out.getvalue(), command)
 
 
 class NonMessageReasons(unittest.TestCase):

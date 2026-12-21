@@ -30,6 +30,28 @@ flowchart TD
 | no job record means idle time cannot be proven | `overdue` | restarts nothing, verified by test |
 | the job record of an idle session changing without a turn would postpone a restart | `quiet_seconds` | deferred: fails towards not restarting, inferred |
 
+## Slice 2: who rings, and what a ring holds off
+
+```mermaid
+sequenceDiagram
+  participant S as sending Claude session
+  participant F as fleet ledger
+  participant R as every live idle recipient
+  S->>S: bus.py send, fanout, orchestrate, wake, status report
+  S->>F: record "rung" (once per message)
+  S->>R: SendMessage
+  Note over F: for 180 s no wake of any key stops R
+```
+
+The watcher never rings: it has no session to send with, and a ring nobody sends would hold restarts off.
+
+| Pitfall | Where | State |
+|---|---|---|
+| a later key restarted a session that had just been rung | `attempt_wake` | fixed (`ringing`), verified by test |
+| re-ringing one message would renew the grace for ever | `ring` | fixed, verified by test |
+| a sender that ignores the ring line, with messages arriving under 180 s apart, postpones the restart | `ringing` | deferred: the messages still deliver by hook, inferred |
+| a gate refusal's report rings nobody (it is printed by a denying hook) | `gate_blocked` | deferred: the owner is notified, unread restart covers it, inferred |
+
 Changed assertions of replaced behaviour: `test_fleet_wake.py` (a wake no longer stops a stuck session), `test_sessions_stay.py`
 `WakeOnce` and `test_loop_review_fixes.py` (their idle session is now marked overdue). `test_0hermetic.py` puts a failing
 `claude` stub on PATH, so no test reaches the real CLI.

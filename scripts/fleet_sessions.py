@@ -173,11 +173,12 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = (), force: bool
     return result == "sent"
 
 
-QUIET_RESULTS = ("repeat", "live", "cooldown")
+QUIET_RESULTS = ("repeat", "pending", "live", "cooldown")
 
 
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> str:
-    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, live, cooldown, no-command,
+    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
+    no-command,
     not-stopped, forked or failed."""
     import fleet_delivery  # both read session state from this module
     import fleet_wakes
@@ -193,6 +194,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: 
         if state in ("waiting", "absent") or (state in ("busy", "stuck") and not force):
             return state
         live = state != "stopped"
+        if live and not force and fleet_wakes.ringing(root, name):
+            return "pending"
         if not force and fleet_wakes.spent(root, name, list(keys), state):
             return "repeat"
         why = "forced" if force else f"process gone: {', '.join(keys) or 'asked'}"

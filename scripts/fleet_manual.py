@@ -71,6 +71,8 @@ def wake(root: Path, args: list[str]) -> int:
         live = session_state(root, args[0]) in LIVE
         if live and said and not once:
             post_text(root, args[0], said)
+            if line := fleet_wakes.ring(root, args[0]):
+                print(line)
         woken = wake_unread(root, args[0], text) if once else wake_now(root, args[0], text)
         if live and not woken and not once:
             print(f"{args[0]} is live, so it was not stopped; it reads its messages at its next command or turn end. {FORCE} stops it.")

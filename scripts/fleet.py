@@ -42,6 +42,7 @@ from fleet_waves import (  # noqa: F401
 from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,
 )
+from fleet_delivery import ring_all
 from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
@@ -62,7 +63,10 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
         return {"changed": wait_for_change(root, float(args[args.index("--wait") + 1]))}
     table = {"fanout-wake": lambda: wake_active(root, run=run), "up": lambda: up(root, run=run), "fanout": lambda: fanout(root, text, run=run), "prune": lambda: prune(root, finished="--done" in args, run=run),
              "orchestrate": lambda: orchestrate(root, run=run), "sync": lambda: sync(root), "waves": lambda: waves(root)}
-    return table.get(cmd, lambda: status_report(root))()
+    result = table.get(cmd, lambda: status_report(root))()
+    if run and cmd in ("fanout", "orchestrate") and (lines := ring_all(root)):
+        result["ring"] = lines  # only here: the watcher calls orchestrate() itself and has no session to send with
+    return result
 
 
 def du_report(root: Path, args: list[str], run: bool) -> dict:
