@@ -129,7 +129,7 @@ class WakeOnce(unittest.TestCase):
     """The ledger's once-per-reason rule; every live session here is overdue and past its cooldown (test_not_restarted has those)."""
 
     def setUp(self) -> None:
-        for name, value in (("overdue", "unread too long"), ("cooling", False)):
+        for name, value in (("overdue", "unread too long"), ("cooling", False), ("confirm_gone", True)):
             patched = fleetpatch.patch(name, return_value=value)
             patched.__enter__()
             self.addCleanup(patched.__exit__, None, None, None)

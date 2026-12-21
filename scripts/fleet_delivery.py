@@ -60,3 +60,10 @@ def ring_all(root: Path, me: str = bus.ORCHESTRATOR) -> list[str]:
     names = [a["name"] for a in load_fleet(root)["agents"]] + [bus.ORCHESTRATOR]
     listing = fleet_sessions.listed_sessions()
     return [line for name in names if name != me and (line := fleet_wakes.ring(root, name, listing))]
+
+
+def tell_forked(root: Path, name: str) -> None:
+    from fleet_watch import tell_owner  # fleet_watch imports this module
+
+    tell_owner(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
+                     f"Look for a live process of its session in `claude agents`.")

@@ -190,6 +190,43 @@ class BaseMoved(unittest.TestCase):
         self.assertIn("moved to", bus.inbox(root, "api")[0]["text"])
 
 
+class NeverFork(unittest.TestCase):
+    ROW_NAME = "sdlc/epic/api"
+
+    def row(self, pid):
+        return {"sessionId": SID, "id": SID[:8], "name": self.ROW_NAME, "pid": pid}
+
+    def gone(self, listing, listable=True) -> bool:
+        with fleetpatch.patch("listed_sessions", return_value=listing), \
+                fleetpatch.patch("listing_or_none", return_value=listing if listable else None), \
+                fleetpatch.patch("session_id", return_value=SID):
+            return fleet_sessions.confirm_gone(make_root(), "api")
+
+    def test_gone_needs_a_listing_and_a_dead_or_absent_process(self) -> None:
+        self.assertEqual((self.gone([self.row(os.getpid())]), self.gone([self.row(None)]), self.gone([]), self.gone([], listable=False)),
+                         (False, True, True, False))
+
+    def test_stop_waits_for_the_old_pid_even_after_the_listing_drops_it(self) -> None:
+        ran = unittest.mock.patch.object(fleet_sessions.subprocess, "run")
+        with ran, fleetpatch.patch("session_id", return_value=SID), fleetpatch.patch("session_row", return_value=self.row(os.getpid())), \
+                fleetpatch.patch("confirm_gone", return_value=True):
+            self.assertFalse(fleet_sessions.stop_and_wait(make_root(), "api", seconds=0.1))
+
+    def test_an_unconfirmed_process_is_never_resumed(self) -> None:
+        root = make_root()
+        with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("confirm_gone", return_value=False), fleetpatch.patch("resume_with") as resume:
+            self.assertEqual(fleet_sessions.attempt_wake(root, "api", "go", ["k"]), "unconfirmed")
+        resume.assert_not_called()
+
+    def test_a_fork_is_a_failure_the_owner_is_told_about(self) -> None:
+        with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("confirm_gone", return_value=True), fleetpatch.patch("resume_with", return_value="forked"), \
+                fleetpatch.patch("tell_owner") as told:
+            self.assertEqual(fleet_sessions.attempt_wake(make_root(), "api", "go", ["k"]), "forked")
+        self.assertIn("forked", told.call_args.args[1])
+
+
 class NonMessageReasons(unittest.TestCase):
     def test_a_live_idle_agent_gets_the_reason_on_its_bus_once(self) -> None:
         root = make_root()

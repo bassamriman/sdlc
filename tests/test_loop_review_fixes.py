@@ -81,9 +81,10 @@ class WakeResultTests(Logged):
     def result(self, state: str, *, command: str | None = "true", held: bool = False, stopped: bool = True, out: str = "") -> str:
         ran = subprocess.CompletedProcess("", 0, out, "")
         with unittest.mock.patch.multiple(fleet_sessions, held=lambda r: {"api"} if held else set(), session_state=lambda r, n: state,
-                                          wake_command=lambda r, n, t: command, stop_and_wait=lambda r, n: stopped), \
+                                          wake_command=lambda r, n, t: command, stop_and_wait=lambda r, n: stopped, confirm_gone=lambda r, n: True), \
                 unittest.mock.patch.object(fleet_sessions.subprocess, "run", return_value=ran), \
-                unittest.mock.patch.object(fleet_delivery, "overdue", return_value="unread too long"):
+                unittest.mock.patch.object(fleet_delivery, "overdue", return_value="unread too long"), \
+                unittest.mock.patch.object(fleet_delivery, "tell_forked"):
             return fleet_sessions.attempt_wake(self.root, "api", "x")
 
     def test_every_way_a_wake_ends_has_its_own_name(self) -> None:

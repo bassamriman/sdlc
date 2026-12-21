@@ -87,6 +87,30 @@ A quiet message is unread like any other; it only never counts as a reason to wa
 | every merge restarted each idle agent | `base_moved` | fixed, verified by test |
 | an in-progress agent that is idle hears of the move only at its next turn | `base_moved` | deferred: it reads it before doing anything else, inferred |
 
+## Slice 5: never fork
+
+```mermaid
+sequenceDiagram
+  participant F as attempt_wake
+  participant C as claude
+  F->>C: list (live session: keep its pid), claude stop
+  loop up to 20 s
+    F->>F: old pid dead AND a successful listing shows no live process
+  end
+  alt not confirmed
+    F->>F: not-stopped / unconfirmed, nothing resumed
+  else
+    F->>C: claude --resume
+    C-->>F: "started a copy": stop and remove it, result forked, tell the owner
+  end
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a failed listing read as "no process", so a live session was resumed into a copy | `confirm_gone` | fixed, verified by test |
+| the listing dropped the pid before the process exited | `stop_and_wait` | fixed, verified by test |
+| a live process the listing never names with a pid cannot be seen | `confirm_gone` | deferred: the fork is then discarded and reported, inferred |
+
 Changed assertions of replaced behaviour: `test_fleet_wake.py` (a wake no longer stops a stuck session), `test_sessions_stay.py`
 `WakeOnce` and `test_loop_review_fixes.py` (their idle session is now marked overdue). `test_0hermetic.py` puts a failing
 `claude` stub on PATH, so no test reaches the real CLI.

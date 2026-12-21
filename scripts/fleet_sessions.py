@@ -17,11 +17,16 @@ from fleet_state import is_cleaned
 
 
 def listed_sessions() -> list[dict]:
+    return listing_or_none() or []
+
+
+def listing_or_none() -> list[dict] | None:
+    """None when claude could not be asked, which proves nothing about any session."""
     try:
         out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):  # no claude on PATH, or it hangs
-        return []
-    return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
+        return None
+    return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
 
 
 def session_name(root: Path, name: str) -> str:
@@ -115,14 +120,23 @@ def stop_named(root: Path, name: str) -> None:
 def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
     """Stop the session's process and wait until it is gone, so a resume continues the same session instead of forking a copy."""
     sid = session_id(root, name)
+    before = session_row(root, name) or {}  # its pid is watched even once the listing stops naming it
     subprocess.run(["claude", "stop", sid[:8]], capture_output=True)  # the CLI takes the short id; the full uuid is silently ignored
     deadline = time.time() + seconds
     while time.time() < deadline:
-        row = session_row(root, name)
-        if row is None or not alive(row):
+        if not alive(before) and confirm_gone(root, name):
             return True
         time.sleep(1)
     return False
+
+
+def confirm_gone(root: Path, name: str) -> bool:
+    """True only when the sessions could be listed and none of them runs a process under this agent's session id."""
+    listing = listed_sessions()
+    if not listing and listing_or_none() is None:
+        return False
+    row = row_of(listing, session_id(root, name, listing))
+    return row is None or not alive(row)
 
 
 def session_cwd(root: Path, name: str, sid: str) -> Path:
@@ -176,7 +190,7 @@ QUIET_RESULTS = ("repeat", "pending", "live", "cooldown")
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> str:
     """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
     no-command,
-    not-stopped, forked or failed."""
+    not-stopped, unconfirmed, forked or failed."""
     import fleet_delivery  # both read session state from this module
     import fleet_wakes
 
@@ -209,11 +223,15 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: 
             if not stop_and_wait(root, name):
                 return "not-stopped"
             fleet_wakes.record(root, name, list(keys), "stopped")
+        elif not confirm_gone(root, name):
+            return "unconfirmed"
         fleet_delivery.started(root, name)
         result = resume_with(command)
         if result == "sent":
             fleet_wakes.record(root, name, list(keys), "sent")
         fleet_delivery.log(root, name, "restart" if live else "resume", result, why)
+        if result == "forked":
+            fleet_delivery.tell_forked(root, name)
         return result
 
 
