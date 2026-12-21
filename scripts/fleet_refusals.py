@@ -31,24 +31,25 @@ def refused_launch(root: Path, waiting: list[str]) -> str | None:
     return full
 
 
-def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> list[str]:
-    """READY agents whose folder Claude Code would refuse; the owner hears about each folder once, since nobody reads the watcher's stderr."""
+def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> dict[str, str]:
+    """READY agents Claude Code would refuse, each with the folder to trust; the owner hears about each folder once, since
+    nobody reads the watcher's stderr."""
     by_name, skip = {a["name"]: a for a in load_fleet(root)["agents"]}, parked(root)
-    found = {n: trust.refusal(repo_dir(root, by_name[n])) for n in ready if n in by_name and n not in skip}
-    refused = {n: why for n, why in found.items() if why}
+    repos = {n: repo_dir(root, by_name[n]) for n in ready if n in by_name and n not in skip}
+    refused = {n: why for n, repo in repos.items() if (why := trust.refusal(root, repo))}
+    folders = {n: trust.trust_key(repos[n]) for n in refused}
     if run:
-        tell_untrusted(root, refused)
-    return list(refused)
+        tell_untrusted(root, refused, folders)
+    return folders
 
 
-def tell_untrusted(root: Path, refused: dict[str, str]) -> None:
+def tell_untrusted(root: Path, refused: dict[str, str], folders: dict[str, str]) -> None:
     from fleet_watch import tell_owner  # fleet_watch imports this module
     path = root / bus.ORCHESTRATOR / "untrusted.json"
     told = _load(path, [])
-    folders = {n: str(repo_dir(root, a)) for a in load_fleet(root)["agents"] for n in [a["name"]] if n in refused}
-    for name, why in refused.items():
-        if folders[name] not in told:
-            tell_owner(root, f"{name} {why}")
-    if refused or told:
+    for folder in sorted(set(folders.values()) - set(told)):
+        names = [n for n in refused if folders[n] == folder]
+        tell_owner(root, f"{', '.join(names)} {refused[names[0]]}")
+    if folders or told:
         path.parent.mkdir(exist_ok=True)
-        _store(path, sorted(folders.values()))
+        _store(path, sorted(set(folders.values())))

@@ -55,7 +55,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     for name in started:
         agent = next(a for a in fleet["agents"] if a["name"] == name)
         command = launch_command(root, agent, fleet)
-        untrusted = run and trust.refusal(repo_dir(root, agent))
+        untrusted = run and trust.refusal(root, repo_dir(root, agent))
         if untrusted:
             print(f"{name} {untrusted}", file=sys.stderr)
         elif run and (running := refuse_second(root, name)):

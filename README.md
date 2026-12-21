@@ -17,6 +17,17 @@ Session-only: `claude --plugin-dir "$(pwd)"`, then `/reload-plugins` after edits
 3. `python3 scripts/fleet.py up --run` starts the orchestrator session; it launches waves, answers agents over the bus and wakes them. You merge PRs; agents rebase on their own.
 4. Watch: `claude agents --cwd <root>`, `SDLC_FLEET_ROOT=<root> python3 scripts/bus.py log`, `python3 scripts/fleet.py status`.
 
+**Folder trust.** Claude Code keys folder trust on the repository. A fleet keeps one store per source under `<root>/.sdlc/repos/` and gives each agent a linked working copy of it, so the folder looked up is the store: marking the agent folder is not enough, and a hand-written alias that marks only `<root>/<agent>/<repo>` prints trusted while the launch is still refused.
+
+- See it (read only, any session): `python3 <plugin>/scripts/fleet.py trust --check`, one line per folder Claude Code looks up, `trusted` or `untrusted`.
+- Fix it, from your own shell, never a fleet session (remote control cannot do it: a `!` line arrives as chat text): use this in place of hand-written aliases, then `sdlc-trust <root>`:
+
+```sh
+sdlc-trust() { (cd "$1" && python3 <plugin>/scripts/fleet.py trust --run); }
+```
+
+One run per fleet is enough: the plugin then marks the stores and clones it creates.
+
 **Single task** (in the repo, with the plugin loaded):
 ```
 /sdlc:init                # detect stack, record base (add minutes for an optional timer)

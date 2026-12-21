@@ -58,7 +58,7 @@ class TrustOnce(Fleet):
         self.init("api")
         code, out = self.quiet("trust")
         self.assertEqual((code, self.trusted()), (0, set()))
-        self.assertIn(str(self.root / "api" / "source"), out)
+        self.assertIn(str(self.root / ".sdlc" / "repos"), out)  # the store is the key, not the working copy
 
     def test_trust_marks_existing_and_later_clones_and_keeps_everything_else(self) -> None:
         self.init("api")
@@ -106,7 +106,7 @@ class TrustOnce(Fleet):
         tree = self.home / "tree"
         subprocess.run(["git", "-C", str(self.source), "worktree", "add", "-q", str(tree), "-b", "w"], check=True)
         trust.mark([self.source])
-        self.assertIsNone(trust.refusal(tree))
+        self.assertIsNone(trust.refusal(self.root, tree))
 
 
 class LaunchRefusesUntrusted(Fleet):
@@ -115,7 +115,7 @@ class LaunchRefusesUntrusted(Fleet):
         with fleetpatch.patch("session_flags", return_value=""):
             code, out = self.quiet("launch", "api", "--run")
         self.assertEqual(code, 3)
-        for part in (str(self.root / "api" / "source"), "fleet.py trust --run", "&& claude"):
+        for part in (str(self.root / ".sdlc" / "repos"), "fleet.py trust --run"):
             self.assertIn(part, out)
 
     def test_orchestrate_does_not_record_an_untrusted_launch(self) -> None:
@@ -132,7 +132,7 @@ class UntrustedIsNeverSilent(Fleet):
                 redirect_stderr(io.StringIO()):
             first = fleet.orchestrate(self.root, run=True)
             again = fleet.orchestrate(self.root, run=True)
-        self.assertEqual((first["untrusted"], again["untrusted"]), (["api"], ["api"]))
+        self.assertEqual((list(first["untrusted"]), list(again["untrusted"])), (["api"], ["api"]))
         self.assertEqual(told.call_count, 1)
         self.assertIn("fleet.py trust --run", told.call_args[0][1])
 
@@ -140,7 +140,7 @@ class UntrustedIsNeverSilent(Fleet):
         self.init("api")
         self.quiet("trust", "--run")
         with fleetpatch.patch("tell_owner") as told:
-            self.assertEqual(fleet.untrusted_agents(self.root, ["api"], run=True), [])
+            self.assertEqual(fleet.untrusted_agents(self.root, ["api"], run=True), {})
         told.assert_not_called()
 
 
@@ -150,7 +150,7 @@ class StoreWithWorktrees(Fleet):
         tree = self.root / "api" / "source"
         subprocess.run(["git", "-C", str(self.source), "worktree", "add", "-q", str(tree), "-b", "api"], check=True)
         self.assertEqual(trust.mark([tree]), [str(self.source)])
-        self.assertIsNone(trust.refusal(tree))
+        self.assertIsNone(trust.refusal(self.root, tree))
         fleet.write_settings(self.root, {"name": "api", "path": str(self.source)}, {"name": "e", "agents": []})
         self.assertTrue((tree / ".claude" / "settings.local.json").exists())
         self.assertFalse((self.source / ".claude").exists())

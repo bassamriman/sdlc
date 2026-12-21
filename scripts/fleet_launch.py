@@ -20,7 +20,7 @@ from fleet_deps import provide_all
 from fleet_disk import refusal
 from fleet_core import _load, agent_env, checked, deps, held, load_fleet, reaped_file, read_status, refuse_held, repo_dir, shared_dir
 from fleet_sessions import session_flags
-from fleet_store import add_publish_remote, clone, trust_folder  # noqa: F401  (fleet re-exports them)
+from fleet_store import add_publish_remote, clone, store_dir, trust_folder  # noqa: F401  (fleet re-exports them)
 from state import exclude_file, exclude_from_git
 
 
@@ -234,7 +234,8 @@ def prepare(root: Path, agent: dict, fleet: dict) -> str:
         outcome = clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
         write_settings(root, agent, fleet)
         if outcome == "cloned":
-            trust.mark_new(root, fleet, repo_dir(root, agent))
+            for folder in (repo_dir(root, agent), store_dir(root, agent)):  # a reference clone does not share its store's trust
+                trust.mark_new(root, fleet, folder)
             failed = [f"{k}: {v}" for k, v in provide_all(root, repo_dir(root, agent)).items() if v.startswith("failed")]
             return f"cloned; deps {'; '.join(failed)}" if failed else outcome
         return outcome
@@ -254,7 +255,7 @@ def launch(root: Path, args: list[str]) -> int:
     else:
         agent = next(a for a in fleet["agents"] if a["name"] == args[0])
         command = launch_command(root, agent, fleet)
-        untrusted = "--run" in args and trust.refusal(repo_dir(root, agent))
+        untrusted = "--run" in args and trust.refusal(root, repo_dir(root, agent))
         if untrusted:
             print(f"{args[0]} {untrusted}", file=sys.stderr)
             return 3
