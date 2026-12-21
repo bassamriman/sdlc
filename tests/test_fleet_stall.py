@@ -40,8 +40,8 @@ class StallAlarm(unittest.TestCase):
     def test_the_same_stall_is_announced_once(self) -> None:
         self.assertEqual(len(self.alarms(waiting_row(), 700, repeat=3)), 1)
 
-    def test_a_busy_session_is_not_a_stall(self) -> None:
-        self.assertEqual(self.alarms(waiting_row(status="busy"), 700), [])
+    def test_a_busy_session_with_recent_output_is_not_a_stall(self) -> None:
+        self.assertEqual(self.alarms(waiting_row(status="busy"), 120), [])
 
     def test_a_session_without_a_job_record_is_not_a_stall(self) -> None:
         self.assertEqual(self.alarms(waiting_row(), None), [])

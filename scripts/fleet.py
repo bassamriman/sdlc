@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json
@@ -24,7 +24,7 @@ from fleet_core import (  # noqa: F401
     shared_flag, waves,
 )
 from fleet_sessions import (  # noqa: F401
-    RECOVERABLE, STUCK_SECONDS, WAKEABLE, alive, is_duplicate, jobs_dir, lacks_job_record, listed_sessions, quiet_seconds, row_of,
+    STUCK_SECONDS, WAKEABLE, alive, is_duplicate, jobs_dir, lacks_job_record, listed_sessions, quiet_seconds, row_of,
     session_cwd, session_flags, session_id, session_name, session_row, session_state, stop_and_wait, wake_command, wake_now,
 )
 from fleet_clean import (  # noqa: F401
@@ -42,6 +42,7 @@ from fleet_waves import (  # noqa: F401
 from fleet_watch import (  # noqa: F401
     STALL_SECONDS, WATCH_INTERVAL, log_watch_error, stall_alarms, tell_owner, watch, watch_signature, watch_step, watch_tick,
 )
+from fleet_delivery import ring_all
 from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
@@ -62,7 +63,10 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
         return {"changed": wait_for_change(root, float(args[args.index("--wait") + 1]))}
     table = {"fanout-wake": lambda: wake_active(root, run=run), "up": lambda: up(root, run=run), "fanout": lambda: fanout(root, text, run=run), "prune": lambda: prune(root, finished="--done" in args, run=run),
              "orchestrate": lambda: orchestrate(root, run=run), "sync": lambda: sync(root), "waves": lambda: waves(root)}
-    return table.get(cmd, lambda: status_report(root))()
+    result = table.get(cmd, lambda: status_report(root))()
+    if run and cmd in ("fanout", "orchestrate") and (lines := ring_all(root)):
+        result["ring"] = lines  # only here: the watcher calls orchestrate() itself and has no session to send with
+    return result
 
 
 def du_report(root: Path, args: list[str], run: bool) -> dict:

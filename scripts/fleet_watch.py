@@ -13,7 +13,7 @@ from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
 from fleet_disk import warning
-from fleet_sessions import RECOVERABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
+from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
 from fleet_waves import base_sha, orchestrate, wake_waiting
 
 
@@ -38,23 +38,41 @@ def tell_owner(root: Path, text: str) -> None:
             pass  # the log and the inbox already carry it
 
 
+def stall(root: Path, name: str, row: dict) -> tuple[str, str] | None:
+    """(what identifies this stall, what to tell) for a session waiting on a human, or busy with no output past `stuck_seconds`."""
+    quiet = quiet_seconds(row)
+    if quiet is None:
+        return None
+    sid = str(row.get("sessionId"))
+    opened = f"session {row['name']} ({sid[:8]}) with `claude attach {sid[:8]}` or in claude agents"
+    if row.get("status") == "waiting" and quiet >= STALL_SECONDS:
+        return (f"{row.get('sessionId')}:{row.get('waitingFor')}",
+                f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open {opened}.")
+    if row.get("status") == "busy" and quiet > load_fleet(root).get("stuck_seconds", STUCK_SECONDS):
+        silent = (f"{name} is busy with no output for {int(quiet / 60)} min and is not stopped for you: look at {opened}; "
+                  f"`fleet.py wake {name} --force-restart --run` restarts it.")
+        return f"stuck:{row.get('sessionId')}", silent
+    return None
+
+
 def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
-    """Tell the owner once about each agent that has waited on a human (permission, trust, a question) for over STALL_SECONDS."""
+    """Tell the owner once about each agent that waits on a human, or has gone silent while busy."""
     if not listing:  # claude could not be listed: tell nobody and forget nothing
         return []
     path = root / bus.ORCHESTRATOR / "stalls.json"
     told = _load(path, {})
-    sent = []
+    sent, current = [], {}
     for name in [*active(root), bus.ORCHESTRATOR]:
         row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
-        quiet = quiet_seconds(row) if row and row.get("status") == "waiting" else None
-        key = f"{row.get('sessionId')}:{row.get('waitingFor')}" if row else ""
-        if quiet is None or quiet < STALL_SECONDS or told.get(name) == key:
+        found = stall(root, name, row) if row else None
+        if not found:
             continue
-        told[name] = key
-        tell_owner(root, f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open session {row['name']} ({str(row.get('sessionId'))[:8]}) with `claude attach {str(row.get('sessionId'))[:8]}` or in claude agents.")
-        sent.append(name)
-    _store(path, {n: k for n, k in told.items() if n in sent or any(k == f"{r.get('sessionId')}:{r.get('waitingFor')}" for r in listing)})
+        key, text = found
+        current[name] = key
+        if told.get(name) != key:
+            tell_owner(root, text)
+            sent.append(name)
+    _store(path, current)
     return sent
 
 
@@ -92,7 +110,7 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     retry_owed(root)
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody
-    if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in RECOVERABLE):
+    if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
         step = watch_step(root) if now != last else {}
         key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
         woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])

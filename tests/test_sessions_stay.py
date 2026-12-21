@@ -126,6 +126,14 @@ class RetireKeeps(unittest.TestCase):
 
 
 class WakeOnce(unittest.TestCase):
+    """The ledger's once-per-reason rule; every live session here is overdue and past its cooldown (test_not_restarted has those)."""
+
+    def setUp(self) -> None:
+        for name, value in (("overdue", "unread too long"), ("cooling", False), ("confirm_gone", True)):
+            patched = fleetpatch.patch(name, return_value=value)
+            patched.__enter__()
+            self.addCleanup(patched.__exit__, None, None, None)
+
     def wake(self, root, keys, *, state="idle", resumed="sent"):
         with fleetpatch.patch("session_state", return_value=state), fleetpatch.patch("wake_command", return_value="true"), \
                 fleetpatch.patch("stop_and_wait", return_value=True) as stop, fleetpatch.patch("resume_with", return_value=resumed) as resume:

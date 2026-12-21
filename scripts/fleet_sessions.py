@@ -17,11 +17,16 @@ from fleet_state import is_cleaned
 
 
 def listed_sessions() -> list[dict]:
+    return listing_or_none() or []
+
+
+def listing_or_none() -> list[dict] | None:
+    """None when claude could not be asked, which proves nothing about any session."""
     try:
         out = subprocess.run(["claude", "agents", "--json", "--all"], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):  # no claude on PATH, or it hangs
-        return []
-    return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else []
+        return None
+    return json.loads(out.stdout) if out.returncode == 0 and out.stdout.strip() else None
 
 
 def session_name(root: Path, name: str) -> str:
@@ -68,10 +73,7 @@ def session_row(root: Path, name: str) -> dict | None:
 STUCK_SECONDS = 600
 
 
-WAKEABLE = ("idle", "stopped")  # broadcasts and the orchestrator nudge never cut off a long silent tool run
-
-
-RECOVERABLE = WAKEABLE + ("stuck",)  # a targeted wake may stop and resume a stuck session
+WAKEABLE = ("idle", "stopped")  # a long silent tool run reads as stuck: no wake cuts it off
 
 
 def jobs_dir() -> Path:
@@ -118,14 +120,23 @@ def stop_named(root: Path, name: str) -> None:
 def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
     """Stop the session's process and wait until it is gone, so a resume continues the same session instead of forking a copy."""
     sid = session_id(root, name)
+    before = session_row(root, name) or {}  # its pid is watched even once the listing stops naming it
     subprocess.run(["claude", "stop", sid[:8]], capture_output=True)  # the CLI takes the short id; the full uuid is silently ignored
     deadline = time.time() + seconds
     while time.time() < deadline:
-        row = session_row(root, name)
-        if row is None or not alive(row):
+        if not alive(before) and confirm_gone(root, name):
             return True
         time.sleep(1)
     return False
+
+
+def confirm_gone(root: Path, name: str) -> bool:
+    """True only when the sessions could be listed and none of them runs a process under this agent's session id."""
+    listing = listing_or_none()
+    if listing is None:
+        return False
+    row = row_of(listing, session_id(root, name, listing))
+    return row is None or not alive(row)
 
 
 def session_cwd(root: Path, name: str, sid: str) -> Path:
@@ -164,18 +175,24 @@ def wake_command(root: Path, name: str, text: str) -> str | None:
     return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
-def wake_now(root: Path, name: str, text: str, keys: list[str] = ()) -> bool:
-    """The reliable wake: never a held agent, never while busy or waiting on a human, once per reason key; stop and wait for
-    the process to die; then resume under the same id."""
-    result = attempt_wake(root, name, text, keys)
-    if result != "repeat":  # the watcher asks again every minute
+def wake_now(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> bool:
+    """The reliable wake: never a held agent or one waiting on a human; a live session is stopped only when overdue or forced;
+    once per reason key, once per cooldown; stop and wait for the process to die; then resume under the same id."""
+    result = attempt_wake(root, name, text, keys, force=force)
+    if result not in QUIET_RESULTS:  # the watcher asks again every minute
         events.wake(root, name, result)
     return result == "sent"
 
 
-def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
-    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, no-command, not-stopped, forked or failed."""
-    import fleet_wakes  # it reads session state from this module
+QUIET_RESULTS = ("repeat", "pending", "live", "cooldown")
+
+
+def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> str:
+    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
+    no-command,
+    not-stopped, unconfirmed, forked or failed."""
+    import fleet_delivery  # both read session state from this module
+    import fleet_wakes
 
     if name in held(root):
         return "held"
@@ -185,20 +202,36 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
         if not mine:
             return "locked"
         state = session_state(root, name)
-        if state in ("busy", "waiting", "absent"):
+        if state in ("waiting", "absent") or (state in ("busy", "stuck") and not force):
             return state
-        if fleet_wakes.spent(root, name, list(keys), state):
+        live = state != "stopped"
+        if live and not force and fleet_wakes.ringing(root, name):
+            return "pending"
+        if not force and fleet_wakes.spent(root, name, list(keys), state):
             return "repeat"
+        why = "forced" if force else f"process gone: {', '.join(keys) or 'asked'}"
+        if live and not force:
+            why = fleet_delivery.overdue(root, name)
+            if not why:
+                return "live"
+        if not force and (live or keys) and fleet_delivery.cooling(root, name):  # a keyless resume is a human's or a rename's
+            return "cooldown"
         command = wake_command(root, name, text)
         if not command:
             return "no-command"
-        if state in ("idle", "stuck"):
+        if live:
             if not stop_and_wait(root, name):
                 return "not-stopped"
             fleet_wakes.record(root, name, list(keys), "stopped")
+        elif not confirm_gone(root, name):
+            return "unconfirmed"
+        fleet_delivery.started(root, name)
         result = resume_with(command)
         if result == "sent":
             fleet_wakes.record(root, name, list(keys), "sent")
+        fleet_delivery.log(root, name, "restart" if live else "resume", result, why)
+        if result == "forked":
+            fleet_delivery.tell_forked(root, name)
         return result
 
 

@@ -42,7 +42,7 @@ class WakeTests(Logged):
     def wake(self, state: str, returncode: int = 0) -> bool:
         ran = subprocess.CompletedProcess("", returncode, "", "")
         with unittest.mock.patch.multiple(fleet_sessions, held=lambda r: set(), session_state=lambda r, n: state,
-                                          wake_command=lambda r, n, t: "true", stop_and_wait=lambda r, n: True), \
+                                          wake_command=lambda r, n, t: "true", stop_and_wait=lambda r, n: True, confirm_gone=lambda r, n: True), \
                 unittest.mock.patch.object(fleet_sessions.subprocess, "run", return_value=ran):
             return fleet_sessions.wake_now(self.root, "api", "Fleet: secret words")
 

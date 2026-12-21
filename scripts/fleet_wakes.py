@@ -104,7 +104,7 @@ def _used(entry: dict | None, state: str) -> bool:
     if entry["how"] == "stopped":
         return state in ("idle", "stuck")
     if entry["how"] == "rung":
-        return time.time() - entry["at"] < RING_GRACE
+        return state != "stopped" and time.time() - entry["at"] < RING_GRACE
     wait = min(RETRY_FIRST * 2 ** (entry.get("tries", 1) - 1), RETRY_CAP)
     return state != "stopped" or time.time() - entry["at"] < wait
 
@@ -113,6 +113,11 @@ def spent(root: Path, name: str, keys: list[str], state: str) -> bool:
     """True when every reason already had its wake; no keys (a human's wake) is never spent."""
     seen = _load(ledger_file(root, name), {})
     return bool(keys) and all(_used(seen.get(k), state) for k in keys)
+
+
+def ringing(root: Path, name: str) -> bool:
+    """A sender was just asked to deliver to this agent: no wake of any key stops it meanwhile."""
+    return any(e["how"] == "rung" and time.time() - e["at"] < RING_GRACE for e in _load(ledger_file(root, name), {}).values())
 
 
 def record(root: Path, name: str, keys: list[str], how: str) -> None:
@@ -141,13 +146,14 @@ def forget(root: Path, name: str) -> None:
     ledger_file(root, name).unlink(missing_ok=True)
 
 
-def ring(root: Path, name: str) -> str | None:
+def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None:
     """The line that asks the calling Claude session to deliver to an idle, live recipient with SendMessage, which starts a turn
-    without stopping it. None when no session is there to send, peers need a yes, or the recipient is not idle."""
+    without stopping it. None when no session is there to send, peers need a yes, the recipient is not idle, or this message had its ring (another
+    would renew the grace for ever)."""
     key = unread_key(root, name)
     if name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
-    if fleet_sessions.session_state(root, name) != "idle":
+    if key in _load(ledger_file(root, name), {}) or fleet_sessions.session_state(root, name, listing) != "idle":
         return None
     record(root, name, [key], "rung")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '

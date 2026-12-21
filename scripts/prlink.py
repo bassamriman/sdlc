@@ -22,13 +22,14 @@ def main() -> int:
         found = PR_URL.search(json.dumps(event.get("tool_response", "")))
         if found:
             st.main(["state.py", "set", "pr_url", found.group(0)])
-            notify.notify(f"pr opened {found.group(0)}")
+            ring: list = []
+            notify.notify(f"pr opened {found.group(0)}", ring)
             try:
                 record.on_pr(found.group(0))
             except Exception:  # telemetry never breaks the PR record
                 pass
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                     "additionalContext": f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending."}}))
+                                                     "additionalContext": "\n".join([f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending.", *ring])}}))
     return 0
 
 
