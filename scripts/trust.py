@@ -95,13 +95,41 @@ def refusal(repo: Path) -> str | None:
 
 
 def fleet_folders(root: Path, fleet: dict) -> list[Path]:
+    """Every folder a launch can depend on, the shared stores included, a store with no working copy yet too."""
     clones = [repo_dir(root, a) for a in fleet["agents"]]
-    return [f for f in [*clones, root / bus.ORCHESTRATOR, shared_dir(root)] if f.is_dir()]
+    stores = sorted((root / ".sdlc" / "repos").glob("*/"))
+    return [f for f in [*clones, root / bus.ORCHESTRATOR, shared_dir(root), *stores] if f.is_dir()]
+
+
+def keyed(root: Path, fleet: dict) -> dict[str, list[str]]:
+    """Each key Claude Code looks up, with the folders of this fleet that hang on it."""
+    found: dict[str, list[str]] = {}
+    for folder in fleet_folders(root, fleet):
+        key = trust_key(folder)
+        users = found.setdefault(key, [])
+        if key != str(folder.resolve()):
+            users.append(str(folder.relative_to(root)))
+    return found
+
+
+def check(root: Path, fleet: dict) -> int:
+    """`trust --check`: one line per key, read only. 0 all trusted, 1 some are not, 2 the file cannot be read."""
+    try:
+        entries = projects().get("projects", {})
+        states = {key: bool(entries.get(key, {}).get(KEY)) for key in keyed(root, fleet)}
+    except (OSError, ValueError, AttributeError) as error:
+        print(f"{config_file()} could not be read ({error}): nothing is known about trust", file=sys.stderr)
+        return 2
+    for key, users in keyed(root, fleet).items():
+        print(f"{'trusted  ' if states[key] else 'untrusted'} {key}" + (f"  (for {', '.join(users)})" if users else ""))
+    return 0 if all(states.values()) else 1
 
 
 def command(root: Path, args: list[str]) -> int:
-    """`trust [--run]`: without --run, list the folders that would be marked and change nothing."""
+    """`trust [--check|--run]`: without --run, list the keys that would be marked and change nothing."""
     fleet = load_fleet(root)
+    if "--check" in args:
+        return check(root, fleet)
     if not allowed(fleet):
         print('the trust gate is off for this fleet ("gates": {"trust": "off"}): trust each folder by running claude in it', file=sys.stderr)
         return 2
@@ -110,7 +138,7 @@ def command(root: Path, args: list[str]) -> int:
         return 2
     folders = fleet_folders(root, fleet)
     if "--run" not in args:
-        print(json.dumps({"would_trust": [str(f) for f in folders], "file": str(config_file())}, indent=2))
+        print(json.dumps({"would_trust": list(keyed(root, fleet)), "file": str(config_file())}, indent=2))
         return 0
     return grant(root, folders)
 
@@ -118,7 +146,7 @@ def command(root: Path, args: list[str]) -> int:
 def grant(root: Path, folders: list[Path]) -> int:
     """Mark the folders, then remember the owner's yes; a file we cannot update records neither."""
     try:
-        marked = mark(folders)
+        marked = list(dict.fromkeys(mark(folders)))
     except (OSError, ValueError) as error:
         print(f"nothing trusted: {config_file()} could not be read or written ({error})", file=sys.stderr)
         return 2

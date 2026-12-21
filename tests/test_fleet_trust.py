@@ -58,7 +58,7 @@ class TrustOnce(Fleet):
         self.init("api")
         code, out = self.quiet("trust")
         self.assertEqual((code, self.trusted()), (0, set()))
-        self.assertIn(str(self.root / "api" / "source"), out)
+        self.assertIn(str(self.root / ".sdlc" / "repos"), out)  # the store is the key, not the working copy
 
     def test_trust_marks_existing_and_later_clones_and_keeps_everything_else(self) -> None:
         self.init("api")
