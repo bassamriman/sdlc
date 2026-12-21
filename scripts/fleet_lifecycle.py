@@ -12,6 +12,7 @@ from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
 from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file, standing_names
+from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
 from fleet_store import clone, is_worktree, remove_workspace
@@ -152,9 +153,12 @@ def backup_work(repo: Path, name: str) -> str | None:
 
 def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     repo, name = repo_dir(root, agent), agent["name"]
-    if session_id(root, name):
-        stop_and_wait(root, name)
-        subprocess.run(["claude", "rm", session_id(root, name)[:8]], capture_output=True)
+    if refused := reset_refusal(root, name):
+        raise SystemExit(f"{refused}; nothing was reset")
+    if sid := session_id(root, name):
+        if not stop_and_wait(root, name):  # before the tree is touched: a session still runs in it
+            raise SystemExit(f"{name}: its process did not stop; nothing was reset")
+        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
     if not repo.exists():
         try:
             clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
@@ -173,11 +177,8 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
 
 
 def relaunch(root: Path, name: str) -> int:
-    """Launch again and record it, so the next orchestrate step does not start a second session."""
-    code = launch(root, [name, "--run"])
-    if code == 0:
-        _store(launched_file(root), sorted(set(_load(launched_file(root), [])) | {name}))
-    return code
+    """Launch again; launch records it, so the next orchestrate step does not start a second session."""
+    return launch(root, [name, "--run"])
 
 
 RENAMED = "Fleet: your session was restarted to restore its name. /sdlc:load, rerun anything that was cut off, then continue your brief."

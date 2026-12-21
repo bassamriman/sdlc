@@ -23,6 +23,12 @@ WATCH_INTERVAL = 60
 STALL_SECONDS = 600
 
 
+STUCK_NOTICE_SECONDS = 3600  # a slow check under load goes silent again and again
+
+
+OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
+
+
 def tell_owner(root: Path, text: str) -> None:
     """Reach the human: a desktop notification where there is one, always the log and the orchestrator's inbox."""
     log = root / bus.ORCHESTRATOR / "stalls.log"
@@ -62,6 +68,8 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
     path = root / bus.ORCHESTRATOR / "stalls.json"
     told = _load(path, {})
     sent, current = [], {}
+    stamps_file = root / bus.ORCHESTRATOR / "stuck_told.json"
+    stamps = _load(stamps_file, {})
     for name in [*active(root), bus.ORCHESTRATOR]:
         row = next((r for r in listing if r.get("name") == session_name(root, name)), None)
         found = stall(root, name, row) if row else None
@@ -69,10 +77,16 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
             continue
         key, text = found
         current[name] = key
+        if told.get(name) != key and time.time() - stamps.get(key, 0) < STUCK_NOTICE_SECONDS:
+            current.pop(name)  # held back, not told: it is due again once the hour has passed
+            continue
         if told.get(name) != key:
+            if key.startswith("stuck:"):
+                stamps[key] = time.time()
             tell_owner(root, text)
             sent.append(name)
     _store(path, current)
+    _store(stamps_file, stamps)
     return sent
 
 
@@ -86,7 +100,7 @@ def watch_signature(root: Path) -> str:
 def watch_step(root: Path) -> dict:
     """One orchestrate step; a failing one is logged, and the orchestrator is still woken to look."""
     try:
-        return orchestrate(root, run=True)
+        return orchestrate(root, run=True, read=False)  # no session sees this step's output, so nothing is marked read
     except Exception:
         log_watch_error(root)
         return {}
@@ -112,6 +126,9 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody
     if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
         step = watch_step(root) if now != last else {}
+        if now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0] and not bus.waking(root, bus.ORCHESTRATOR):  # a merge no message tells of
+            bus.send((root, OUTSIDE), bus.ORCHESTRATOR, "Fleet: a merge or a status changed outside the sessions; run fleet.py orchestrate --run.")
+            unread = bus.unread_count(root, bus.ORCHESTRATOR)
         key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
         woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
         if step.get("epic_done"):

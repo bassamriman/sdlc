@@ -24,7 +24,7 @@ class LaunchKeepsOpenSessions(unittest.TestCase):
 
     def test_launching_runs_nothing_that_stops_or_removes_a_session(self) -> None:
         root = make_root()
-        with unittest.mock.patch.object(fleet.subprocess, "run") as ran:
+        with unittest.mock.patch.object(fleet.subprocess, "run") as ran, fleetpatch.patch("listing_or_none", return_value=[]):
             ran.return_value.returncode = 0
             fleet.launch_new(root, ["api"], run=True)
         words = [" ".join(map(str, c.args[0])) if isinstance(c.args[0], list) else c.args[0] for c in ran.call_args_list]
