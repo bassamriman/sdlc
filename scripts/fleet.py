@@ -24,7 +24,7 @@ from fleet_core import (  # noqa: F401
     shared_flag, waves,
 )
 from fleet_sessions import (  # noqa: F401
-    RECOVERABLE, STUCK_SECONDS, WAKEABLE, alive, is_duplicate, jobs_dir, lacks_job_record, listed_sessions, quiet_seconds, row_of,
+    STUCK_SECONDS, WAKEABLE, alive, is_duplicate, jobs_dir, lacks_job_record, listed_sessions, quiet_seconds, row_of,
     session_cwd, session_flags, session_id, session_name, session_row, session_state, stop_and_wait, wake_command, wake_now,
 )
 from fleet_clean import (  # noqa: F401

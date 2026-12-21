@@ -85,14 +85,14 @@ class StuckBusy(unittest.TestCase):
             self.assertEqual(fleet.wake_active(root, run=True), {"woken": []})
         wake.assert_not_called()
 
-    def test_a_targeted_wake_with_a_reason_reaches_a_stuck_session(self) -> None:
+    def test_a_targeted_reason_leaves_a_stuck_session_alone(self) -> None:
         root = make_root()
         current = {"running": [{"name": "api", "status": "pr-open", "cannot_land_until": []}]}
         with fleetpatch.patch("session_state", return_value="stuck"), \
                 fleetpatch.patch("wake_reasons", return_value=["x"]), \
                 fleetpatch.patch("wake_now", return_value=True) as wake:
-            self.assertEqual(fleet.wake_waiting(root, current, run=True), (["api"], []))
-        wake.assert_called_once()
+            self.assertEqual(fleet.wake_waiting(root, current, run=True), ([], []))
+        wake.assert_not_called()
 
 
 if __name__ == "__main__":

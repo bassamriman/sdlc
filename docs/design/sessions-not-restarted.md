@@ -52,6 +52,22 @@ The watcher never rings: it has no session to send with, and a ring nobody sends
 | a sender that ignores the ring line, with messages arriving under 180 s apart, postpones the restart | `ringing` | deferred: the messages still deliver by hook, inferred |
 | a gate refusal's report rings nobody (it is printed by a denying hook) | `gate_blocked` | deferred: the owner is notified, unread restart covers it, inferred |
 
+## Slice 3: stuck is reported, never stopped
+
+```mermaid
+flowchart TD
+  T[watcher tick] --> S{busy and job record quiet over stuck_seconds?}
+  S -->|yes, first time| O[tell owner: notification, stalls.log, inbox, with the force-restart command]
+  S -->|told already| N[nothing]
+  O --> H[a human or the orchestrator may run wake --force-restart]
+```
+
+| Pitfall | Where | State |
+|---|---|---|
+| a long silent tool run was stopped mid turn | `attempt_wake` | fixed, verified by test |
+| a truly hung session stays until someone acts | `stall` | deferred: the brief asks for that, verified by test |
+
 Changed assertions of replaced behaviour: `test_fleet_wake.py` (a wake no longer stops a stuck session), `test_sessions_stay.py`
 `WakeOnce` and `test_loop_review_fixes.py` (their idle session is now marked overdue). `test_0hermetic.py` puts a failing
 `claude` stub on PATH, so no test reaches the real CLI.
+Slice 3 also: `test_fleet_stall.py` (a silent busy session is now a stall) and `test_fleet_split.py` (`RECOVERABLE` is gone).

@@ -41,7 +41,6 @@ PUBLIC = (
     "session_row",
     "STUCK_SECONDS",
     "WAKEABLE",
-    "RECOVERABLE",
     "jobs_dir",
     "quiet_seconds",
     "session_state",

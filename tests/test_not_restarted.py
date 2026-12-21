@@ -138,6 +138,35 @@ class Rings(unittest.TestCase):
             self.assertIn('sdlc/epic/api', out.getvalue(), command)
 
 
+BUSY = {"sessionId": SID, "id": SID[:8], "name": "sdlc/epic/api", "status": "busy", "pid": 1}
+
+
+class Stuck(unittest.TestCase):
+    def alarms(self, root, row, quiet: float) -> list[str]:
+        with fleetpatch.patch("quiet_seconds", return_value=quiet), fleetpatch.patch("active", return_value=["api"]), \
+                fleetpatch.patch("tell_owner") as told:
+            fleet.stall_alarms(root, [row])
+        return [c.args[1] for c in told.call_args_list]
+
+    def test_the_owner_is_told_once_how_to_stop_a_stuck_session(self) -> None:
+        root = make_root()
+        first = self.alarms(root, BUSY, 700)
+        self.assertEqual(len(first), 1)
+        self.assertIn("fleet.py wake api --force-restart --run", first[0])
+        self.assertEqual(self.alarms(root, BUSY, 800), [])
+        self.assertEqual(self.alarms(root, BUSY, 5), [])
+        self.assertEqual(len(self.alarms(root, BUSY, 700)), 1, "a new silence is told again")
+
+    def test_a_quiet_session_within_the_limit_is_not_stuck(self) -> None:
+        self.assertEqual(self.alarms(make_root(), BUSY, 500), [])
+
+    def test_a_stuck_agent_is_not_reported_as_stalled_or_woken(self) -> None:
+        current = {"running": [{"name": "api", "status": "in-progress", "cannot_land_until": []}]}
+        with fleetpatch.patch("session_state", return_value="stuck"), fleetpatch.patch("wake_now") as woke:
+            self.assertEqual(fleet.wake_waiting(make_root(), current, run=True), ([], []))
+        woke.assert_not_called()
+
+
 class NonMessageReasons(unittest.TestCase):
     def test_a_live_idle_agent_gets_the_reason_on_its_bus_once(self) -> None:
         root = make_root()

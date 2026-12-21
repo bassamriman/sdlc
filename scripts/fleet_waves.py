@@ -21,7 +21,7 @@ from fleet_core import _load, _store, active, launched_file, load_fleet, parked,
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
-from fleet_sessions import RECOVERABLE, WAKEABLE, listed_sessions, session_state, wake_now
+from fleet_sessions import WAKEABLE, listed_sessions, session_state, wake_now
 
 
 LAUNCH_GRACE = 300
@@ -89,14 +89,14 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
-        if entry["status"] == "in-progress" and not reasons and state in RECOVERABLE:
+        if entry["status"] == "in-progress" and not reasons and state in WAKEABLE:
             reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason",
                                   f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
         if run and state == "idle":
             post(root, name, reasons)
-        if reasons and state in RECOVERABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
             woken.append(name)
     for name in (n for n in current.get("done", []) if n not in gone):
         reasons = fleet_wakes.done_reasons(root, name)
@@ -104,7 +104,7 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
         state = session_state(root, name)
         if run and state == "idle":
             post(root, name, reasons)
-        if reasons and state in RECOVERABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
             woken.append(name)
     return woken, stalled
 

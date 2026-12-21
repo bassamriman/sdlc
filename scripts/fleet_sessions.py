@@ -68,10 +68,7 @@ def session_row(root: Path, name: str) -> dict | None:
 STUCK_SECONDS = 600
 
 
-WAKEABLE = ("idle", "stopped")  # broadcasts and the orchestrator nudge never cut off a long silent tool run
-
-
-RECOVERABLE = WAKEABLE + ("stuck",)  # a targeted wake may stop and resume a stuck session
+WAKEABLE = ("idle", "stopped")  # a long silent tool run reads as stuck: no wake cuts it off
 
 
 def jobs_dir() -> Path:
