@@ -254,7 +254,7 @@ def launch(root: Path, args: list[str]) -> int:
     else:
         agent = next(a for a in fleet["agents"] if a["name"] == args[0])
         command = launch_command(root, agent, fleet)
-        untrusted = "--run" in args and trust.refusal(repo_dir(root, agent))
+        untrusted = "--run" in args and trust.refusal(root, repo_dir(root, agent))
         if untrusted:
             print(f"{args[0]} {untrusted}", file=sys.stderr)
             return 3

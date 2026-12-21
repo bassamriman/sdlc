@@ -85,13 +85,18 @@ def mark_new(root: Path, fleet: dict, folder: Path) -> None:
             print(f"sdlc: {folder} not marked trusted, {config_file()} could not be updated ({error})", file=sys.stderr)
 
 
-def refusal(repo: Path) -> str | None:
-    """Why launching here would die, and both ways out; None when Claude Code already trusts the folder."""
+def refusal(root: Path, repo: Path) -> str | None:
+    """Why launching here would die, naming the folder Claude Code looks up (a worktree's store), and the one way out;
+    None when it is already trusted."""
     if not (repo / ".git").exists() or is_trusted(repo):
         return None
-    return (f"not launched: {repo} is not a trusted folder, and claude --bg refuses one. Trust the fleet once: "
-            f"python3 {Path(__file__).with_name('fleet.py')} trust --run (the owner, from the fleet root); "
-            f"or this folder only: cd {shlex.quote(str(repo))} && claude")
+    folder = trust_key(repo)
+    if allowed(load_fleet(root)):
+        fix = (f"The owner trusts the whole fleet once, from their own shell: cd {shlex.quote(str(root))} && "
+               f"python3 {shlex.quote(str(Path(__file__).with_name('fleet.py')))} trust --run")
+    else:
+        fix = f"The trust gate is off, so the owner trusts this folder by hand: cd {shlex.quote(folder)} && claude"
+    return f"not launched: {folder} is not a trusted folder, and claude --bg refuses one. {fix}"
 
 
 def fleet_folders(root: Path, fleet: dict) -> list[Path]:

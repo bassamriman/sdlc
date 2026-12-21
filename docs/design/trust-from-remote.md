@@ -18,6 +18,18 @@ Read only, allowed from any session. One line per key with the folders that hang
 2 the trust file cannot be read (nothing is claimed then). `fleet.py trust` lists the same keys, including stores with
 no working copy yet, and `--run` marks them.
 
+## Refused launch
+```mermaid
+sequenceDiagram
+  participant O as orchestrate
+  participant T as trust.py
+  participant H as owner
+  O->>T: refusal(root, agent repo)
+  T-->>O: "not launched: <store>" + one fleet command
+  O->>H: once per folder, naming the agents on it
+  O-->>O: untrusted = {agent: folder}
+```
+
 ## Who may say yes (research, 2026-12-21, code.claude.com/docs)
 
 Question: does a channel carry an answer that only the human can give, in `auto` or `dontAsk`, remote control included?

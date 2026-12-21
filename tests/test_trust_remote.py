@@ -1,16 +1,23 @@
 """Trust seen and fixed from a phone: the keys Claude Code looks up, listed and checked without writing. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import io
 import json
 import os
+import shlex
 import unittest
 import unittest.mock
+from contextlib import redirect_stderr
 
+# isort: off
+import fleetpatch  # puts scripts/ on the path
+from test_fleet_trust import Fleet
+import fleet
 import fleet_store
 import guard
 import isolate
 import trust
-from test_fleet_trust import Fleet
+# isort: on
 
 
 class Check(Fleet):
@@ -70,6 +77,41 @@ class Check(Fleet):
         command = "python3 /p/scripts/fleet.py trust --check"
         self.assertIsNone(guard.fleet_gate(command))
         self.assertFalse(isolate.grants_trust(command, os.getcwd()))
+
+class Refused(Fleet):
+    def store(self) -> str:
+        return str(fleet_store.store_dir(self.root, {"path": str(self.source)}).resolve())
+
+    def fix(self) -> str:
+        return f"cd {shlex.quote(str(self.root))} && python3 "
+
+    def test_launch_names_the_store_and_one_command(self) -> None:
+        self.init("api")
+        with fleetpatch.patch("session_flags", return_value=""):
+            code, out = self.quiet("launch", "api", "--run")
+        self.assertEqual(code, 3)
+        for part in (f"not launched: {self.store()} is not a trusted folder", self.fix(), "fleet.py trust --run"):
+            self.assertIn(part, out)
+        self.assertNotIn("&& claude", out)
+
+    def test_one_store_is_said_to_the_owner_once_and_reported_with_its_folder(self) -> None:
+        self.init("api", "web")
+        with fleetpatch.patch("tell_owner") as told, fleetpatch.patch("start_watch"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                redirect_stderr(io.StringIO()):
+            first = fleet.orchestrate(self.root, run=True)
+            again = fleet.orchestrate(self.root, run=True)
+        self.assertEqual(first["untrusted"], {"api": self.store(), "web": self.store()})
+        self.assertEqual(again["untrusted"], first["untrusted"])
+        self.assertEqual(told.call_count, 1)
+        self.assertIn(self.store(), told.call_args[0][1])
+        self.assertIn("api, web", told.call_args[0][1])
+
+    def test_with_the_trust_gate_off_the_command_is_for_that_folder(self) -> None:
+        self.init("api", gates={"trust": "off"})
+        with fleetpatch.patch("session_flags", return_value=""):
+            out = self.quiet("launch", "api", "--run")[1]
+        self.assertIn(f"cd {shlex.quote(self.store())} && claude", out)
+        self.assertNotIn("trust --run", out)
 
 
 if __name__ == "__main__":
