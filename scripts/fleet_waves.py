@@ -70,7 +70,7 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
     name, reasons = entry["name"], []
-    if bus.unread_count(root, name):
+    if fleet_wakes.unread_key(root, name):
         reasons.append(Reason("you have unread fleet messages", fleet_wakes.unread_key(root, name)))
     gate = entry.get("gate")
     if gate and gates.current_of(load_fleet(root))[gate] == "auto":
@@ -121,16 +121,17 @@ def base_sha(root: Path, fleet: dict) -> str | None:
 
 
 def base_moved(root: Path, fleet: dict, *, run: bool) -> str | None:
-    """When the base advanced (a PR merged), tell every agent to rebase and re-evaluate, and wake the idle ones."""
+    """When the base advanced (a PR merged), tell every agent without waking any: each reads it at its next command or turn
+    end. Only an open PR that lacks the new base is woken, by order_rebase."""
     marker, now = root / bus.ORCHESTRATOR / "base.sha", base_sha(root, fleet)
     before = marker.read_text().strip() if marker.exists() else None
     if now is None or now == before:
         return None
     marker.parent.mkdir(exist_ok=True)
     marker.write_text(now)
-    if before is not None:
-        fanout(root, f"base {fleet.get('base', 'main')} moved to {now[:12]}: /sdlc:load (your PR may be merged), then /sdlc:rebase, "
-                     "/sdlc:check, and re-read your brief against what landed; /sdlc:save.", run=run)
+    if before is not None and run:
+        bus.send((root, bus.ORCHESTRATOR), "all", f"base {fleet.get('base', 'main')} moved to {now[:12]}: /sdlc:load (your PR may be merged), "
+                 "then /sdlc:rebase, /sdlc:check, and re-read your brief against what landed; /sdlc:save.", quiet=True)
     return now
 
 

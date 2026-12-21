@@ -20,7 +20,7 @@ RESTART_COOLDOWN_SECONDS = 900
 def overdue(root: Path, name: str) -> str | None:
     """Why a live idle session may be restarted, else None: its oldest unread message and its job record are both older than
     `unread_restart_seconds`. No job record proves nothing, so it restarts nothing."""
-    waiting = [r for r in bus.pending(root, name) if not r.get("quiet")]
+    waiting = bus.waking(root, name)
     if not waiting:
         return None
     age = time.time() - dt.datetime.fromisoformat(waiting[0]["ts"]).timestamp()

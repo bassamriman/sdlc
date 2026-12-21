@@ -67,6 +67,26 @@ flowchart TD
 | a long silent tool run was stopped mid turn | `attempt_wake` | fixed, verified by test |
 | a truly hung session stays until someone acts | `stall` | deferred: the brief asks for that, verified by test |
 
+## Slice 4: a moved base wakes only who must act
+
+```mermaid
+sequenceDiagram
+  participant O as orchestrate step
+  participant B as bus
+  participant A as every other agent
+  participant P as pr-open agent lacking the base
+  O->>B: "base moved" to all, quiet
+  Note over A: read at its next command or turn end, no wake, no restart
+  O->>P: its own waking message (behind_base)
+```
+
+A quiet message is unread like any other; it only never counts as a reason to wake, ring or restart.
+
+| Pitfall | Where | State |
+|---|---|---|
+| every merge restarted each idle agent | `base_moved` | fixed, verified by test |
+| an in-progress agent that is idle hears of the move only at its next turn | `base_moved` | deferred: it reads it before doing anything else, inferred |
+
 Changed assertions of replaced behaviour: `test_fleet_wake.py` (a wake no longer stops a stuck session), `test_sessions_stay.py`
 `WakeOnce` and `test_loop_review_fixes.py` (their idle session is now marked overdue). `test_0hermetic.py` puts a failing
 `claude` stub on PATH, so no test reaches the real CLI.

@@ -26,11 +26,13 @@ def outbox(root: Path, name: str) -> Path:
     return root / name / "outbox.jsonl"
 
 
-def send(who: tuple[Path, str], to: str, text: str) -> dict:
+def send(who: tuple[Path, str], to: str, text: str, *, quiet: bool = False) -> dict:
     root, me = who
     path = outbox(root, me)
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {"ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="microseconds"), "from": me, "to": to, "text": text}
+    if quiet:
+        record["quiet"] = True  # delivered like any other, but never a reason to wake or restart its reader
     with path.open("a") as f:
         f.write(json.dumps(record) + "\n")
     return record
@@ -76,8 +78,12 @@ def unread_count(root: Path, me: str) -> int:
     return len(pending(root, me))
 
 
+def waking(root: Path, me: str) -> list[dict]:
+    return [r for r in pending(root, me) if not r.get("quiet")]
+
+
 def newest_unread(root: Path, me: str) -> str:
-    rows = pending(root, me)
+    rows = waking(root, me)
     return rows[-1]["ts"] if rows else ""
 
 

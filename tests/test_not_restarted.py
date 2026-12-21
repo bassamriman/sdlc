@@ -167,6 +167,29 @@ class Stuck(unittest.TestCase):
         woke.assert_not_called()
 
 
+class BaseMoved(unittest.TestCase):
+    def moved(self):
+        root = make_root()
+        (root / bus.ORCHESTRATOR).mkdir(exist_ok=True)
+        (root / bus.ORCHESTRATOR / "base.sha").write_text("a" * 40)
+        with fleetpatch.patch("base_sha", return_value="b" * 40), fleetpatch.patch("session_state", return_value="idle"), \
+                fleetpatch.patch("wake_now") as woke:
+            fleet.base_moved(root, fleet.load_fleet(root), run=True)
+        return root, woke
+
+    def test_the_broadcast_wakes_and_restarts_nobody(self) -> None:
+        root, woke = self.moved()
+        woke.assert_not_called()
+        self.assertIsNone(fleet_wakes.unread_key(root, "api"))
+        with later(5000):
+            self.assertEqual(wake(root, ["deps:x"]), ("live", 0, 0))
+
+    def test_it_is_still_unread_and_reaches_the_agent_by_its_hooks(self) -> None:
+        root = self.moved()[0]
+        self.assertIn("moved to", bus.pending(root, "api")[0]["text"])
+        self.assertIn("moved to", bus.inbox(root, "api")[0]["text"])
+
+
 class NonMessageReasons(unittest.TestCase):
     def test_a_live_idle_agent_gets_the_reason_on_its_bus_once(self) -> None:
         root = make_root()
