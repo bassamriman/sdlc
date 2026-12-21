@@ -59,24 +59,23 @@ class StuckBusy(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"SDLC_JOBS_DIR": tempfile.mkdtemp()}):
             self.assertEqual(fleet.session_state(root, "api", [busy_row()]), "busy")
 
-    def test_wake_stops_waits_and_resumes_a_stuck_session(self) -> None:
+    def stuck_wake(self, **kwargs):
         root = make_root()
         with fleetpatch.patch("session_state", return_value="stuck"), \
-                fleetpatch.patch("wake_command", return_value="true"), \
-                fleetpatch.patch("stop_and_wait", return_value=True) as stop, \
+                fleetpatch.patch("wake_command", return_value="true"), fleetpatch.patch("confirm_gone", return_value=True), \
+                fleetpatch.patch("stop_and_wait", return_value=kwargs.pop("stops", True)) as stop, \
                 unittest.mock.patch.object(fleet.subprocess, "run") as ran:
             ran.return_value.returncode, ran.return_value.stdout, ran.return_value.stderr = 0, "", ""
-            self.assertTrue(fleet.wake_now(root, "api", "go"))
-        stop.assert_called_once()
+            return fleet.wake_now(root, "api", "go", **kwargs), stop.call_count, ran.call_count
+
+    def test_a_stuck_session_is_never_stopped_by_a_wake(self) -> None:
+        self.assertEqual(self.stuck_wake(), (False, 0, 0))
+
+    def test_force_restart_stops_waits_and_resumes_a_stuck_session(self) -> None:
+        self.assertEqual(self.stuck_wake(force=True), (True, 1, 1))
 
     def test_a_stuck_session_that_will_not_stop_is_not_resumed(self) -> None:
-        root = make_root()
-        with fleetpatch.patch("session_state", return_value="stuck"), \
-                fleetpatch.patch("wake_command", return_value="true"), \
-                fleetpatch.patch("stop_and_wait", return_value=False), \
-                unittest.mock.patch.object(fleet.subprocess, "run") as ran:
-            self.assertFalse(fleet.wake_now(root, "api", "go"))
-        ran.assert_not_called()
+        self.assertEqual(self.stuck_wake(force=True, stops=False), (False, 1, 0))
 
     def test_broadcast_wake_leaves_a_stuck_session_alone(self) -> None:
         root = make_root()

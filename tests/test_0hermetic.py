@@ -17,6 +17,12 @@ REAL_HOME = os.environ.get("HOME", "")
 SANDBOX = tempfile.mkdtemp(prefix="sdlc-test-home-")
 os.environ["HOME"] = SANDBOX
 atexit.register(shutil.rmtree, SANDBOX, True)
+# nor the real claude CLI: whatever a test forgets to patch reaches a stub that fails
+STUBS = Path(SANDBOX) / "stubs"
+STUBS.mkdir()
+(STUBS / "claude").write_text("#!/bin/sh\nexit 1\n")
+(STUBS / "claude").chmod(0o755)
+os.environ["PATH"] = f"{STUBS}{os.pathsep}{os.environ.get('PATH', '')}"
 
 
 class Hermetic(unittest.TestCase):

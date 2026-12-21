@@ -164,18 +164,23 @@ def wake_command(root: Path, name: str, text: str) -> str | None:
     return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
-def wake_now(root: Path, name: str, text: str, keys: list[str] = ()) -> bool:
-    """The reliable wake: never a held agent, never while busy or waiting on a human, once per reason key; stop and wait for
-    the process to die; then resume under the same id."""
-    result = attempt_wake(root, name, text, keys)
-    if result != "repeat":  # the watcher asks again every minute
+def wake_now(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> bool:
+    """The reliable wake: never a held agent or one waiting on a human; a live session is stopped only when overdue or forced;
+    once per reason key, once per cooldown; stop and wait for the process to die; then resume under the same id."""
+    result = attempt_wake(root, name, text, keys, force)
+    if result not in QUIET_RESULTS:  # the watcher asks again every minute
         events.wake(root, name, result)
     return result == "sent"
 
 
-def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
-    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, no-command, not-stopped, forked or failed."""
-    import fleet_wakes  # it reads session state from this module
+QUIET_RESULTS = ("repeat", "live", "cooldown")
+
+
+def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> str:
+    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, live, cooldown, no-command,
+    not-stopped, forked or failed."""
+    import fleet_delivery  # both read session state from this module
+    import fleet_wakes
 
     if name in held(root):
         return "held"
@@ -185,20 +190,30 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = ()) -> str:
         if not mine:
             return "locked"
         state = session_state(root, name)
-        if state in ("busy", "waiting", "absent"):
+        if state in ("waiting", "absent") or (state in ("busy", "stuck") and not force):
             return state
-        if fleet_wakes.spent(root, name, list(keys), state):
+        live = state != "stopped"
+        if not force and fleet_wakes.spent(root, name, list(keys), state):
             return "repeat"
+        why = "forced" if force else f"process gone: {', '.join(keys) or 'asked'}"
+        if live and not force:
+            why = fleet_delivery.overdue(root, name)
+            if not why:
+                return "live"
+        if not force and (live or keys) and fleet_delivery.cooling(root, name):  # a keyless resume is a human's or a rename's
+            return "cooldown"
         command = wake_command(root, name, text)
         if not command:
             return "no-command"
-        if state in ("idle", "stuck"):
+        if live:
             if not stop_and_wait(root, name):
                 return "not-stopped"
             fleet_wakes.record(root, name, list(keys), "stopped")
+        fleet_delivery.started(root, name)
         result = resume_with(command)
         if result == "sent":
             fleet_wakes.record(root, name, list(keys), "sent")
+        fleet_delivery.log(root, name, "restart" if live else "resume", result, why)
         return result
 
 

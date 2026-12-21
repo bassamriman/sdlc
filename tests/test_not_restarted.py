@@ -1,0 +1,139 @@
+"""A live fleet session is never restarted just to deliver a message. Run: python3 -m unittest discover -s tests."""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import bus
+import fleet_sessions
+import fleet_wakes
+import fleetpatch
+from test_fleet_slices import fleet, make_root
+
+SID = "cccccccc-1111-2222-3333-444444444444"
+
+
+def setUpModule() -> None:
+    scratch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": tempfile.mkdtemp()})
+    scratch.start()
+    unittest.addModuleCleanup(scratch.stop)
+
+
+def later(seconds: float):
+    return unittest.mock.patch.object(fleet_wakes.time, "time", return_value=fleet_wakes.time.time() + seconds)
+
+
+def said(root: Path, text: str = "hi", to: str = "api") -> str:
+    bus.send((root, bus.ORCHESTRATOR), to, text)
+    return str(fleet_wakes.unread_key(root, to))
+
+
+def wake(root: Path, keys=(), *, state: str = "idle", quiet: float | None = 10_000, **kwargs):
+    """(result, stops, resumes) of one attempt against a session in `state` whose job record is `quiet` seconds old."""
+    with fleetpatch.patch("session_state", return_value=state), fleetpatch.patch("wake_command", return_value="true"), \
+            fleetpatch.patch("session_row", return_value={"sessionId": SID}), fleetpatch.patch("quiet_seconds", return_value=quiet), \
+            fleetpatch.patch("confirm_gone", return_value=True), \
+            fleetpatch.patch("stop_and_wait", return_value=True) as stop, fleetpatch.patch("resume_with", return_value="sent") as resume:
+        result = fleet_sessions.attempt_wake(root, "api", "go", list(keys), **kwargs)
+    return result, stop.call_count, resume.call_count
+
+
+class LiveSessionsStayUp(unittest.TestCase):
+    def test_a_fresh_message_never_stops_an_idle_session(self) -> None:
+        root = make_root()
+        self.assertEqual(wake(root, [said(root)]), ("live", 0, 0))
+
+    def test_a_message_unread_past_the_limit_with_the_session_idle_all_along_restarts_it(self) -> None:
+        root = make_root()
+        key = said(root)
+        with later(901):
+            self.assertEqual(wake(root, [key]), ("sent", 1, 1))
+        log = (root / "orchestrator" / "restarts.log").read_text()
+        self.assertIn("api restart sent: unread 901s", log)
+
+    def test_a_session_that_was_active_lately_or_has_no_job_record_is_left_alone(self) -> None:
+        root = make_root()
+        key = said(root)
+        with later(901):
+            self.assertEqual((wake(root, [key], quiet=60)[0], wake(root, [key], quiet=None)[0]), ("live", "live"))
+
+    def test_a_reason_that_is_no_message_never_stops_a_live_session(self) -> None:
+        root = make_root()
+        self.assertEqual(wake(root, ["deps:x"]), ("live", 0, 0))
+
+    def test_one_restart_per_cooldown(self) -> None:
+        root = make_root()
+        said(root, "one")
+        with later(901):
+            self.assertEqual(wake(root, ["unread:1"]), ("sent", 1, 1))
+        with later(1700):
+            self.assertEqual(wake(root, ["unread:2"]), ("cooldown", 0, 0))
+        with later(1900):
+            self.assertEqual(wake(root, ["unread:2"]), ("sent", 1, 1))
+
+    def test_a_process_that_is_gone_is_resumed_at_once(self) -> None:
+        root = make_root()
+        self.assertEqual(wake(root, [said(root)], state="stopped"), ("sent", 0, 1))
+
+    def test_a_gone_process_is_resumed_without_an_unread_wait_once_per_cooldown(self) -> None:
+        root = make_root()
+        self.assertEqual(wake(root, ["deps:x"], state="stopped"), ("sent", 0, 1))
+        with later(600):
+            self.assertEqual(wake(root, ["landed:y"], state="stopped"), ("cooldown", 0, 0))
+        with later(901):
+            self.assertEqual(wake(root, ["landed:y"], state="stopped"), ("sent", 0, 1))
+
+    def test_force_restart_stops_a_busy_session_but_never_one_waiting_on_a_human(self) -> None:
+        root = make_root()
+        self.assertEqual(wake(root, state="busy", force=True), ("sent", 1, 1))
+        self.assertEqual(wake(root, state="waiting", force=True), ("waiting", 0, 0))
+
+
+class NonMessageReasons(unittest.TestCase):
+    def test_a_live_idle_agent_gets_the_reason_on_its_bus_once(self) -> None:
+        root = make_root()
+        current = {"running": [{"name": "api", "status": "in-progress", "cannot_land_until": []}]}
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now", return_value=False):
+            fleet.wake_waiting(root, current, run=True)
+            bus.inbox(root, "api")
+            fleet.wake_waiting(root, current, run=True)
+        self.assertEqual([r["text"].count("stopped with") for r in bus.all_messages(root)], [1])
+
+
+class ManualWake(unittest.TestCase):
+    def run_wake(self, root, *args, state="idle", env=None):
+        out = io.StringIO()
+        with fleetpatch.patch("session_state", return_value=state), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("sync"), fleetpatch.patch("wake_now", return_value=True) as woke, \
+                unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "", **(env or {})}), contextlib.redirect_stdout(out):
+            code = fleet.wake(root, list(args))
+        return code, out.getvalue(), woke
+
+    def test_the_text_for_a_live_session_is_posted_not_lost(self) -> None:
+        root = make_root()
+        code = self.run_wake(root, "api", "rebase now", "--run")[0]
+        self.assertEqual((code, [r["text"] for r in bus.pending(root, "api")]), (0, ["rebase now"]))
+        self.assertEqual(self.run_wake(root, "orchestrator", "look", "--run")[0], 0)
+        self.assertEqual([r["text"] for r in bus.pending(root, "orchestrator")], ["look"])
+
+    def test_force_restart_of_a_gone_process_is_refused(self) -> None:
+        code, out, woke = self.run_wake(make_root(), "api", "--force-restart", "--run", state="stopped")
+        self.assertEqual((code, woke.call_count), (2, 0))
+        self.assertIn("no process", out)
+
+    def test_force_restart_is_the_orchestrators_or_a_humans(self) -> None:
+        root = make_root()
+        woke = self.run_wake(root, "api", "--force-restart", "--run", state="busy")[2]
+        self.assertTrue(woke.call_args.kwargs["force"])
+        code, out, woke = self.run_wake(root, "api", "--force-restart", "--run", env={"SDLC_AGENT_NAME": "web"})
+        self.assertEqual((code, woke.call_count), (2, 0))
+        self.assertIn("orchestrator", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
