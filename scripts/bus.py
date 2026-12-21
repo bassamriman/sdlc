@@ -163,7 +163,8 @@ def ring_recipient(root: Path, me: str, to: str) -> None:
         import fleet_wakes
 
         if to == "all":
-            print(*fleet_delivery.ring_all(root, me), sep="\n")
+            if lines := fleet_delivery.ring_all(root, me):
+                print("\n".join(lines))
             return
 
         if fleet_state.is_cleaned(root, to):

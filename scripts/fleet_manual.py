@@ -26,8 +26,12 @@ def force_refusal(root: Path, name: str) -> str | None:
 
 
 def post_text(root: Path, name: str, text: str) -> None:
-    """What was typed for a live session goes on the bus. The orchestrator never reads its own outbox, so its text is the owner's."""
-    bus.send((root, "owner" if name == bus.ORCHESTRATOR else bus.ORCHESTRATOR), name, text)
+    """What was typed for a live session goes on the bus, under an agent's own name when an agent typed it. The orchestrator
+    never reads its own outbox, so what a human or the orchestrator types to it is the owner's."""
+    typed_by = os.environ.get("SDLC_AGENT_NAME")
+    if typed_by in (None, "", bus.ORCHESTRATOR):
+        typed_by = "owner" if name == bus.ORCHESTRATOR else bus.ORCHESTRATOR
+    bus.send((root, typed_by), name, text)
 
 
 def wake_unread(root: Path, name: str, text: str) -> bool:

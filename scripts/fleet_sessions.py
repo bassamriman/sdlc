@@ -132,8 +132,8 @@ def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
 
 def confirm_gone(root: Path, name: str) -> bool:
     """True only when the sessions could be listed and none of them runs a process under this agent's session id."""
-    listing = listed_sessions()
-    if not listing and listing_or_none() is None:
+    listing = listed_sessions() or listing_or_none()
+    if listing is None:
         return False
     row = row_of(listing, session_id(root, name, listing))
     return row is None or not alive(row)
@@ -175,10 +175,10 @@ def wake_command(root: Path, name: str, text: str) -> str | None:
     return f"cd {shlex.quote(str(session_cwd(root, name, sid)))} && {prefix}claude --resume {sid} --bg{flags} {shlex.quote(text)}"
 
 
-def wake_now(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> bool:
+def wake_now(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> bool:
     """The reliable wake: never a held agent or one waiting on a human; a live session is stopped only when overdue or forced;
     once per reason key, once per cooldown; stop and wait for the process to die; then resume under the same id."""
-    result = attempt_wake(root, name, text, keys, force)
+    result = attempt_wake(root, name, text, keys, force=force)
     if result not in QUIET_RESULTS:  # the watcher asks again every minute
         events.wake(root, name, result)
     return result == "sent"
@@ -187,7 +187,7 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = (), force: bool
 QUIET_RESULTS = ("repeat", "pending", "live", "cooldown")
 
 
-def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), force: bool = False) -> str:
+def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> str:
     """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
     no-command,
     not-stopped, unconfirmed, forked or failed."""

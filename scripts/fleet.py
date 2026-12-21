@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json

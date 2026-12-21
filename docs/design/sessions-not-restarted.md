@@ -111,7 +111,23 @@ sequenceDiagram
 | the listing dropped the pid before the process exited | `stop_and_wait` | fixed, verified by test |
 | a live process the listing never names with a pid cannot be seen | `confirm_gone` | deferred: the fork is then discarded and reported, inferred |
 
+## Slice 6: the reference says it
+
+`skills/fleet/references/fleet.md` (Wakes lines), the orchestrate skill (run the delivery lines `send` and `orchestrate`
+print), README, `fleet.py` usage and CHANGELOG.
+
 Changed assertions of replaced behaviour: `test_fleet_wake.py` (a wake no longer stops a stuck session), `test_sessions_stay.py`
 `WakeOnce` and `test_loop_review_fixes.py` (their idle session is now marked overdue). `test_0hermetic.py` puts a failing
 `claude` stub on PATH, so no test reaches the real CLI.
 Slice 3 also: `test_fleet_stall.py` (a silent busy session is now a stall) and `test_fleet_split.py` (`RECOVERABLE` is gone).
+
+## Review fixes
+
+| Pitfall | Where | State |
+|---|---|---|
+| a lone run of the new tests could reach the real claude CLI | `tests/test_not_restarted.py` | fixed, verified |
+| `force` was a positional boolean | `wake_now`, `attempt_wake` | fixed (keyword-only) |
+| an empty listing was asked for twice per poll | `confirm_gone` | fixed, verified by test |
+| an agent's typed wake text was posted as the orchestrator's or the owner's | `post_text` | fixed, verified by test |
+| `env -u SDLC_AGENT_NAME` gets past the `--force-restart` refusal | `force_refusal`, `isolate.py OVERRIDES` | deferred: that variable is self-declared everywhere, `wake` by an agent is never auto-allowed, inferred |
+| `state.py status` starts the detached wake before it records its ring | `state.py` | deferred: the wake stops nothing that is not already overdue, inferred |

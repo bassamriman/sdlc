@@ -4,6 +4,9 @@ Newest first. A PR that changes the plugin bumps `version` in `.claude-plugin/pl
 
 ## 0.4.0
 
+- A live fleet session is no longer restarted to deliver a message: senders ring it with `SendMessage`, its hooks deliver, and a stop needs a message unread for `unread_restart_seconds` while idle, once per `restart_cooldown_seconds`, logged in `orchestrator/restarts.log`.
+- A stuck session is reported to the owner, not stopped; `fleet.py wake <agent> --force-restart --run` stops it.
+- A moved base wakes only open PRs that lack it; no resume runs unless the old process is confirmed gone.
 - Standing agents, step 1: a `standing` array in `fleet.json` polls a jsonl file or a read-only Postgres select, dedupes against a ledger and open PRs, and starts one locked-down triage session that writes a digest and proposals, never code. `fleet.py standing [status|once|run|plist]`; `pause` or a stop file is the kill switch. They never count toward the epic.
 - A fleet agent can push only its own branch to its publish remote: any other target, a bare `git push` included, is denied.
 - `merge_by` in fleet.json (`orchestrator` or `agent`): an agent's `gh pr merge` is denied unless it says `agent`. Unset means `orchestrator` when the fleet has one.

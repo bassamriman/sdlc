@@ -10,6 +10,7 @@ import unittest.mock
 from pathlib import Path
 
 # isort: off
+import test_0hermetic  # noqa: F401  (a lone run of this module must not reach the real claude CLI)
 from test_fleet_slices import fleet, make_root  # first: it puts scripts/ on the path
 
 import bus
@@ -253,6 +254,11 @@ class ManualWake(unittest.TestCase):
         self.assertEqual((code, [r["text"] for r in bus.pending(root, "api")]), (0, ["rebase now"]))
         self.assertEqual(self.run_wake(root, "orchestrator", "look", "--run")[0], 0)
         self.assertEqual([r["text"] for r in bus.pending(root, "orchestrator")], ["look"])
+
+    def test_an_agents_typed_text_is_posted_under_its_own_name(self) -> None:
+        root = make_root()
+        self.run_wake(root, "api", "merge it", "--run", env={"SDLC_AGENT_NAME": "web"})
+        self.assertEqual([r["from"] for r in bus.pending(root, "api")], ["web"])
 
     def test_force_restart_of_a_gone_process_is_refused(self) -> None:
         code, out, woke = self.run_wake(make_root(), "api", "--force-restart", "--run", state="stopped")
