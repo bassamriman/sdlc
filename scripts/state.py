@@ -55,6 +55,12 @@ def one_group(pattern: object) -> bool:
         return False
 
 
+def time_limits(value: object) -> bool:
+    """timeout_s: one positive number of seconds, or an object from step name to one."""
+    limits = value.values() if isinstance(value, dict) else [value]
+    return all(type(v) in (int, float) and 0 < v < float("inf") for v in limits)
+
+
 def definition(r: Path) -> dict | str:
     """The check definition, or the line to print when it cannot be used."""
     target = definition_file(r)
@@ -68,7 +74,11 @@ def definition(r: Path) -> dict | str:
         return f"malformed {name} ({exc}): {fix}"
     shaped = isinstance(found, dict) and isinstance(found.get("check", []), list) and all(isinstance(found.get(k, {}), dict) for k in ("commands", "ratchet", "count"))
     shaped = shaped and isinstance(found.get("unavailable", {}), dict) and all(one_group(p) for p in found.get("count", {}).values())
-    return found if shaped else f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"
+    if not shaped:
+        return f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"
+    if not time_limits(found.get("timeout_s", 1)):
+        return f"malformed {name} (timeout_s is a positive number of seconds, or an object from step name to one): {fix}"
+    return found
 
 
 DEFINING = ("check", "commands", "ratchet", "count", "budgets", "perf_timeout_s", "mode", "unavailable")  # the keys that change what "green" means

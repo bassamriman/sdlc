@@ -6,7 +6,6 @@ import contextlib
 import fcntl
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -19,6 +18,7 @@ import state as st
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
 NOT_STARTED = (126, 127)  # the shell could not execute the command
+TIMEOUT_S = 1800  # a step's limit when the definition has no timeout_s
 # tests that never loaded did not run, so their count says nothing about the ratchet
 NOT_RUN = re.compile(r"^(?:!+ Interrupted:|ImportError: Failed to import test module|ImportError while importing test module)", re.MULTILINE)  # the runner's own lines, not quoted source
 # how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
@@ -42,11 +42,19 @@ def findings(text: str, pattern: str | None) -> int | None:
     return sum(map(int, re.findall(number, line)))
 
 
-def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, int | None]:
+def time_limit(stack: dict, name: str) -> float:
+    value = stack.get("timeout_s", TIMEOUT_S)
+    return value.get(name, TIMEOUT_S) if isinstance(value, dict) else value
+
+
+def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIMEOUT_S) -> tuple[str, str, int | None]:
     """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
-    out = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
-    text = (out.stdout + out.stderr).strip()
+    partial: list = []
+    out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s")
+    text = ("".join(partial) if out is None else out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
+    if out is None:  # no result is never missing and never ratcheted
+        return "fail", f"{tail}\n{why}".lstrip(), None
     if out.returncode == 0:
         return "pass", tail, None
     if out.returncode in NOT_STARTED:
@@ -55,9 +63,9 @@ def measure(command: str, cwd, pattern: str | None = None) -> tuple[str, str, in
     return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
 
 
-def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None) -> tuple[str, str]:
+def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None, timeout: float = TIMEOUT_S) -> tuple[str, str]:
     """measure, held to the ratchet: ratchet means red with no more findings than recorded."""
-    verdict, tail, count = measure(command, cwd, pattern)
+    verdict, tail, count = measure(command, cwd, pattern, timeout)
     if verdict == "fail" and ratchet is not None and count is not None:
         if count <= ratchet:
             return "ratchet", f"{count} of at most {ratchet}"
@@ -72,7 +80,7 @@ def definition_hash(stack: dict) -> str:
 
 def run_one(name: str, stack: dict, root) -> str:
     command = stack["commands"][name]
-    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name))
+    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name), time_limit(stack, name))
     if verdict == "ratchet":
         print(f"RATCHET {name}: {shown}: {command}")
         return verdict

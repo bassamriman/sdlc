@@ -97,24 +97,29 @@ def kill_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def bounded(command: str, cwd, timeout: object) -> tuple[subprocess.CompletedProcess | None, str]:
+def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s") -> tuple[subprocess.CompletedProcess | None, str]:
     """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
-    hang the caller; the command leads its own process group, which is killed once it is over, however it ended."""
+    hang the caller; the command leads its own process group, which is killed once it is over, however it ended.
+    `partial` gets what a command over its timeout had written; `key` is the setting the message names."""
     if not is_number(timeout) or timeout <= 0:
-        return None, "perf_timeout_s must be a positive number of seconds"
+        return None, f"{key} must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         previous = signal.signal(signal.SIGTERM, terminated)
-        process = None
+        process, why = None, ""
         try:
             process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
             process.wait(timeout)
         except subprocess.TimeoutExpired:
-            return None, f"timed out after {timeout:g}s (perf_timeout_s)"
+            why = f"timed out after {timeout:g}s ({key})"
         finally:
             if process:
                 kill_group(process)
             signal.signal(signal.SIGTERM, previous)
         texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
+    if why:
+        if partial is not None:
+            partial.extend(texts)
+        return None, why
     return subprocess.CompletedProcess(command, process.returncode, *texts), ""
 
 
