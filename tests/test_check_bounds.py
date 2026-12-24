@@ -195,5 +195,40 @@ class Slots(Fleet):
         self.assertEqual(said.getvalue().count("WAIT: slot 0"), 2, "at 0s and at 75s; freed at 125s")
 
 
+class SaysWhatRan(Repo):
+    def test_green_names_the_steps_that_ran(self) -> None:
+        self.stack(check=["lint", "test", "types"], commands={"lint": "true", "test": "true", "types": None})
+        out = self.check()
+        self.assertIn("\nGREEN (lint pass, test pass): tree recorded, commit is unblocked\n", out.stdout)
+
+    def test_green_without_a_test_step_says_so(self) -> None:
+        self.stack(check=["lint"], commands={"lint": "true"})
+        out = self.check()
+        self.assertIn("GREEN, NO TEST RAN (lint pass): tree recorded, commit is unblocked. Do not report this as tested.", out.stdout)
+        self.assertFalse(self.rows()[0]["tested"])
+
+    def test_the_row_says_what_ran_how_long_and_on_which_commit(self) -> None:
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "a"], cwd=self.dir, check=True)
+        self.stack(check=["lint", "test-fast"], commands={"lint": "true", "test-fast": "echo 'Found 1 errors.'; exit 1", "perf": "true"},
+                   ratchet={"test-fast": 1}, mode="docs-only")
+        out = self.check()
+        self.assertIn("GREEN (lint pass, test-fast ratchet, perf pass)", out.stdout)
+        row = self.rows()[0]
+        self.assertEqual((row["tested"], row["green"], row["mode"]), (True, True, "docs-only"))
+        self.assertEqual(set(row["seconds"]), {"lint", "test-fast", "perf"})
+        self.assertGreaterEqual(row["waited"], 0)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.dir, capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(row["head"], head)
+
+    def test_a_red_run_leaves_its_row_with_the_step_that_failed(self) -> None:
+        for definition, step, verdict in (({"check": ["test"], "commands": {"test": "false"}}, "test", "fail"),
+                                          ({"check": ["test"], "commands": {"test": "true", "perf": "false"}}, "perf", "fail"),
+                                          ({"check": ["lint"], "commands": {"lint": "x"}, "unavailable": {"lint": "x"}}, "lint", "missing")):
+            (self.data / "usage.jsonl").unlink(missing_ok=True)
+            self.stack(**definition)
+            self.assertEqual(self.check().returncode, 1, definition)
+            self.assertEqual([(r["steps"][step], r["green"]) for r in self.rows()], [(verdict, False)], definition)
+
+
 if __name__ == "__main__":
     unittest.main()

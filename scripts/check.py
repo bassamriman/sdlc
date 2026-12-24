@@ -95,28 +95,55 @@ def run_one(name: str, stack: dict, root) -> str:
     return verdict
 
 
-def run_checks(stack: dict, root) -> dict | None:
-    """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran."""
+def tested(verdicts: dict) -> bool:
+    return any(name.startswith("test") and verdict in ("pass", "ratchet") for name, verdict in verdicts.items())
+
+
+def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 0.0) -> dict | None:
+    """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran. Given
+    `perf_ran`, the perf gate follows a green sequence and its verdict goes there. The run leaves one row, red or not."""
     verdicts: dict = {}
-    green = run_sequence(stack, root, verdicts)
-    events.check(str(root), {"definition": definition_hash(stack), "steps": verdicts, "green": green})
+    seconds: dict = {}
+    green = False
+    try:
+        green = run_sequence(stack, root, verdicts, seconds)
+        if green and perf_ran is not None:
+            began = time.monotonic()
+            green = perf.gate(stack, root, note_step, perf_ran)
+            if perf_ran:
+                seconds["perf"] = round(time.monotonic() - began, 2)
+    finally:
+        events.check(str(root), {"definition": definition_hash(stack), "steps": {**verdicts, **(perf_ran or {})}, "green": green,
+                                 "tested": tested(verdicts), "seconds": seconds, "waited": round(waited, 2),
+                                 "mode": stack.get("mode"), "head": st.head_sha(str(root))})
     return verdicts if green else None
 
 
-def run_sequence(stack: dict, root, verdicts: dict) -> bool:
+def green_line(verdicts: dict, perf_ran: dict) -> str:
+    ran = ", ".join(f"{name} {verdict}" for name, verdict in {**verdicts, **perf_ran}.items() if verdict != "skip") or "no step"
+    if tested(verdicts):
+        return f"GREEN ({ran}): tree recorded, commit is unblocked"
+    return f"GREEN, NO TEST RAN ({ran}): tree recorded, commit is unblocked. Do not report this as tested."
+
+
+def run_sequence(stack: dict, root, verdicts: dict, seconds: dict) -> bool:
     commands = stack.get("commands", {})
     for name in stack.get("check", []):
         if name in stack.get("unavailable", {}):
             print(f"MISSING {name}: {stack['unavailable'][name]} could not start at init. Install the tool, then /sdlc:init")
+            verdicts[name] = "missing"
             return False
         if not commands.get(name) and (root / st.DEFINITION).exists():
             print(f"MISSING {name}: {st.DEFINITION} declares the step and no command")
+            verdicts[name] = "missing"
             return False
         if not commands.get(name):
             print(f"SKIP {name}: no command in stack.json")
             verdicts[name] = "skip"
             continue
+        began = time.monotonic()
         verdicts[name] = run_one(name, stack, root)
+        seconds[name] = round(time.monotonic() - began, 2)
         if verdicts[name] not in ("pass", "ratchet"):
             return False
     if stack.get("mode") == "docs-only":
@@ -263,13 +290,14 @@ def main() -> int:
     if isinstance(stack, str):
         print(stack)
         return 2
+    perf_ran: dict = {}
+    began = time.monotonic()
     with check_slot(stack):
-        verdicts = run_checks(stack, root)
-        green = verdicts is not None and perf.gate(stack, root, note_step)
-    if not green:
+        verdicts = run_checks(stack, root, perf_ran, time.monotonic() - began)
+    if verdicts is None:
         return 1
     st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
-    print("GREEN: tree recorded, commit is unblocked")
+    print(green_line(verdicts, perf_ran))
     print(f"commit record template: {RECORD}")
     return 0
 

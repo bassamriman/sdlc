@@ -50,6 +50,18 @@ flowchart TD
 
 There is no order among waiters.
 
+## Green says what ran
+
+```mermaid
+flowchart TD
+  V[verdicts] --> T{a step named test* is pass or ratchet?}
+  T -- yes --> G["GREEN (lint pass, test pass): tree recorded, ..."]
+  T -- no --> N["GREEN, NO TEST RAN (lint pass): ... Do not report this as tested."]
+```
+
+Each run logs one `check` row, red ones included: `steps` (with `perf` when its command ran), `green`, `tested`,
+`seconds` per step, `waited` for the slot, `mode`, `head`. `green` on the row now includes the perf result.
+
 ## Pitfalls
 
 | Hazard | Where | State |
@@ -61,3 +73,4 @@ There is no order among waiters.
 | A check killed in the moment between starting a step and recording its group leaves an unrecorded orphan | `check.note_step` | deferred, the window is one `ps` call, verified |
 | An orphan is only found by the next check that takes the same slot; a fleet with no slot limit has no file | `check.check_slot` | accepted, verified |
 | A step named `lint` that in fact runs a heavy suite runs beside other checks | `check.queues` | accepted: the name is the rule, inferred |
+| A check killed from outside (SIGKILL, or SIGTERM between steps) leaves no row | `check.run_checks` | accepted by the brief, inferred |

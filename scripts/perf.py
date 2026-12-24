@@ -125,8 +125,9 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
     return subprocess.CompletedProcess(command, process.returncode, *texts), ""
 
 
-def gate(stack: dict, root, started=None) -> bool:
-    """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
+def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
+    """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown.
+    A command that did run puts its verdict in `ran["perf"]`."""
     if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
         return True
     command = stack.get("commands", {}).get("perf")
@@ -135,9 +136,13 @@ def gate(stack: dict, root, started=None) -> bool:
         return True
     out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), started=started)
     if out is None:
+        if ran is not None:
+            ran["perf"] = "fail"
         print(f"FAIL perf: {command}\n{why}")
         return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
+    if ran is not None:
+        ran["perf"] = "fail" if failures else "pass"
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
         print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))
