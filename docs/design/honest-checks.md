@@ -37,6 +37,19 @@ flowchart TD
   L -- no or unknown --> P[print one line, end nothing] --> W
 ```
 
+## Who queues
+
+```mermaid
+flowchart TD
+  S[check starts] --> Q{a command for any step other than lint or format, or for perf?}
+  Q -- no --> R[run at once, no slot]
+  Q -- yes --> F{free slot?}
+  F -- yes --> R2[hold it and run]
+  F -- no --> W["WAIT: slot 0 is held by api since 14:03 (pid 4242), repeated each minute"] --> F
+```
+
+There is no order among waiters.
+
 ## Pitfalls
 
 | Hazard | Where | State |
@@ -47,3 +60,4 @@ flowchart TD
 | A group whose leader is gone while members live cannot be confirmed, so it stays | `check.end_orphan` | deferred by design, inferred |
 | A check killed in the moment between starting a step and recording its group leaves an unrecorded orphan | `check.note_step` | deferred, the window is one `ps` call, verified |
 | An orphan is only found by the next check that takes the same slot; a fleet with no slot limit has no file | `check.check_slot` | accepted, verified |
+| A step named `lint` that in fact runs a heavy suite runs beside other checks | `check.queues` | accepted: the name is the rule, inferred |

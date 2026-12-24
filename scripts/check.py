@@ -22,6 +22,8 @@ import state as st
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
 NOT_STARTED = (126, 127)  # the shell could not execute the command
 TIMEOUT_S = 1800  # a step's limit when the definition has no timeout_s
+LIGHT = ("lint", "format")  # steps quick enough to run beside another check
+WAIT_REPEAT_S = 60
 # tests that never loaded did not run, so their count says nothing about the ratchet
 NOT_RUN = re.compile(r"^(?:!+ Interrupted:|ImportError: Failed to import test module|ImportError while importing test module)", re.MULTILINE)  # the runner's own lines, not quoted source
 # how the summary line of ruff, ty, mypy, tsc, eslint, unittest and pytest gives its findings: (the line, the numbers on it)
@@ -204,23 +206,37 @@ def try_lock(path: Path):
         return None
 
 
+def held_by(folder: Path, slot: int) -> str:
+    holder = read_holder(folder / f"{slot}.lock")
+    since = holder.get("since")
+    if type(since) not in (int, float):
+        return f"slot {slot} is held by an unknown agent"
+    return f"slot {slot} is held by {holder.get('agent')} since {time.strftime('%H:%M', time.localtime(since))} (pid {holder.get('pid')})"
+
+
 def acquire_slot(folder: Path, limit: int):
-    """The first free slot's locked file, waiting for one when all are busy."""
-    waiting = False
+    """The first free slot's locked file, waiting for one when all are busy and saying once a minute who holds them."""
+    said = None
     while not (handle := next(filter(None, (try_lock(folder / f"{i}.lock") for i in range(limit))), None)):
-        if not waiting:
-            print(f"WAIT: all {limit} check slot(s) of the fleet are busy", flush=True)
-            waiting = True
+        if said is None or time.monotonic() - said >= WAIT_REPEAT_S:
+            print("WAIT: " + ", ".join(held_by(folder, i) for i in range(limit)), flush=True)
+            said = time.monotonic()
         time.sleep(1)
     return handle
 
 
+def queues(stack: dict) -> bool:
+    """Whether the check is heavy enough to take a slot: anything but lint and format steps, or a perf command."""
+    commands = stack.get("commands", {})
+    return bool(commands.get("perf")) or any(commands.get(n) and n not in LIGHT for n in stack.get("check", []))
+
+
 @contextlib.contextmanager
-def check_slot():
-    """Hold one of the fleet's check slots while the gate runs, so many agents do not run heavy tests at once. The lock
-    goes with the process, so a killed check frees its slot."""
+def check_slot(stack: dict | None = None):
+    """Hold one of the fleet's check slots while the gate runs, so many agents do not run heavy tests at once; given a
+    definition that only lints, take none. The lock goes with the process, so a killed check frees its slot."""
     root = os.environ.get("SDLC_FLEET_ROOT")
-    limit = slot_limit(Path(root)) if root and not os.environ.get(HELD) else None
+    limit = slot_limit(Path(root)) if root and not os.environ.get(HELD) and (stack is None or queues(stack)) else None
     if limit is None:
         yield
         return
@@ -247,7 +263,7 @@ def main() -> int:
     if isinstance(stack, str):
         print(stack)
         return 2
-    with check_slot():
+    with check_slot(stack):
         verdicts = run_checks(stack, root)
         green = verdicts is not None and perf.gate(stack, root, note_step)
     if not green:

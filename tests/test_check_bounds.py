@@ -2,17 +2,26 @@
 Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
+import io
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import check
+
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
 
 
@@ -140,6 +149,50 @@ class Orphans(Fleet):
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("nothing was ended", out.stdout)
         self.assertIsNone(other.poll())
+
+
+class Slots(Fleet):
+    def held(self):
+        """Every slot is busy: this test holds the only one, as another agent's check would."""
+        handle = self.lock.open("a")
+        self.addCleanup(handle.close)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.truncate(0)
+        handle.write(json.dumps({"agent": "web", "pid": 4242, "since": time.mktime((2026, 12, 24, 14, 3, 0, 0, 0, -1))}))
+        handle.flush()
+        return handle
+
+    def test_a_check_that_only_lints_does_not_queue(self) -> None:
+        self.held()
+        self.stack(check=["lint", "format", "test"], commands={"lint": "true", "format": "true", "test": None})
+        out = self.check(**self.in_fleet())
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertNotIn("WAIT", out.stdout)
+
+    def test_a_check_with_a_test_or_perf_command_waits_and_names_the_holder(self) -> None:
+        for definition in ({"check": ["lint", "test"], "commands": {"lint": "true", "test": "true"}},
+                           {"check": ["lint"], "commands": {"lint": "true", "perf": "true"}}):
+            holder = self.held()
+            self.stack(**definition)
+            proc = self.start()
+            self.assertTrue(select.select([proc.stdout], [], [], 30)[0], "no WAIT line: fail rather than hang")
+            self.assertEqual(proc.stdout.readline(), "WAIT: slot 0 is held by web since 14:03 (pid 4242)\n")
+            holder.close()
+            self.assertIn("GREEN", proc.communicate(timeout=30)[0])
+
+    def test_the_wait_line_repeats_once_a_minute(self) -> None:
+        holder, clock = self.held(), [0.0]
+
+        def sleep(_seconds: float) -> None:
+            clock[0] += 25
+            if clock[0] >= 125:
+                holder.close()
+
+        said = io.StringIO()
+        with unittest.mock.patch.object(check.time, "sleep", sleep), \
+                unittest.mock.patch.object(check.time, "monotonic", lambda: clock[0]), contextlib.redirect_stdout(said):
+            check.acquire_slot(self.lock.parent, 1).close()
+        self.assertEqual(said.getvalue().count("WAIT: slot 0"), 2, "at 0s and at 75s; freed at 125s")
 
 
 if __name__ == "__main__":
