@@ -216,6 +216,41 @@ class Verdict(Land):
         self.assertEqual(dict(os.environ), before)
 
 
+class Holds(Land):
+    def held(self, files: dict, **answer) -> list[str]:
+        self.pull(1, files, **answer)
+        code, out = self.land()
+        self.assertEqual(code, 3, out)
+        self.assertIn("the owner merges this one", out)
+        self.assertNotIn("gh pr merge", out)
+        verdict = self.verdict()
+        self.assertEqual([s["step"] for s in verdict["steps"]], ["test"], "a held pull request is tested too")
+        return verdict["holds"]
+
+    def test_a_draft_is_held(self) -> None:
+        self.assertEqual(self.held({"new.txt": "x\n"}, isDraft=True), ["the PR is a draft"])
+
+    def test_a_change_to_the_definition_is_held(self) -> None:
+        changed = json.dumps({**self.definition, "ratchet": {"test": 1}})
+        self.assertEqual(self.held({"sdlc.check.json": changed}), ["it changes sdlc.check.json"])
+
+    def test_a_deleted_test_file_is_held(self) -> None:
+        self.assertEqual(self.held({"tests/test_a.py": None}), ["it deletes or renames a test file: tests/test_a.py"])
+
+    def test_a_renamed_test_file_is_held(self) -> None:
+        self.assertEqual(self.held({"tests/test_a.py": None, "lib/a.py": "a = 1\n"}), ["it deletes or renames a test file: tests/test_a.py"])
+
+    def test_an_ordinary_change_has_no_hold(self) -> None:
+        self.pull(1, {"new.txt": "x\n", "tests/test_a.py": "a = 2\n", "tests/test_b.py": "b = 1\n"})
+        self.assertEqual(self.land()[0], 0)
+        self.assertEqual(self.verdict()["holds"], [])
+
+    def test_what_the_base_changed_since_is_not_the_pull_requests(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        self.main({"tests/test_a.py": None})
+        self.assertEqual(self.land()[0], 0, "the changes are those from the merge base to the head")
+
+
 class NoDefinition(Land):
     definition = None
 

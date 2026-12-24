@@ -21,8 +21,10 @@ import fleet_store
 import record
 import state as st
 from fleet_core import gh_out, load_fleet
+from land_holds import holds
 from land_tree import (
     Stop,
+    changes_of,
     clean,
     definition_of,
     fetched,
@@ -171,6 +173,9 @@ def report(job: Job, verdict: dict) -> int:
     print(f"land {job.url}: {'green' if verdict['green'] else 'RED'}")
     print(f"steps: {steps}{'' if verdict['tested'] else ' (no test step ran)'}")
     print(f"output: {job.path.with_suffix('.log')}")
+    if verdict["holds"]:
+        print(f"the owner merges this one: {'; '.join(verdict['holds'])}")
+        return 3
     return 0 if verdict["green"] else 1
 
 
@@ -210,6 +215,7 @@ def judge(job: Job, merge: Merge) -> int:
     if tree is None:
         return conflicted(job, merge, conflicts)
     verdict = tried(job, merge, tree)
+    verdict["holds"] = holds(changes_of(merge.store, merge.base, merge.head), draft=merge.pr["isDraft"])
     keep(job, verdict)
     return report(job, verdict)
 

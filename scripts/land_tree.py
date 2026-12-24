@@ -12,6 +12,7 @@ from pathlib import Path
 import fleet_deps
 import fleet_store
 import state as st
+from land_holds import Change
 
 REMOTE = re.compile(r"(?:git@github\.com:|(?:https|ssh)://(?:[\w.-]+@)?github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?")
 KEPT = ("node_modules", ".venv", "venv")  # installed once in the land worktree; the pack's own folders are added to these
@@ -81,6 +82,18 @@ def merged_tree(store: Path, base: str, head: str) -> tuple[str | None, list[str
         raise Stop(2, f"git merge-tree failed: {done.stderr.strip()}")
     tree, *files = done.stdout.splitlines()
     return (tree, []) if done.returncode == 0 else (None, [name for name in files if name])
+
+
+def changes_of(store: Path, base: str, head: str) -> list[Change]:
+    """What the pull request itself changes: from the merge base to its head."""
+    fork = must(store, "merge-base", base, head)
+    words = iter(must(store, "diff", "--name-status", "-M", "-z", fork, head, "--").split("\0"))
+    found = []
+    for status in words:
+        if status:
+            paths = tuple(next(words) for _ in range(2 if status[0] in "RC" else 1))
+            found.append(Change(status[0], paths))
+    return found
 
 
 def definition_of(store: Path, base: str, name: str) -> tuple[dict, list[str]]:

@@ -38,8 +38,10 @@ sequenceDiagram
   alt a step cannot start
     L-->>O: exit 2, no verdict
   end
+  L->>S: diff merge-base..head (name-status)
+  L->>L: holds: draft, sdlc.check.json changed, test file deleted or renamed
   L->>L: verdict file (temp + rename) and one usage row
-  L-->>O: exit 0 or 1
+  L-->>O: exit 0 or 1, 3 when held (green or red)
 ```
 
 ## State of a verdict
