@@ -14,6 +14,7 @@ FLEET_PY = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file_
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 SHELL_SYNTAX = re.compile(r"[;&|<>(){}\\*?\[\]~]")  # unquoted, these chain, redirect or expand: not one plain command
 NAME = re.compile(r"[\w.-]+")
+COMMIT = re.compile(r"[0-9a-f]{40}")
 PUSH_FLAGS = {"-u", "--set-upstream", "-q", "--quiet", "--delete"}
 CREATE_VALUES = {"--title": "title", "-t": "title", "--body": "body", "-b": "body", "--body-file": "file", "-F": "file",
                  "--base": "base", "-B": "base", "--head": "head", "-H": "head"}
@@ -115,7 +116,22 @@ def own_pull_request(words: list[str], cwd: str, refs: Refs) -> bool:
     return bool(found) and found.group(1) in slugs
 
 
-def merge_actions(args: list[str], cwd: str, refs: Refs) -> list[str] | None:
+def without_head_pin(args: list[str]) -> list[str] | None:
+    """The arguments less `--match-head-commit <40 hex>`, which only narrows a merge; None when its value is anything else."""
+    kept, rest = [], iter(args)
+    for arg in rest:
+        flag, joined, value = arg.partition("=")
+        if flag != "--match-head-commit":
+            kept.append(arg)
+        elif not COMMIT.fullmatch(value if joined else next(rest, "")):
+            return None
+    return kept
+
+
+def merge_actions(given: list[str], cwd: str, refs: Refs) -> list[str] | None:
+    args = without_head_pin(given)
+    if args is None:
+        return None
     words = [a for a in args if not a.startswith("-")]
     if any(a.startswith("-") and a not in MERGE_FLAGS for a in args) or not own_pull_request(words, cwd, refs):
         return None

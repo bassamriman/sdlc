@@ -123,6 +123,12 @@ class Verdict(Land):
         self.assertNotIn("new.txt", json.dumps(row))
         self.assertEqual(git(self.root / "orchestrator" / "land" / "app", "for-each-ref", "refs/land"), "", "fetched refs are removed")
 
+    def test_the_last_line_of_a_green_run_merges_exactly_what_was_tested(self) -> None:
+        head = self.pull(1, {"new.txt": "x\n"})
+        code, out = self.land()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.splitlines()[-1], f"gh pr merge {url_of(1)} --merge --match-head-commit {head}")
+
     def test_green_on_its_own_branch_and_red_on_the_merged_tree_exits_1(self) -> None:
         self.pull(1, {"expected": "1\n", "note": "relies on value 1\n"})
         self.main({"value": "2\n"})

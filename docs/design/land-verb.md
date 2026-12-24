@@ -42,6 +42,8 @@ sequenceDiagram
   L->>L: holds: draft, sdlc.check.json changed, test file deleted or renamed
   L->>L: verdict file (temp + rename) and one usage row
   L-->>O: exit 0 or 1, 3 when held (green or red)
+  Note over L,O: green with no hold: last line is gh pr merge <url> --merge --match-head-commit <head>
+  O->>G: that command, alone (allow.py takes the flag with a 40 hex value only)
 ```
 
 ## State of a verdict

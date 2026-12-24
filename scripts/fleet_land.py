@@ -176,7 +176,10 @@ def report(job: Job, verdict: dict) -> int:
     if verdict["holds"]:
         print(f"the owner merges this one: {'; '.join(verdict['holds'])}")
         return 3
-    return 0 if verdict["green"] else 1
+    if not verdict["green"]:
+        return 1
+    print(f"gh pr merge {job.url} --merge --match-head-commit {verdict['head']}")  # GitHub refuses it when the branch moved
+    return 0
 
 
 def conflicted(job: Job, merge: Merge, files: list[str]) -> int:
