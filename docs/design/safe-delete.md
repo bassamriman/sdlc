@@ -1,0 +1,10 @@
+# Deletions that do not know keep
+
+Rule: a deletion may become less likely, never more likely. Unknown means keep, and say why.
+
+## Git that does not answer
+
+`fleet_store.git_try` returns whether git succeeded, its output and the first line of its error (60 s limit; a timeout or
+OSError is a failure). `unpushed` asks `status`, `for-each-ref` and `log` through it; a failure adds
+`git could not answer in <repo>: <error>` first in the list, so every caller that keeps work on a non-empty list keeps it.
+`landed_on` keeps `git_out`: its `rev-parse --verify -q`, `merge-base` and `diff --quiet` exit non-zero in normal use.

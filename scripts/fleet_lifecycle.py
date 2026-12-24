@@ -15,7 +15,7 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import clone, is_worktree, remove_workspace
+from fleet_store import clone, git_try, is_worktree, remove_workspace
 from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
@@ -69,17 +69,25 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
 
 def unpushed(repo: Path, base: str | None = None) -> list[str]:
     """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
-    branches whose work already landed on origin/<base> through a squash or rebase merge."""
-    lost = git_out(repo, "status", "--porcelain").splitlines()
+    branches whose work already landed on origin/<base> through a squash or rebase merge. A git that cannot answer counts as work."""
+    unknown: list[str] = []
+
+    def ask(*args: str) -> list[str]:
+        answered, out, error = git_try(repo, *args)
+        if not answered:
+            unknown.append(f"git could not answer in {repo}: {error}")
+        return out.splitlines() if answered else []
+
+    lost = ask("status", "--porcelain")
     if is_worktree(repo):  # the store's other branches are other agents' work, and they stay in the store either way
         branches = ["HEAD"]
     else:
-        branches = git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+        branches = ask("for-each-ref", "--format=%(refname:short)", "refs/heads")
     for branch in branches:
-        commits = git_out(repo, "log", "--oneline", branch, "--not", "--remotes").splitlines()
+        commits = ask("log", "--oneline", branch, "--not", "--remotes")
         if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
             lost += commits
-    return list(dict.fromkeys(lost))
+    return list(dict.fromkeys(unknown + lost))
 
 
 def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:

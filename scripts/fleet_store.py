@@ -17,6 +17,16 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
 
 
+def git_try(repo: Path, *args: str) -> tuple[bool, str, str]:
+    """(whether git succeeded, its output, the first line of its error); no answer in 60 seconds is a failure."""
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "", str(e).splitlines()[0]
+    error = done.stderr.strip().splitlines()
+    return done.returncode == 0, done.stdout.strip(), error[0] if error else f"git exited {done.returncode}"
+
+
 def add_publish_remote(source: str, repo: Path) -> None:
     """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
     url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
