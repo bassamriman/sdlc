@@ -1,0 +1,74 @@
+# fleet.py land
+
+`fleet.py land <PR url>` proves a pull request before it is merged: it builds the tree the base would have after the merge, runs
+the base's own check on it, and writes a verdict in `<root>/orchestrator/land/`, where no agent may write. It merges nothing.
+
+Files added: `scripts/fleet_land.py` (the run and the verdict), `scripts/land_tree.py` (the git side, split out to stay under 300
+lines; not in the brief's list, agreed with the orchestrator).
+
+## Flow
+
+```mermaid
+sequenceDiagram
+  participant O as orchestrator
+  participant L as fleet_land
+  participant G as gh
+  participant S as shared store
+  participant W as land worktree
+  O->>L: fleet.py land <url>
+  L->>G: pr view (number, head, base, draft, state, merge commit)
+  alt no answer or a missing field
+    L-->>O: exit 2, older green revoked
+  end
+  L->>S: fetch base and pull/n/head into refs/land/
+  alt fetched head is not headRefOid
+    L-->>O: exit 2
+  end
+  L->>S: merge-tree
+  alt conflict
+    L-->>O: verdict not green, files, exit 1
+  end
+  L->>S: show base:sdlc.check.json
+  alt base has none
+    L-->>O: exit 3
+  end
+  L->>W: commit-tree, reset, clean (dependencies stay)
+  L->>W: steps in a check slot, SDLC_* removed, scratch SDLC_DATA_DIR
+  Note over W: the PR's code runs here, with the orchestrator's OS permissions
+  alt a step cannot start
+    L-->>O: exit 2, no verdict
+  end
+  L->>L: verdict file (temp + rename) and one usage row
+  L-->>O: exit 0 or 1
+```
+
+## State of a verdict
+```mermaid
+stateDiagram-v2
+  [*] --> green: all steps and perf pass
+  [*] --> red: a step fails or a conflict
+  green --> revoked: a new run starts
+  red --> [*]
+  revoked --> green: the new run passes
+```
+
+## Decisions
+- A repository is one of the fleet's when an agent's `repo`, or the origin of its `path`, is `github.com/<owner>/<repo>`; the fetch
+  uses the store remote with that address.
+- A lock per repository keeps two runs off the one worktree.
+- "Cleaned of the last run's files" keeps `node_modules`, `.venv`, `venv` and the stack pack's dependency folders, because
+  dependencies are installed there once.
+- `tested` does not change `green`; a green run without a test step says so in its output.
+- The definition fingerprint is `state.fingerprint` of the base's definition; it does not cover the `land` list, which the base
+  commit in the verdict already pins.
+
+## Pitfalls
+| Hazard | Where | State |
+|---|---|---|
+| The PR's code inherits the orchestrator's identity and writes real telemetry | `fleet_land.scrubbed` | fixed, verified |
+| The PR weakens the check it is judged by | `land_tree.definition_of` reads the base | fixed, verified |
+| A git hook planted by an earlier run runs as the orchestrator | `land_tree.git` sets `core.hooksPath` | fixed, inferred |
+| The PR's tree holds a link where the base commit is noted | `land_tree.note_base` | fixed, inferred |
+| An older green verdict outlives a failed run | `fleet_land.current` revokes | fixed, verified |
+| Steps run as the same OS user, so hostile code can rewrite verdicts or the store, or leave a process behind | `fleet_land.run_steps` | deferred: needs a sandbox |
+| A hung step holds the slot and the lock | `check.run_one` has no limit | deferred: honest-checks adds it |

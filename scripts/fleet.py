@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
+launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | land <PR url> | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json
@@ -48,6 +48,7 @@ from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
 from fleet_reap import occupied, reap, sweep  # noqa: F401
+from fleet_land import land
 from fleet_view import (  # noqa: F401
     agent_row, agents_table, ide, session_label, snapshot, status_report, view, wait_for_change,
 )
@@ -124,6 +125,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return launch(root, args)
     if cmd == "wake":
         return wake(root, args)
+    if cmd == "land":
+        return land(root, args)
     print(json.dumps(report(root, cmd, args), indent=2))
     return 0
 

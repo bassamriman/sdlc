@@ -1,0 +1,258 @@
+"""`fleet.py land <PR url>`: run the base's own check on the tree the base would have after the merge, and write the verdict in
+<root>/orchestrator/land/, where no agent may write. It merges nothing. Exit 0 green; 1 red or conflict; 2 it could not run;
+3 only the owner can go on. Every path that ends early leaves no green verdict."""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import fcntl
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+import time
+from pathlib import Path
+from typing import NamedTuple
+
+import events
+import fleet_store
+import record
+import state as st
+from fleet_core import gh_out, load_fleet
+from land_tree import (
+    Stop,
+    clean,
+    definition_of,
+    fetched,
+    github_remote,
+    merged_tree,
+    must,
+    note_base,
+    reuse,
+    source_slug,
+)
+
+PR = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
+FIELDS = "number,headRefOid,baseRefName,isDraft,state,mergeCommit"
+PASSING = ("pass", "ratchet")
+IDENTITY = ("-c", "user.name=sdlc-land", "-c", "user.email=land@sdlc.invalid", "-c", "commit.gpgsign=false")
+
+
+class Job(NamedTuple):
+    """One run: the PR asked about and where its verdict goes."""
+    root: Path
+    url: str
+    slug: str
+    number: int
+    agent: dict
+    path: Path
+
+
+class Merge(NamedTuple):
+    """The fetched commits, the PR as gh reports it, and the store that holds them."""
+    store: Path
+    pr: dict
+    base: str
+    head: str
+
+
+class Suite(NamedTuple):
+    stack: dict
+    steps: list[str]
+    tree: Path
+
+
+def land_dir(root: Path) -> Path:
+    return root / "orchestrator" / "land"
+
+
+def write(path: Path, verdict: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".tmp")
+    part.write_text(json.dumps(verdict, indent=2) + "\n")
+    os.replace(part, path)
+
+
+def read(path: Path) -> dict | None:
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def revoke(path: Path) -> None:
+    """A new run starts: what an older one said green is not current any more."""
+    old = read(path)
+    if old and old.get("green"):
+        write(path, {**old, "green": False, "revoked": True})
+
+
+def ask(root: Path, url: str) -> dict:
+    try:
+        found = json.loads(gh_out(root, "pr", "view", url, "--json", FIELDS))
+        if set(FIELDS.split(",")) - set(found):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise Stop(2, f"gh gave no answer for {url} (offline, not signed in, or a gh too old for a field of {FIELDS})") from None
+    return found
+
+
+@contextlib.contextmanager
+def one_at_a_time(folder: Path):
+    """Two runs never share the worktree."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with folder.with_name(folder.name + ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def scrubbed():
+    """The steps run the PR's own code: it gets none of the orchestrator's identity and a telemetry folder of its own."""
+    saved = {k: v for k, v in os.environ.items() if k.startswith("SDLC_")}
+    data = tempfile.mkdtemp(prefix="sdlc-land-")
+    try:
+        for key in saved:
+            del os.environ[key]
+        os.environ["SDLC_DATA_DIR"] = data
+        yield
+    finally:
+        for key in [k for k in os.environ if k.startswith("SDLC_")]:
+            del os.environ[key]
+        os.environ.update(saved)
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def timed(name: str, stack: dict, tree: Path) -> dict:
+    import check  # lazy: check imports fleet, which imports this module
+
+    started = time.monotonic()
+    ready = stack.get("commands", {}).get(name) and name not in stack.get("unavailable", {})
+    verdict = check.run_one(name, stack, tree) if ready else "missing"
+    return {"step": name, "verdict": verdict, "seconds": round(time.monotonic() - started, 1)}
+
+
+def run_steps(suite: Suite, log: Path) -> tuple[list[dict], bool]:
+    """Each step's row, up to the first that fails, and whether all of them and the perf gate passed. Output goes to `log`."""
+    import check
+    import perf
+
+    said, rows, green = io.StringIO(), [], False
+    try:
+        with contextlib.redirect_stdout(said), check.check_slot(), scrubbed():
+            for name in suite.steps:
+                rows.append(timed(name, suite.stack, suite.tree))
+                if rows[-1]["verdict"] not in PASSING:
+                    break
+            green = rows[-1]["verdict"] in PASSING and perf.gate(suite.stack, suite.tree)
+    finally:
+        log.write_text(said.getvalue())
+    return rows, green
+
+
+def facts(job: Job, merge: Merge, **found) -> dict:
+    return {"url": job.url, "number": job.number, "base": merge.base, "head": merge.head, "tree": None, "definition": None, "steps": [],
+            "green": False, "tested": False, "holds": [], "time": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),  # noqa: UP017 (Python 3.9)
+            "plugin": record.commit_of(Path(__file__).resolve().parent.parent), **found}
+
+
+def keep(job: Job, verdict: dict) -> None:
+    """The verdict file and one usage row with the same facts, without file names."""
+    write(job.path, verdict)
+    row = {k: v for k, v in verdict.items() if k not in ("time", "plugin", "conflicts")}
+    events.row("land", str(job.root), **{**row, "holds": [line.split(":")[0] for line in row["holds"]]})
+
+
+def report(job: Job, verdict: dict) -> int:
+    steps = ", ".join(f"{s['step']} {s['verdict']} {s['seconds']}s" for s in verdict["steps"])
+    print(f"land {job.url}: {'green' if verdict['green'] else 'RED'}")
+    print(f"steps: {steps}{'' if verdict['tested'] else ' (no test step ran)'}")
+    print(f"output: {job.path.with_suffix('.log')}")
+    return 0 if verdict["green"] else 1
+
+
+def conflicted(job: Job, merge: Merge, files: list[str]) -> int:
+    keep(job, facts(job, merge, conflicts=files))
+    print(f"land {job.url}: CONFLICT with {merge.pr['baseRefName']} in {', '.join(files)}")
+    return 1
+
+
+def prepare(job: Job, merge: Merge, tree: str) -> Suite:
+    """The base's definition, and the merged tree as a commit checked out in the land worktree."""
+    stack, steps = definition_of(merge.store, merge.base, merge.pr["baseRefName"])
+    commit = must(merge.store, *IDENTITY, "commit-tree", tree, "-p", merge.base, "-p", merge.head, "-m", f"land #{job.number}")
+    worktree = job.path.parent / job.path.stem.rsplit("-", 1)[0]
+    reuse(merge.store, worktree, commit)
+    clean(load_fleet(job.root), worktree)
+    note_base(worktree, merge.base)
+    return Suite(stack, steps, worktree)
+
+
+def tried(job: Job, merge: Merge, tree: str) -> dict:
+    """The verdict of the steps on the merged tree; none when a step could not start."""
+    suite = prepare(job, merge, tree)
+    log = job.path.with_suffix(".log")
+    rows, green = run_steps(suite, log)
+    missing = next((s["step"] for s in rows if s["verdict"] == "missing"), None)
+    if missing:
+        raise Stop(2, f"step {missing} could not start in {suite.tree}: install its tool or the dependencies there, then run land again (output: {log})")
+    tested = any(s["step"].startswith("test") and s["verdict"] in PASSING for s in rows)
+    return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=tested)
+
+
+def judge(job: Job, merge: Merge) -> int:
+    if merge.head != merge.pr["headRefOid"]:
+        raise Stop(2, f"the fetched head {merge.head[:12]} is not what gh reports ({merge.pr['headRefOid'][:12]}): the branch moved, run it again")
+    tree, conflicts = merged_tree(merge.store, merge.base, merge.head)
+    if tree is None:
+        return conflicted(job, merge, conflicts)
+    verdict = tried(job, merge, tree)
+    keep(job, verdict)
+    return report(job, verdict)
+
+
+def current(job: Job) -> dict:
+    """What gh says now. An older green verdict is revoked, whatever it says next."""
+    try:
+        pr = ask(job.root, job.url)
+    except Stop:
+        revoke(job.path)
+        raise
+    if pr["state"] != "OPEN":
+        raise Stop(2, f"{job.url} is {pr['state']}, not open")
+    revoke(job.path)
+    return pr
+
+
+def run(job: Job) -> int:
+    with one_at_a_time(job.path.with_name(job.path.stem.rsplit("-", 1)[0])):
+        pr = current(job)
+        store = fleet_store.ensure_store(job.root, job.agent)
+        with fetched(store, github_remote(store, job.slug), pr) as shas:
+            return judge(job, Merge(store, pr, *shas))
+
+
+def job_of(root: Path, found: re.Match) -> Job:
+    url, slug, number = found[0], f"{found[1]}/{found[2]}".lower(), int(found[3])
+    agent = next((a for a in load_fleet(root)["agents"] if source_slug(a) == slug), None)
+    if not agent:
+        raise Stop(2, f"no agent in fleet.json works on github.com/{slug}: land checks only the fleet's own repositories")
+    return Job(root, url, slug, number, agent, land_dir(root) / f"{found[2]}-{number}.json")
+
+
+def land(root: Path, args: list[str]) -> int:
+    found = PR.fullmatch(args[0]) if len(args) == 1 else None
+    if not found:
+        print("usage: fleet.py land https://github.com/<owner>/<repo>/pull/<number>")
+        return 2
+    try:
+        return run(job_of(root, found))
+    except Stop as stop:
+        print(stop)
+        return stop.code
+    except Exception as exc:  # noqa: BLE001 - fail closed: the verdict was revoked before anything could break
+        print(f"land could not run: {type(exc).__name__}: {exc}")
+        return 2

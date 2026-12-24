@@ -1,0 +1,231 @@
+"""fleet.py land: a verdict on the tree the base would have after the merge. A local bare repository stands in for GitHub (git's
+insteadOf), gh is patched. Run: python3 -m unittest discover -s tests."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+from typing import Any, ClassVar
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import fleet_land
+import fleetpatch
+
+SLUG = "o/app"
+GITHUB = f"git@github.com:{SLUG}.git"
+
+
+def url_of(number: int = 1) -> str:
+    return f"https://github.com/{SLUG}/pull/{number}"
+
+
+def git(repo, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                          check=True, capture_output=True, text=True).stdout.strip()
+
+
+class Land(unittest.TestCase):
+    """origin is the bare repository GitHub would hold; work is where commits are made; root is the fleet."""
+
+    definition: ClassVar[dict | None] = {"check": ["test"], "commands": {"test": 'test "$(cat value)" = "$(cat expected)"'}}
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.origin, self.work, self.root = self.tmp / "origin.git", self.tmp / "work", self.tmp / "fleet"
+        (self.root / ".sdlc").mkdir(parents=True)
+        config = self.tmp / "gitconfig"
+        config.write_text(f'[url "{self.origin}"]\n\tinsteadOf = {GITHUB}\n')
+        kept = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
+        patched = unittest.mock.patch.dict(os.environ, {**kept, "GIT_CONFIG_GLOBAL": str(config), "SDLC_DATA_DIR": str(self.tmp / "data")}, clear=True)
+        patched.start()
+        self.addCleanup(patched.stop)
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data" / "telemetry.on").touch()
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
+        fleet = {"name": "epic", "base": "main", "agents": [{"name": "a", "repo": GITHUB, "branch": "feat"}]}
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps(fleet))
+        self.prs: dict = {}
+        files = {"value": "1\n", "expected": "1\n", "tests/test_a.py": "a = 1\n"}
+        if self.definition is not None:
+            files["sdlc.check.json"] = json.dumps(self.definition)
+        self.main(files)
+
+    def commit(self, files: dict, message: str) -> str:
+        for name, text in files.items():
+            target = self.work / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if text is None:
+                target.unlink()
+            else:
+                target.write_text(text)
+        git(self.work, "add", "-A")
+        git(self.work, "commit", "-qm", message, "--allow-empty")
+        return git(self.work, "rev-parse", "HEAD")
+
+    def main(self, files: dict) -> str:
+        if (self.work / ".git" / "refs" / "heads" / "main").exists():
+            git(self.work, "switch", "-q", "main")
+        sha = self.commit(files, "base")
+        git(self.work, "push", "-q", str(self.origin), "main:main")
+        return sha
+
+    def pull(self, number: int, files: dict, **answer) -> str:
+        git(self.work, "switch", "-q", "-C", f"pr{number}", "main")
+        head = self.commit(files, f"pr {number}")
+        git(self.work, "push", "-q", "-f", str(self.origin), f"pr{number}:refs/pull/{number}/head")
+        git(self.work, "switch", "-q", "main")
+        self.prs[url_of(number)] = {"number": number, "headRefOid": head, "baseRefName": "main", "isDraft": False, "state": "OPEN",
+                                    "mergeCommit": None, **answer}
+        return head
+
+    def gh(self, repo, *args: str) -> str:
+        found = self.prs.get(args[2])
+        return json.dumps(found) if found else ""
+
+    def land(self, number: int = 1) -> tuple[int, str]:
+        out = io.StringIO()
+        with fleetpatch.patch("gh_out", self.gh), contextlib.redirect_stdout(out):
+            code = fleet_land.land(self.root, [url_of(number)])
+        return code, out.getvalue()
+
+    def verdict(self, number: int = 1) -> Any:
+        path = self.root / "orchestrator" / "land" / f"app-{number}.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def rows(self) -> list[dict]:
+        log = self.tmp / "data" / "usage.jsonl"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [row for row in map(json.loads, lines) if row["kind"] == "land"]
+
+
+class Verdict(Land):
+    def test_a_green_pull_request_gets_a_green_verdict_and_one_row(self) -> None:
+        head = self.pull(1, {"new.txt": "x\n"})
+        code, out = self.land()
+        self.assertEqual(code, 0, out)
+        verdict = self.verdict()
+        self.assertEqual((verdict["green"], verdict["tested"], verdict["head"], verdict["holds"]), (True, True, head, []))
+        self.assertEqual([(s["step"], s["verdict"]) for s in verdict["steps"]], [("test", "pass")])
+        self.assertEqual(verdict["base"], git(self.work, "rev-parse", "main"))
+        self.assertLessEqual(len(out.splitlines()), 6, out)
+        row, = self.rows()
+        self.assertEqual((row["tree"], row["green"]), (verdict["tree"], True))
+        self.assertNotIn("new.txt", json.dumps(row))
+        self.assertEqual(git(self.root / "orchestrator" / "land" / "app", "for-each-ref", "refs/land"), "", "fetched refs are removed")
+
+    def test_green_on_its_own_branch_and_red_on_the_merged_tree_exits_1(self) -> None:
+        self.pull(1, {"expected": "1\n", "note": "relies on value 1\n"})
+        self.main({"value": "2\n"})
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertFalse(self.verdict()["green"])
+        self.assertNotIn("gh pr merge", out)
+
+    def test_the_definition_comes_from_the_base_never_from_the_pull_request(self) -> None:
+        self.pull(1, {"value": "2\n", "sdlc.check.json": json.dumps({"check": ["test"], "commands": {"test": "true"}})})
+        code, out = self.land()
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(self.verdict()["steps"][0]["verdict"], "fail")
+
+    def test_the_land_list_wins_over_the_check_list(self) -> None:
+        self.main({"sdlc.check.json": json.dumps({"check": ["test"], "land": ["test_all"], "commands": {"test": "false", "test_all": "true"}})})
+        self.pull(1, {"new.txt": "x\n"})
+        self.assertEqual(self.land()[0], 0)
+        self.assertEqual([s["step"] for s in self.verdict()["steps"]], ["test_all"])
+
+    def test_a_conflict_names_the_files_and_runs_nothing(self) -> None:
+        self.pull(1, {"value": "2\n"})
+        self.main({"value": "3\n"})
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("value", out)
+        self.assertEqual((self.verdict()["green"], self.verdict()["steps"]), (False, []))
+        self.assertFalse((self.root / "orchestrator" / "land" / "app").exists())
+
+    def test_a_silent_gh_writes_nothing_and_exits_2(self) -> None:
+        code, out = self.land()
+        self.assertEqual(code, 2, out)
+        self.assertIsNone(self.verdict())
+        self.assertEqual(self.rows(), [])
+
+    def test_an_older_green_verdict_does_not_survive_an_early_end(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        self.assertEqual(self.land()[0], 0)
+        self.prs[url_of(1)]["headRefOid"] = "0" * 40
+        code, out = self.land()
+        self.assertEqual(code, 2, out)
+        self.assertFalse(self.verdict()["green"])
+        self.prs.clear()
+        self.assertEqual(self.land()[0], 2)
+        self.assertFalse(self.verdict()["green"])
+
+    def test_a_repository_outside_the_fleet_exits_2(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fleet_land.land(self.root, ["https://github.com/evil/app/pull/1"]), 2)
+            self.assertEqual(fleet_land.land(self.root, ["not-a-url"]), 2)
+
+    def test_a_tool_that_is_missing_writes_no_verdict_and_exits_2(self) -> None:
+        self.main({"sdlc.check.json": json.dumps({"check": ["test"], "commands": {"test": "no-such-tool-xyz"}})})
+        self.pull(1, {"new.txt": "x\n"})
+        code, out = self.land()
+        self.assertEqual(code, 2, out)
+        self.assertIn(str(self.root / "orchestrator" / "land" / "app"), out)
+        self.assertIsNone(self.verdict())
+
+    def test_a_second_pull_request_reuses_the_worktree_and_sees_none_of_the_first(self) -> None:
+        self.main({"sdlc.check.json": json.dumps({"check": ["test"], "commands": {
+            "test": "test ! -e only-in-first && test ! -e left.tmp && touch left.tmp"}}), ".gitignore": "*.tmp\nnode_modules\n"})
+        self.pull(1, {"only-in-first": "x\n"})
+        self.pull(2, {"new.txt": "x\n"})
+        self.assertEqual(self.land(1)[0], 1)
+        worktree = self.root / "orchestrator" / "land" / "app"
+        (worktree / "node_modules").mkdir()
+        (worktree / "node_modules" / "installed").touch()
+        (worktree / "left.tmp").touch()
+        code, out = self.land(2)
+        self.assertEqual(code, 0, out)
+        self.assertTrue((worktree / "node_modules" / "installed").exists(), "dependencies are installed once and stay")
+
+    def test_a_step_sees_no_sdlc_variable_and_the_caller_keeps_its_own(self) -> None:
+        seen = self.tmp / "seen"
+        os.environ.update(SDLC_AGENT_NAME="orchestrator", SDLC_FLEET_ROOT=str(self.root))
+        for number, after in ((1, "true"), (2, "false")):
+            self.main({"sdlc.check.json": json.dumps({"check": ["test"], "commands": {"test": f"env > '{seen}'; {after}"}})})
+            self.pull(number, {f"new{number}": "x\n"})
+            before = dict(os.environ)
+            self.land(number)
+            variables = dict(line.split("=", 1) for line in seen.read_text().splitlines() if line.startswith("SDLC_"))
+            self.assertEqual(list(variables), ["SDLC_DATA_DIR"])
+            self.assertNotEqual(variables["SDLC_DATA_DIR"], before["SDLC_DATA_DIR"])
+            self.assertEqual(dict(os.environ), before)
+        self.pull(3, {"new3": "x\n"})
+        before = dict(os.environ)
+        with unittest.mock.patch("check.run_one", side_effect=RuntimeError("boom")):
+            code, out = self.land(3)
+        self.assertEqual((code, self.verdict(3)), (2, None), out)
+        self.assertEqual(dict(os.environ), before)
+
+
+class NoDefinition(Land):
+    definition = None
+
+    def test_a_base_without_a_definition_exits_3_with_no_green_verdict(self) -> None:
+        self.pull(1, {"sdlc.check.json": json.dumps({"check": ["test"], "commands": {"test": "true"}})})
+        code, out = self.land()
+        self.assertEqual(code, 3, out)
+        self.assertIn("no tracked definition on main: only the owner can add one", out)
+        self.assertIsNone(self.verdict())
+
+
+if __name__ == "__main__":
+    unittest.main()
