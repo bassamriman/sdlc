@@ -257,6 +257,68 @@ class Holds(Land):
         self.assertEqual(self.land()[0], 0, "the changes are those from the merge base to the head")
 
 
+class Settle(Land):
+    def merged(self, number: int = 1) -> None:
+        """GitHub merges the PR into whatever main is now, and reports the merge commit."""
+        git(self.work, "switch", "-q", "main")
+        git(self.work, "merge", "-q", "--no-ff", f"pr{number}", "-m", f"merge {number}")
+        git(self.work, "push", "-q", str(self.origin), "main:main")
+        self.prs[url_of(number)].update(state="MERGED", mergeCommit={"oid": git(self.work, "rev-parse", "HEAD")})
+
+    def tested(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        self.assertEqual(self.land()[0], 0)
+
+    def test_the_merge_commit_holds_the_tested_tree(self) -> None:
+        self.tested()
+        self.merged()
+        self.main({"later.txt": "another PR merged since\n"})
+        code, out = self.land()
+        self.assertEqual(code, 0, out)
+        self.assertIs(self.verdict()["tree_matches"], True)
+        self.assertTrue(self.verdict()["green"], "settling does not revoke")
+        self.assertEqual([row.get("tree_matches") for row in self.rows()], [None, True])
+
+    def test_the_base_moved_during_the_run(self) -> None:
+        self.tested()
+        self.main({"other.txt": "merged first\n"})
+        self.merged()
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the base moved during the run: check the base as it is now", out)
+        self.assertIs(self.verdict()["tree_matches"], False)
+
+    def test_a_merged_pull_request_nobody_tested(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        self.merged()
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("nobody tested it", out)
+        self.assertEqual((self.verdict(), self.rows()), (None, []))
+
+    def test_a_head_pushed_after_the_run_was_not_tested(self) -> None:
+        self.tested()
+        self.pull(1, {"later.txt": "pushed after the run\n"})
+        self.merged()
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("nobody tested it", out)
+
+    def test_a_second_settle_writes_no_second_row(self) -> None:
+        self.tested()
+        self.merged()
+        self.assertEqual(self.land()[0], 0)
+        self.assertEqual(self.land()[0], 0)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_a_merge_commit_that_cannot_be_fetched_exits_2(self) -> None:
+        self.tested()
+        self.prs[url_of(1)].update(state="MERGED", mergeCommit={"oid": "1" * 40})
+        code, out = self.land()
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("tree_matches", self.verdict())
+
+
 class NoDefinition(Land):
     definition = None
 

@@ -26,6 +26,7 @@ from land_tree import (
     Stop,
     changes_of,
     clean,
+    commit_tree_on_github,
     definition_of,
     fetched,
     github_remote,
@@ -230,15 +231,43 @@ def current(job: Job) -> dict:
     except Stop:
         revoke(job.path)
         raise
+    if pr["state"] == "MERGED":
+        return pr  # settling reads the verdict and keeps it
+    revoke(job.path)
     if pr["state"] != "OPEN":
         raise Stop(2, f"{job.url} is {pr['state']}, not open")
-    revoke(job.path)
     return pr
+
+
+def compared(job: Job, pr: dict, verdict: dict) -> dict:
+    """The verdict with whether the merge commit holds the tree that was tested; recorded once, with one row."""
+    if "tree_matches" in verdict:
+        return verdict
+    store = fleet_store.ensure_store(job.root, job.agent)
+    commit = (pr["mergeCommit"] or {}).get("oid", "")
+    found = commit_tree_on_github(store, github_remote(store, job.slug), commit)
+    verdict = {**verdict, "merge_commit": commit, "tree_matches": found == verdict["tree"]}
+    keep(job, verdict)
+    return verdict
+
+
+def settle(job: Job, pr: dict) -> int:
+    verdict = read(job.path) or {}
+    if not verdict.get("tree") or (verdict.get("url"), verdict.get("head")) != (job.url, pr["headRefOid"]):
+        print(f"{job.url} is merged, and nobody tested it: no verdict for head {pr['headRefOid'][:12]}")
+        return 1
+    if not compared(job, pr, verdict)["tree_matches"]:
+        print(f"{job.url}: the base moved during the run: check the base as it is now")
+        return 1
+    print(f"{job.url}: merged as tested{'' if verdict['green'] else ', but the verdict was not green'}")
+    return 0
 
 
 def run(job: Job) -> int:
     with one_at_a_time(job.path.with_name(job.path.stem.rsplit("-", 1)[0])):
         pr = current(job)
+        if pr["state"] == "MERGED":
+            return settle(job, pr)
         store = fleet_store.ensure_store(job.root, job.agent)
         with fetched(store, github_remote(store, job.slug), pr) as shas:
             return judge(job, Merge(store, pr, *shas))

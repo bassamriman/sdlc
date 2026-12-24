@@ -75,6 +75,14 @@ def fetched(store: Path, remote: str, pr: dict):
             git(store, "update-ref", "-d", ref)
 
 
+def commit_tree_on_github(store: Path, remote: str, commit: str) -> str:
+    """The tree of a commit GitHub holds, by its id: never the base's tip, which other merges move."""
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise Stop(2, f"gh reports no usable merge commit: {commit!r}")
+    must(store, "fetch", "-q", "--no-tags", remote, commit)
+    return must(store, "rev-parse", f"{commit}^{{tree}}")
+
+
 def merged_tree(store: Path, base: str, head: str) -> tuple[str | None, list[str]]:
     """The tree of the merge, or None and the files that conflict."""
     done = git(store, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, head)

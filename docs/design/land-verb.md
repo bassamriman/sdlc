@@ -46,6 +46,26 @@ sequenceDiagram
   O->>G: that command, alone (allow.py takes the flag with a 40 hex value only)
 ```
 
+## Settle after the merge
+```mermaid
+sequenceDiagram
+  participant O as orchestrator
+  participant L as fleet_land
+  participant G as GitHub
+  O->>L: fleet.py land <url>
+  L->>G: pr view: MERGED, mergeCommit, headRefOid
+  alt no verdict with a tree for that head
+    L-->>O: nobody tested it, exit 1
+  else verdict already settled
+    L-->>O: same answer, no second row
+  else
+    L->>G: fetch the merge commit by id (failure: exit 2)
+    L->>L: tree_matches, one row
+    L-->>O: equal: exit 0, different: the base moved, exit 1
+  end
+```
+A silent gh during a settle revokes `green`, but the tree stays, so a later settle still compares it.
+
 ## State of a verdict
 ```mermaid
 stateDiagram-v2
