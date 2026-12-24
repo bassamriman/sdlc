@@ -97,10 +97,10 @@ def kill_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s") -> tuple[subprocess.CompletedProcess | None, str]:
+def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s", started=None) -> tuple[subprocess.CompletedProcess | None, str]:
     """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
     hang the caller; the command leads its own process group, which is killed once it is over, however it ended.
-    `partial` gets what a command over its timeout had written; `key` is the setting the message names."""
+    `partial` gets what a command over its timeout had written; `key` is the setting the message names; `started` is told the group's id."""
     if not is_number(timeout) or timeout <= 0:
         return None, f"{key} must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -108,6 +108,8 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
         process, why = None, ""
         try:
             process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+            if started:
+                started(process.pid)
             process.wait(timeout)
         except subprocess.TimeoutExpired:
             why = f"timed out after {timeout:g}s ({key})"
@@ -123,7 +125,7 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
     return subprocess.CompletedProcess(command, process.returncode, *texts), ""
 
 
-def gate(stack: dict, root) -> bool:
+def gate(stack: dict, root, started=None) -> bool:
     """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
     if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
         return True
@@ -131,7 +133,7 @@ def gate(stack: dict, root) -> bool:
     if not command:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
-    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S))
+    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), started=started)
     if out is None:
         print(f"FAIL perf: {command}\n{why}")
         return False

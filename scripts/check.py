@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import re
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -50,7 +53,7 @@ def time_limit(stack: dict, name: str) -> float:
 def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIMEOUT_S) -> tuple[str, str, int | None]:
     """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
     partial: list = []
-    out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s")
+    out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s", note_step)
     text = ("".join(partial) if out is None else out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
     if out is None:  # no result is never missing and never ratcheted
@@ -126,6 +129,60 @@ def run_sequence(stack: dict, root, verdicts: dict) -> bool:
 HELD = "SDLC_CHECK_SLOT_HELD"  # inherited by the gate's commands, so a check they run does not wait on its parent's slot
 
 
+SLOT: dict = {}  # the held slot's file and holder, so each step can record its process group
+
+
+def started_at(pid: int) -> str:
+    """When the process started, as ps says it: what tells a process from a later one with the same pid."""
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
+    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env, check=False).stdout.strip()
+
+
+def read_holder(path: Path) -> dict:
+    try:
+        found = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def write_holder(handle, holder: dict) -> None:
+    handle.truncate(0)
+    handle.write(json.dumps(holder))
+    handle.flush()
+
+
+def note_step(pgid: int) -> None:
+    if SLOT:
+        write_holder(SLOT["file"], {**SLOT["holder"], "pgid": pgid, "pgid_started": started_at(pgid)})
+
+
+def alive(send, target: int) -> bool:
+    """os.kill or os.killpg with signal 0: whether anything is there."""
+    try:
+        send(target, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def end_orphan(holder: dict) -> None:
+    """A check killed from outside leaves its step running. End that group only when its leader is provably the one recorded."""
+    pid, pgid = holder.get("pid"), holder.get("pgid")
+    if type(pid) is not int or type(pgid) is not int or min(pid, pgid) <= 1 or pgid == os.getpgrp():
+        return
+    if alive(os.kill, pid) or not alive(os.killpg, pgid):
+        return
+    if not holder.get("pgid_started") or started_at(pgid) != holder["pgid_started"]:
+        print(f"check slot: process group {pgid} may be left over from a dead check; that cannot be confirmed, so nothing was ended")
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    print(f"check slot: ended process group {pgid}, left running by a check that died")
+
+
 def slot_limit(fleet_root: Path) -> int | None:
     """fleet.json "check_slots": a value that is not a positive number tightens to one. Unset: a fleet of more than three agents
     gets cores divided by four (at least one), a smaller fleet is unlimited."""
@@ -169,9 +226,16 @@ def check_slot():
         return
     folder = Path(root) / ".sdlc" / "slots"
     folder.mkdir(parents=True, exist_ok=True)
-    with acquire_slot(folder, limit):
+    with acquire_slot(folder, limit) as handle:
         os.environ[HELD] = "1"
-        yield
+        end_orphan(read_holder(Path(handle.name)))
+        holder = {"agent": os.environ.get("SDLC_AGENT_NAME") or "unknown", "pid": os.getpid(), "since": time.time()}
+        write_holder(handle, holder)
+        SLOT.update(file=handle, holder=holder)
+        try:
+            yield
+        finally:
+            SLOT.clear()
 
 
 RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "references" / "record.md"  # the commit gate refuses a message without it
@@ -185,7 +249,7 @@ def main() -> int:
         return 2
     with check_slot():
         verdicts = run_checks(stack, root)
-        green = verdicts is not None and perf.gate(stack, root)
+        green = verdicts is not None and perf.gate(stack, root, note_step)
     if not green:
         return 1
     st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)

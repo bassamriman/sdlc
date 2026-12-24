@@ -24,9 +24,26 @@ sequenceDiagram
 `timeout_s` is one number or `{step: seconds}`; anything else is a malformed definition (exit 2). It is not part of
 the fingerprint: it does not say what green means.
 
+## A killed check leaves no orphan
+
+The slot's lock file holds `{agent, pid, since, pgid, pgid_started}`, emptied and rewritten by each holder.
+
+```mermaid
+flowchart TD
+  T[slot taken, lock held] --> R{file names a dead check.py and a live group?}
+  R -- no --> W[write my own line]
+  R -- yes --> L{leader's start time = recorded?}
+  L -- yes --> K[SIGKILL the group] --> W
+  L -- no or unknown --> P[print one line, end nothing] --> W
+```
+
 ## Pitfalls
 
 | Hazard | Where | State |
 |---|---|---|
 | A step's child that calls `setsid` itself (a nested check's step is one) leaves the group and survives the limit | `perf.bounded` | deferred, verified |
 | `bounded` installs a signal handler, so it works only in the main thread; every caller is there | `perf.bounded` | accepted, inferred |
+| A reused pid or group id could name a stranger's process | `check.end_orphan` | fixed: the leader's start time must match, verified |
+| A group whose leader is gone while members live cannot be confirmed, so it stays | `check.end_orphan` | deferred by design, inferred |
+| A check killed in the moment between starting a step and recording its group leaves an unrecorded orphan | `check.note_step` | deferred, the window is one `ps` call, verified |
+| An orphan is only found by the next check that takes the same slot; a fleet with no slot limit has no file | `check.check_slot` | accepted, verified |

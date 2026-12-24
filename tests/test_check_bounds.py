@@ -85,5 +85,62 @@ class StepsEnd(Repo):
             self.assertFalse((self.dir / ".sdlc" / "state.json").exists())
 
 
+class Fleet(Repo):
+    """A repo whose check takes the one slot of a fleet."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fleet = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.fleet, True)
+        (self.fleet / ".sdlc" / "slots").mkdir(parents=True)
+        (self.fleet / ".sdlc" / "fleet.json").write_text(json.dumps({"check_slots": 1, "agents": []}))
+        self.lock = self.fleet / ".sdlc" / "slots" / "0.lock"
+
+    def in_fleet(self, agent: str = "api") -> dict:
+        return {"SDLC_FLEET_ROOT": str(self.fleet), "SDLC_AGENT_NAME": agent}
+
+    def start(self):
+        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "check.py")], cwd=self.dir, text=True, stdout=subprocess.PIPE,
+                                env=self.env(**self.in_fleet()))
+        assert proc.stdout
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+
+class Orphans(Fleet):
+    def test_the_next_check_ends_what_a_killed_check_left_running(self) -> None:
+        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        first, child = self.start(), self.dir / ".sdlc" / "child"
+        until = time.monotonic() + 20
+        while not (child.exists() and child.read_text().strip() and "pgid" in self.lock.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)  # the step can write before check.py has recorded its group
+        pid = int(child.read_text())
+        self.addCleanup(subprocess.run, ["kill", "-9", str(pid)], capture_output=True)
+        first.kill()
+        first.wait()
+        self.assertTrue(alive(pid), "the step outlives the killed check")
+        self.stack(check=["test"], commands={"test": "true"})
+        out = self.check(**self.in_fleet("web"))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("ended process group", out.stdout)
+        self.assertTrue(gone(pid))
+
+    def test_a_live_group_that_is_not_the_dead_checks_is_left_alone(self) -> None:
+        other = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.lock.write_text(json.dumps({"agent": "api", "pid": dead.pid, "since": 0, "pgid": other.pid,
+                                         "pgid_started": "Thu Jan  1 00:00:00 1970"}))
+        self.stack(check=["test"], commands={"test": "true"})
+        out = self.check(**self.in_fleet("web"))
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("nothing was ended", out.stdout)
+        self.assertIsNone(other.poll())
+
+
 if __name__ == "__main__":
     unittest.main()
