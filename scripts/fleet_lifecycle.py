@@ -83,6 +83,7 @@ def unpushed(repo: Path, base: str | None = None) -> list[str]:
         branches = ["HEAD"]
     else:
         branches = ask("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        lost += ask("stash", "list")  # it goes with a full clone; a worktree's stash is the store's and outlives the folder
     for branch in branches:
         commits = ask("log", "--oneline", branch, "--not", "--remotes")
         if commits and not (base and landed_on(repo, branch, f"origin/{base}")):

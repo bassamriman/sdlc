@@ -13,7 +13,7 @@ from test_store_reap import (
     no_sessions,
     save_done,
 )
-from test_store_worktree import Hermetic, clone_of, make_fleet
+from test_store_worktree import Hermetic, clone_of, git, make_fleet
 
 
 def lose_store(root: Path) -> None:
@@ -60,6 +60,25 @@ class GitDoesNotAnswer(Hermetic):
             report = fleet_migrate.migrate(root, run=True)
         self.assertIn("git could not answer", report["skipped"][0]["why"])
         self.assertTrue((a / ".git").is_dir())
+
+
+class StashIsWork(Hermetic):
+    def test_a_full_clone_with_a_stash_is_kept_and_names_it(self) -> None:
+        root = make_fleet(names=("a",), workspace="clone")
+        a = clone_of(root, "a")
+        (a / "src.py").write_text("changed")
+        git(a, "stash")
+        plan = retire_delete(root)
+        self.assertEqual(plan["clone"], "kept")
+        self.assertIn("stash@{0}", plan["unpushed"][0])
+        self.assertTrue(a.exists())
+
+    def test_a_stash_in_one_worktree_blocks_no_other(self) -> None:
+        root = make_fleet()
+        a, b = clone_of(root, "a"), clone_of(root, "b")
+        (a / "src.py").write_text("changed")
+        git(a, "stash")
+        self.assertEqual((fleet.unpushed(a, "main"), fleet.unpushed(b, "main")), ([], []))
 
 
 if __name__ == "__main__":
