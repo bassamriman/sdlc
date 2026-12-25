@@ -1,8 +1,8 @@
 # fleet.py land
 
 `fleet.py land <PR url>` tests a pull request as the base would look after the merge, and writes a verdict. It merges nothing.
-Do not use it on a real PR before honest-checks has merged: until then a check step has no time limit, so a hung test holds the
-check slot and `land` for ever.
+It relies on the step time limit of `check.py` (`timeout_s`, 1800 seconds when unset), so a hung test ends as red. Do not use a
+copy of the plugin without it on a real PR: there a hung test holds the check slot and `land` for ever.
 
 ## What it does
 - Takes only a PR of a repository in `fleet.json`. Merges its head into the base branch of GitHub, in a scratch tree.

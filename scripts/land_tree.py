@@ -134,8 +134,8 @@ def definition_of(store: Path, base: str, name: str) -> tuple[dict, list[str]]:
         stack = st.definition(Path(folder))
     if isinstance(stack, str):
         raise Stop(2, f"on {name}: {stack}")
-    steps = stack.get("land", stack.get("check", []))
-    if not steps or not isinstance(steps, list) or not all(isinstance(s, str) for s in steps):
+    steps = stack["land"] if "land" in stack else stack.get("check", [])  # state.definition has validated `land`
+    if not steps or not all(isinstance(s, str) for s in steps):
         raise Stop(2, f"on {name}: {st.DEFINITION} has no list of steps to run")
     return stack, steps
 
@@ -147,6 +147,20 @@ def one_at_a_time(folder: Path):
     with folder.with_name(folder.name + ".lock").open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         yield
+
+
+@contextlib.contextmanager
+def slot(stack: dict):
+    """One of the fleet's check slots for these steps; the caller's environment is left as it was."""
+    import check  # lazy: check imports fleet, which imports this module
+
+    nested = check.HELD in os.environ
+    try:
+        with check.check_slot(stack):
+            yield
+    finally:
+        if not nested:
+            os.environ.pop(check.HELD, None)  # the slot leaves it behind, and this caller goes on
 
 
 @contextlib.contextmanager

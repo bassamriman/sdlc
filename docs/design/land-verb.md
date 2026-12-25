@@ -97,8 +97,9 @@ flowchart TD
 - "Cleaned of the last run's files" keeps `node_modules`, `.venv`, `venv` and the stack pack's dependency folders, because
   dependencies are installed there once.
 - `tested` does not change `green`; a green run without a test step says so in its output.
-- The definition fingerprint is `state.fingerprint` of the base's definition; it does not cover the `land` list, which the base
-  commit in the verdict already pins.
+- The definition fingerprint is `state.fingerprint` of the base's definition, the `land` list included.
+- Steps run through `check.run_one`, so each has the limit of `timeout_s`; the slot is taken for the steps `land` runs, and
+  `tested` is `check.tested`.
 
 ## Text
 `skills/orchestrate/SKILL.md` gains step 7, "A pull request is ready", and loses `model:` and `effort:`, which lowered a session
@@ -125,4 +126,5 @@ the owner had set higher. `skills/orchestrate/references/land.md` holds the exit
 | Installed dependencies can be older than the merged lockfile | `land_tree.clean` | deferred: land does not install |
 | `fleet_store.ensure_store` fetches with hooks on and no deadline, so a planted `reference-transaction` hook runs | `fleet_land.run` | deferred: not this branch's file |
 | A runner or config file can weaken a step with no hold | `land_holds.holds` | deferred: more holds are the owner's decision |
-| A hung step holds the slot and the lock | `check.run_one` has no limit | deferred: honest-checks adds it |
+| A hung step holds the slot and the lock | `check.run_one` ends it at `timeout_s` | fixed, verified |
+| The slot leaves `SDLC_CHECK_SLOT_HELD` in the caller's environment | `land_tree.slot` | fixed, verified |

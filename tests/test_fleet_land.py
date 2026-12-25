@@ -442,6 +442,21 @@ class FailsClosed(Land):
             code, out = self.land()
         self.assertEqual((code, self.verdict()["green"]), (0, True), out)
 
+    def test_a_step_over_its_time_limit_is_red(self) -> None:
+        self.main({"sdlc.check.json": json.dumps({"check": ["test"], "land": ["test"], "timeout_s": 1, "commands": {"test": "sleep 30"}})})
+        self.pull(1, {"new.txt": "x\n"})
+        code, out = self.land()
+        self.assertEqual((code, self.verdict()["green"], self.verdict()["steps"][0]["verdict"]), (1, False, "fail"), out)
+
+    def test_a_run_that_takes_a_check_slot_leaves_the_environment_as_it_was(self) -> None:
+        os.environ["SDLC_FLEET_ROOT"] = str(self.root)
+        fleet = json.loads((self.root / ".sdlc" / "fleet.json").read_text())
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({**fleet, "check_slots": 1}))
+        self.pull(1, {"new.txt": "x\n"})
+        before = dict(os.environ)
+        self.assertEqual(self.land()[0], 0)
+        self.assertEqual(dict(os.environ), before)
+
     def test_a_closed_pull_request_loses_its_green(self) -> None:
         self.green(1)
         self.prs[url_of(1)]["state"] = "CLOSED"

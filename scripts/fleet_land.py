@@ -33,6 +33,7 @@ from land_tree import (
     one_at_a_time,
     reuse,
     scrubbed,
+    slot,
     source_slug,
 )
 
@@ -118,12 +119,12 @@ def run_steps(suite: Suite, log: Path) -> tuple[list[dict], bool]:
 
     said, rows, green = io.StringIO(), [], False
     try:
-        with contextlib.redirect_stdout(said), check.check_slot(), scrubbed():
+        with contextlib.redirect_stdout(said), slot({**suite.stack, "check": suite.steps}), scrubbed():
             for name in suite.steps:
                 rows.append(timed(name, suite.stack, suite.tree))
                 if rows[-1]["verdict"] not in PASSING:
                     break
-            green = rows[-1]["verdict"] in PASSING and perf.gate(suite.stack, suite.tree)
+            green = rows[-1]["verdict"] in PASSING and perf.gate(suite.stack, suite.tree, check.note_step)
     finally:
         log.write_text(said.getvalue())
     return rows, green
@@ -181,8 +182,10 @@ def tried(job: Job, merge: Merge, tree: str) -> dict:
     missing = next((s["step"] for s in rows if s["verdict"] == "missing"), None)
     if missing:
         raise Stop(2, f"step {missing} could not start in {suite.tree}: install its tool or the dependencies there, then run land again (output: {log})")
-    tested = any(s["step"].startswith("test") and s["verdict"] in PASSING for s in rows)
-    return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=tested)
+    import check
+
+    ran = check.tested({s["step"]: s["verdict"] for s in rows})
+    return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=ran)
 
 
 def unmoved(job: Job, before: dict) -> dict:
