@@ -100,6 +100,10 @@ flowchart TD
 - The definition fingerprint is `state.fingerprint` of the base's definition; it does not cover the `land` list, which the base
   commit in the verdict already pins.
 
+## Text
+`skills/orchestrate/SKILL.md` gains step 7, "A pull request is ready", and loses `model:` and `effort:`, which lowered a session
+the owner had set higher. `skills/orchestrate/references/land.md` holds the exit codes and what `land` does not stop.
+
 ## Pitfalls
 | Hazard | Where | State |
 |---|---|---|
