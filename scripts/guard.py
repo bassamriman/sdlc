@@ -145,10 +145,10 @@ RECORD_WRITE = re.compile(
     rf"state\.py\W+(?:(?:set|unset)\W+(?:{KEYS})\b|reviewed\b|mark-checked\b)"  # the CLI forms
     rf"|(?:>>?|\btee\b(?:\s+-a)?)\s*[\"']?{STATE_FILE}"  # a redirect or tee into the file
     rf"|\b(?:sed\s+-i|perl\s+-pi)\b[^|;&]*{STATE_FILE}|\b(?:cp|mv|install|ln)\b[^|;&]*(?:{STATE_FILE}|\.sdlc/?)[\"']?\s*(?:[;&|]|$)"  # an in-place edit, or the file or its folder as destination
-)
+    , re.IGNORECASE)  # the macOS disk ignores case: STATE.JSON opens state.json
 CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
 WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
-HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
+HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?(?P<open><<)-?\s*(?P<quote>[\"']?)(?P<end>\w+)(?P=quote)(?P<rest>[^\n]*)\n(?P<body>.*?)\n(?P=end)\b[^\n]*", re.S)
 SORT_FLAGS = r"sort(?:[ \t]+-[bdfnru]+)*"  # -o and --output write a file, --compress-program runs one
 SAFE_SORT = SORT_FLAGS + r"[ \t]*(?=\||$)"
 READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:(?:head|tail|wc|grep)\b[^;&<>$`|]*|" + SAFE_SORT + r"))*$")  # no rg (--pre) and no sed (e command): either can run a program
@@ -156,23 +156,46 @@ READ_FILES = r"(?:[ \t]+(?!-)[\w./-]+)+"
 READ_PART = (rf"""(?:sed[ \t]+-n[ \t]+(?:\d+,\d+p|'\d+,\d+p'|"\d+,\d+p")|cat){READ_FILES}"""  # one line range: any other sed script can run a program
              r"(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*|" + SORT_FLAGS + r"))*(?:[ \t]+(?:2>&1|2?>/dev/null)(?![^ \t;&|]))*")
 READ_LINE = re.compile(rf"(?:cd[ \t]+[\w./][\w./-]*[ \t]*&&[ \t]*)?{READ_PART}(?:[ \t]*(?:&&|;|\|\|)[ \t]*{READ_PART})*[ \t]*\n*")
-SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
+SEGMENT_END = re.compile(r"&&|\|\||;|\n")
 QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
+
+
+def without_fed_text(command: str) -> str:
+    """The line less what each heredoc feeds a command. The rest of its opening line stays, as it may pipe into a shell, and so
+    does what an unquoted word leaves running. A `<<` in quotes or in a comment opens nothing."""
+    shown, out, kept, at = shellread.mask(command), [], 0, 0
+    while found := HEREDOC_BODY.search(command, at):
+        at = found.start("open") + 2
+        if found.start("open") < kept or shown[found.start("open"):at] != "<<":
+            continue
+        runs = [] if found["quote"] else shellread.substitutions(found["body"].replace("'", " ").replace('"', " "))
+        out += [command[kept:found.start()], found["rest"], *(f"\n{inner}" for inner in runs)]
+        kept = at = found.end()
+    return "".join(out) + command[kept:]
+
+
+def line_parts(line: str) -> list[str]:
+    """The commands of a line, split where the shell splits them: a newline or `;` inside quotes splits nothing."""
+    shown, cuts = shellread.mask(line), [0]
+    for end in SEGMENT_END.finditer(shown):
+        cuts += [end.start(), end.end()]
+    cuts.append(len(line))
+    return [part for start, stop in zip(cuts[::2], cuts[1::2]) if (part := line[start:stop].strip())]
 
 
 def only_reads_the_hook(command: str) -> bool:
     """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
     if READ_LINE.fullmatch(command):
         return True
-    stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
-    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
+    parts = line_parts(QUIET.sub("", without_fed_text(command)))
+    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part) for part in parts)
 
 
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
 
 
 # a state.json with no folder of its own in front: a search, a join or a bare open can all reach the record by it
-BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+")
+BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+", re.IGNORECASE)
 
 
 # The record guard reads every line as it always did. Only a line that is wholly one of the shapes below, where a record is
@@ -319,9 +342,14 @@ def harmless_python(code: str, folder: str) -> bool:
     return bool(written) or not RECORD_CALLS.search(code)
 
 
-def moves_elsewhere(folder: str) -> bool:
-    """A `cd` the guard could resolve to another folder than the shell does: it drops `name/..` by text, and may search CDPATH."""
-    return bool(folder) and bool(os.environ.get("CDPATH") or {"..", ".vol"} & set(folder.split("/")))
+def moves_elsewhere(folder: str, cwd: str) -> bool:
+    """A `cd` the guard could resolve to another folder than the shell does. CDPATH and shell options can lead a bare name away,
+    and `name/..` is dropped by text: only an existing folder written with ./ or as an absolute path holds."""
+    if not folder:
+        return False
+    if not folder.startswith(("./", "/")) or {"..", ".vol"} & set(folder.split("/")):
+        return True
+    return not os.path.isdir(os.path.join(cwd, folder))
 
 
 def only_text(command: str, cwd: str) -> bool:
@@ -329,7 +357,7 @@ def only_text(command: str, cwd: str) -> bool:
     if BUS_SEND.fullmatch(command) or COMMIT_TEXT.fullmatch(command):
         return True
     found = PYTHON_CODE.fullmatch(command)
-    if not found or moves_elsewhere(found["folder"]):
+    if not found or moves_elsewhere(found["folder"], cwd):
         return False
     if found["code"] is None:
         if found["end"] in found["body"].split("\n"):
@@ -343,9 +371,13 @@ def only_text(command: str, cwd: str) -> bool:
 
 def names_record(command: str, body: str, cwd: str) -> bool:
     """Whether code that writes may be writing the record. Only a name that is plainly the project's own (data/state.json, game_state.json) is not."""
-    if ".sdlc" in command or ".sdlc" in cwd:
-        return bool(re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body))
+    if ".sdlc" in command.lower() or ".sdlc" in cwd.lower():
+        return bool(re.search(r"state[\"']?\s*\+|\.sdlc\b.*\bstate|state\.json", body, re.IGNORECASE))
     return bool(BARE_RECORD.search(body))
+
+
+def code_writes(body: str) -> bool:
+    return bool(WRITE_SIGN.search(body)) or shellread.moves_file(body)
 
 
 def forges_record(command: str, cwd: str = "") -> bool:
@@ -356,9 +388,9 @@ def forges_record(command: str, cwd: str = "") -> bool:
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
     runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
-    if code and "fleet.json" in body and WRITE_SIGN.search(body):
+    if code and "fleet.json" in body.lower() and code_writes(body):
         return True  # the live gates: an agent does not write what it is gated by
-    return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (names_record(command, body, cwd) and WRITE_SIGN.search(body))))
+    return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (names_record(command, body, cwd) and code_writes(body))))
 
 
 DEFINITION_PATH = r"""(?:[^\s;&|<>"']*/)?(?:sdlc\.check\.json|\.sdlc/stack\.json)"""
@@ -381,11 +413,12 @@ SHELL_BODY = re.compile(r"""(?:\b(?:ba|z|da)?sh(?:\s+-\w+)*\s+-\w*c|\beval)\s+([
 def writes_definition(command: str) -> bool:
     """A shell command or interpreter body that changes what the check gate runs. Heredoc data and quoted prose are not commands."""
     line, fed = shellread.without_heredocs(command)
-    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in command else [])
+    names = [DEFINITION_PATH] + ([BARE_STACK] if ".sdlc" in command.lower() else [])
     unquoted = shellread.QUOTED.sub(lambda m: "''" if " " in m.group(0) else m.group(0), line)
     unquoted = "\n".join([unquoted] + [body for _, body in SHELL_BODY.findall(line)])
     bodies = [body for _, body in fed] + [body for body, _ in isolate.code_bodies(command, ".")]
-    return any(re.search(shell_writes(n), unquoted) or any(re.search(n, body) and shellread.WRITE_SIGN.search(body) for body in bodies) for n in names)
+    writing = [body for body in bodies if shellread.WRITE_SIGN.search(body) or shellread.moves_file(body)]
+    return any(re.search(shell_writes(n), unquoted, re.IGNORECASE) or any(re.search(n, body, re.IGNORECASE) for body in writing) for n in names)
 
 
 def other_head(arguments: str, cwd: str | None) -> bool:

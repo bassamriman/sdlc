@@ -15,3 +15,10 @@ flowchart LR
   G --> A{refused?}
   I --> A
 ```
+
+## What an agent is gated by
+- The names of the records, the fleet's config and Claude's settings are matched with case ignored, as the disk reads them.
+- Code that moves a file with one argument counts as a write. A string's two-argument `replace` does not.
+- A line reads the review hook only when each of its commands reads. A newline separates commands, a heredoc gives up its body
+  and keeps the rest of its opening line, and what an unquoted delimiter leaves running is judged too.
+- The Python shape follows a `cd` only into an existing folder written with `./` or as an absolute path.

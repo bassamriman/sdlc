@@ -38,6 +38,36 @@ def unquoted(text: str) -> str:
     return text[1:-1] if len(text) > 1 and text[0] in "'\"" and text[-1] == text[0] else text
 
 
+MOVE_CALL = re.compile(r"\.\s*(?:replace|rename)\s*\(")
+UNBOUND_MOVE = re.compile(r"\bPath\s*\.\s*(?:replace|rename)\b")
+
+
+def call_arguments(code: str, start: int) -> list[str]:
+    """The arguments of the call whose opening parenthesis is at `start`, split at its own commas."""
+    end, depth, parts, at = closing_paren(code, start), 0, [""], start + 1
+    while at < end:
+        quoted = quote_end(code, at) if code[at] in "'\"" else -1
+        if code[at] == "\\":
+            quoted = at + 1
+        step = quoted - at + 1 if quoted >= at else 1
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(code[at], 0)
+        if code[at] == "," and not depth:
+            parts.append("")
+        else:
+            parts[-1] += code[at:at + step]
+        at += step
+    return [p.strip() for p in parts if p.strip()]
+
+
+def moves_file(code: str) -> bool:
+    """A replace or rename with one argument moves a file: pathlib's. A string's replace takes two, and a table's rename names a keyword."""
+    for found in MOVE_CALL.finditer(code):
+        arguments = call_arguments(code, found.end() - 1)
+        if len(arguments) == 1 and not re.match(r"(?!target\b)\w+\s*=(?!=)", arguments[0]):
+            return True
+    return bool(UNBOUND_MOVE.search(code))
+
+
 def double_end(text: str, start: int) -> int:
     """Index of the quote closing the double quote at `start`, past any $(...) with quoting of its own; -1 when it never closes."""
     at = start + 1

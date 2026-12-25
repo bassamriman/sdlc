@@ -184,7 +184,6 @@ class Gated(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP1)
 
-    @unittest.expectedFailure
     def test_what_an_agent_is_gated_by(self) -> None:
         self.assert_table(SLICE1)
 

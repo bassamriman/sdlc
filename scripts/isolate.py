@@ -23,8 +23,8 @@ PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(
 
 
 DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$")  # what "green" means is not the agent's to change
-PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json")  # named by code that writes: these, and Claude's settings below
-SETTINGS_NAME = re.compile(r"settings(\.local)?\.json")
+PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json", re.IGNORECASE)  # named by code that writes: these, and Claude's settings below
+SETTINGS_NAME = re.compile(r"settings(\.local)?\.json", re.IGNORECASE)
 PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
 
 
@@ -341,8 +341,9 @@ def code_bodies(command: str, cwd: str) -> list[tuple[str, str]]:
 
 
 def writes_protected(code: str, cwd: str) -> bool:
-    claude_settings = SETTINGS_NAME.search(code) and ".claude" in code + cwd
-    return bool(shellread.WRITE_SIGN.search(code) and (PROTECTED_NAME.search(code) or claude_settings))
+    claude_settings = SETTINGS_NAME.search(code) and ".claude" in (code + cwd).lower()
+    writes = shellread.WRITE_SIGN.search(code) or shellread.moves_file(code)
+    return bool(writes and (PROTECTED_NAME.search(code) or claude_settings))
 
 
 def grants_trust(command: str, cwd: str) -> bool:
