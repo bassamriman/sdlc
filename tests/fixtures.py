@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-import test_leftovers  # noqa: E402
+import test_leftovers
 
 test_leftovers.claim()  # a lone module that only builds fixtures tidies up too
 

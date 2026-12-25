@@ -58,7 +58,7 @@ def abandoned(base: Path) -> list[Path]:
         match = NAME.fullmatch(entry.name)
         if not match:
             continue
-        with contextlib.suppress(OSError, OverflowError):
+        with contextlib.suppress(OSError, OverflowError, ValueError):  # ValueError: a record that is not text
             if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_uid == os.getuid() \
                     and gone(int(match[1]), Path(entry.path)):
                 found.append(Path(entry.path))

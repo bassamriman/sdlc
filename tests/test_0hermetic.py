@@ -13,7 +13,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-import test_leftovers  # noqa: E402
+import test_leftovers
 
 test_leftovers.claim()  # before anything below, or any later module, makes a temporary folder
 REAL_HOME = os.environ.get("HOME", "")

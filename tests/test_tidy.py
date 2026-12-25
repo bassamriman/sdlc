@@ -9,10 +9,13 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 # isort: off
-import test_0hermetic  # noqa: F401  (a lone run of this module gets the scratch HOME)
+import test_0hermetic  # noqa: F401  (a lone run of this module gets the scratch HOME; puts scripts/ on the path)
+
+import fleet_disk
 # isort: on
 
 TESTS = Path(__file__).resolve().parent
@@ -44,7 +47,13 @@ class Runs(unittest.TestCase):
         return run
 
     def ready(self, run: subprocess.Popen) -> None:
+        assert run.stdout
         self.assertEqual(run.stdout.readline(), "ready\n", "the run did not start")
+
+    def finished(self, run: subprocess.Popen) -> None:
+        """To its end, having got as far as making its folders: a run that crashed at the start would leave nothing too."""
+        out, err = run.communicate(timeout=60)
+        self.assertTrue(out.startswith("ready\n"), err)
 
     def left(self) -> list:
         return sorted(os.listdir(self.base))
@@ -54,7 +63,7 @@ class NothingLeft(Runs):
     def test_however_the_run_ends(self) -> None:
         for end in ("", "raise AssertionError('red')", "raise KeyboardInterrupt"):
             with self.subTest(end=end):
-                self.start(end).communicate(timeout=60)
+                self.finished(self.start(end))
                 self.assertEqual(self.left(), [])
 
     def test_ended_with_a_signal(self) -> None:
@@ -68,7 +77,7 @@ class NothingLeft(Runs):
                 self.assertEqual(self.left(), [])
 
     def test_a_module_that_only_builds_fixtures(self) -> None:
-        self.start(first="import fixtures").communicate(timeout=60)
+        self.finished(self.start(first="import fixtures"))
         self.assertEqual(self.left(), [])
 
     def test_a_program_still_writing(self) -> None:
@@ -77,7 +86,7 @@ class NothingLeft(Runs):
                   "while time.time() < end:\n"
                   "    try: tempfile.mkdtemp()\n"
                   "    except OSError: break\n")
-        self.start(f"subprocess.Popen([sys.executable, '-c', {writer!r}]); import time; time.sleep(0.1)").communicate(timeout=60)
+        self.finished(self.start(f"subprocess.Popen([sys.executable, '-c', {writer!r}]); import time; time.sleep(0.1)"))
         time.sleep(0.4)
         self.assertEqual(self.left(), [])
 
@@ -98,14 +107,14 @@ class KilledRuns(Runs):
 
     def test_the_next_run_removes_the_folder_of_a_killed_one(self) -> None:
         self.killed()
-        self.start().communicate(timeout=60)
+        self.finished(self.start())
         self.assertEqual(self.left(), [])
 
     def test_a_living_run_keeps_its_folder(self) -> None:
         living = self.start("sys.stdin.read(); print(os.path.isdir(left))")
         self.ready(living)
         before = self.left()
-        self.start().communicate(timeout=60)
+        self.finished(self.start())
         self.assertEqual(self.left(), before)
         self.assertEqual(living.communicate("", timeout=60)[0], "True\n")
         self.assertEqual(self.left(), [])
@@ -115,7 +124,7 @@ class KilledRuns(Runs):
             (self.base / name).mkdir()
             if owner:
                 (self.base / name / "owner").write_text(owner)
-        self.start().communicate(timeout=60)
+        self.finished(self.start())
         self.assertEqual(self.left(), [NAME.format(1)])  # alive and nothing recorded: kept
 
     def test_nothing_with_another_name_is_touched(self) -> None:
@@ -131,9 +140,38 @@ class KilledRuns(Runs):
         removed = self.base / f"sdlc-tests-{gone.pid}-wxyz5678"
         removed.mkdir()
         (removed / "link").symlink_to(outside)
-        self.start().communicate(timeout=60)
+        self.finished(self.start())
         self.assertEqual(self.left(), sorted([*others, NAME.format(gone.pid)]))
         self.assertEqual((outside / "kept").read_text(), "x")
+
+    def test_a_record_that_cannot_be_read_as_text_keeps_the_folder(self) -> None:
+        (self.base / NAME.format(1)).mkdir()
+        (self.base / NAME.format(1) / "owner").write_bytes(b"\xff\xfe")
+        self.finished(self.start())
+        self.assertEqual(self.left(), [NAME.format(1)])
+
+
+class Refusal(unittest.TestCase):
+    """A launch refused for lack of room names the test folders that killed runs left; it removes none of them."""
+
+    def refused(self, leftovers: int) -> tuple[str, list]:
+        root, base = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()).resolve()
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        for number in range(leftovers):
+            (base / f"sdlc-tests-{gone.pid}-abcd000{number}").mkdir()
+        (base / "tmpabcd1234").mkdir()
+        with unittest.mock.patch.object(fleet_disk, "free_bytes", return_value=0), \
+                unittest.mock.patch.object(tempfile, "tempdir", str(base)):
+            return fleet_disk.refusal(root) or "", os.listdir(base)
+
+    def test_it_names_how_many_there_are(self) -> None:
+        message, kept = self.refused(2)
+        self.assertIn("2 test folders left by killed runs", message)
+        self.assertEqual(len(kept), 3)
+
+    def test_it_says_nothing_when_there_are_none(self) -> None:
+        self.assertNotIn("test folder", self.refused(0)[0])
 
 
 if __name__ == "__main__":

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 import record
+import test_leftovers
 from fleet_clean import human
 from fleet_core import _load, repo_dir
 from fleet_deps import unused_keys
@@ -84,13 +86,20 @@ def refusal(root: Path) -> str | None:
     if free is None:
         return f"launch refused: cannot read the free space under {root}"
     if free < floor * GB:
-        return f"launch refused: {human(free)} free, under the {floor} GB floor (limits.free_gb); {remedy}"
+        return f"launch refused: {human(free)} free, under the {floor} GB floor (limits.free_gb); {remedy}{leftovers()}"
     if cap is None:
         return None
     total = du(root)["total_bytes"]
     if total >= limit(fleet, "disk_gb", 0) * GB:
         return f"launch refused: the fleet uses {human(total)}, its cap is limits.disk_gb={cap}; {remedy}"
     return None
+
+
+def leftovers() -> str:
+    """Named, never removed here: the temporary folder is not the fleet's."""
+    temp = tempfile.gettempdir()
+    count = len(test_leftovers.abandoned(Path(temp)))
+    return f"; {count} test folders left by killed runs are in {temp}, the next test run removes them" if count else ""
 
 
 def warning(root: Path) -> str | None:
