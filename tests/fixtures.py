@@ -6,22 +6,26 @@ invisible to another. What a build writes outside its folder (HOME, the data fol
 that depends on it builds its own. Python 3.9+."""
 from __future__ import annotations
 
-import atexit
 import os
 import shutil
+import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import test_leftovers  # noqa: E402
+
+test_leftovers.claim()  # a lone module that only builds fixtures tidies up too
+
 _built: dict = {}
 
 
 def template(key: str, build: Callable[[Path], Any]) -> tuple[Path, Any]:
-    """The folder `build` filled and what it returned; built on first use, removed when the run ends."""
+    """The folder `build` filled and what it returned; built on first use, removed with the run's folder."""
     if key not in _built:
         folder = Path(tempfile.mkdtemp(prefix="sdlc-template-")).resolve()
-        atexit.register(shutil.rmtree, folder, True)
         _built[key] = (folder, build(folder))
     return _built[key]
 
