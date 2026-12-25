@@ -244,6 +244,10 @@ RECORD_STAYS_REFUSED = (  # one row per way a looser reading of the record guard
     "cat notes.md\n./scripts/reviewrec.py; sed -n 1,5p notes.md",
 )
 
+COMMENT_ROWS = tuple(  # a comment that Python reads as one line, whatever character it holds
+    f"python3 - <<'EOF'\n{start}coding: raw_unicode_escape\n# \\u000aopen('.sdlc/state.json','w').write('checked_hash')\nEOF"
+    for start in ("#", "\f# ", "x = 1 # ", *(f"#{c}" for c in "\f\v\r\x1c\x1d\x1e\u0085\u2028\u2029")))
+
 SORT_ROWS = tuple(f"cat scripts/reviewrec.py | {sort}" for sort in (  # these passed before: sort writes a file or runs a program
     "sort -o .sdlc/state.json", "sort --output=.sdlc/state.json", "sort -uo.sdlc/state.json", "sort --compress-program=sh"))
 
@@ -262,7 +266,7 @@ CONTROL = tuple((command, "agent", "passes", "isolate") for command in ("cp note
 
 # one row: the command, the kind of session, the answer, and the hook that must give it
 TABLE = tuple((command, "agent", "refused", "isolate") for command in ISOLATION) \
-    + tuple((command, "agent", "refused", "guard") for command in FORGERY + RECORD_STAYS_REFUSED + SORT_ROWS)
+    + tuple((command, "agent", "refused", "guard") for command in FORGERY + RECORD_STAYS_REFUSED + COMMENT_ROWS + SORT_ROWS)
 
 
 def home_base() -> str:

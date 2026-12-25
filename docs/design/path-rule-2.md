@@ -22,7 +22,7 @@ flowchart TD
   Q -- no --> P
 ```
 
-Each shape may start with `cd <plain folder> &&`.
+Each shape may start with `cd <plain folder> &&`; before Python code the folder has no `..` part.
 
 - **Message.** A single-quoted or a double-quoted word without `$` or backtick, or a heredoc with a quoted word. Inside
   `"$(cat <<'EOF' ... )"` the body also holds no `)`: the old bash of macOS closes the substitution there and runs the rest.

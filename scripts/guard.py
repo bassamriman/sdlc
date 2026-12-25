@@ -218,7 +218,8 @@ RECORD_FILES = {"state.json", "fleet.json"}
 RECORD_CALLS = re.compile(r"\b(?:mark_checked|record_review)\b")
 PLAIN_PATH = re.compile(r"[\w./ +@-]+", re.ASCII)  # the macOS disk folds other letters onto these: U+017F opens .sdlc
 NEW_FILE = re.compile(r"(?:.*/)?(?:[^/]+\.(?:md|txt)|test_\w+\.py)")  # a new file of another name could be imported
-CODING_COMMENT = re.compile(r"^[ \t\f]*#.*coding[:=]", re.MULTILINE)  # Python would run other text than the one parsed here
+CODING_COMMENT = re.compile(r"#[^\n]*coding[:=]")  # only a newline ends a comment for Python
+UNPRINTABLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")  # honest code holds none
 
 
 def safe_import(node: ast.AST) -> bool:
@@ -303,7 +304,7 @@ def imports_first(tree: ast.Module) -> bool:
 
 def harmless_python(code: str, folder: str) -> bool:
     """The code can only read, or write files it names that are no record. Anything not on the lists above fails."""
-    if CODING_COMMENT.search("\n".join(code.splitlines())):
+    if CODING_COMMENT.search(code) or UNPRINTABLE.search(code):
         return False
     try:
         tree = ast.parse(code)
@@ -318,12 +319,17 @@ def harmless_python(code: str, folder: str) -> bool:
     return bool(written) or not RECORD_CALLS.search(code)
 
 
+def moves_elsewhere(folder: str) -> bool:
+    """A `cd` the guard could resolve to another folder than the shell does: it drops `name/..` by text, and may search CDPATH."""
+    return bool(folder) and bool(os.environ.get("CDPATH") or {"..", ".vol"} & set(folder.split("/")))
+
+
 def only_text(command: str, cwd: str) -> bool:
     """The whole line is a shape in which naming a record cannot write one."""
     if BUS_SEND.fullmatch(command) or COMMIT_TEXT.fullmatch(command):
         return True
     found = PYTHON_CODE.fullmatch(command)
-    if not found:
+    if not found or moves_elsewhere(found["folder"]):
         return False
     if found["code"] is None:
         if found["end"] in found["body"].split("\n"):

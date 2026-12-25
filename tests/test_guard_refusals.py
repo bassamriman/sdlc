@@ -74,6 +74,16 @@ class RecordGuard(unittest.TestCase):
         os.link(self.dir / ".sdlc" / "state.json", self.dir / "notes.md")
         self.assertEqual(self.answer("python3 -c 'open(\"notes.md\",\"w\").write(\"checked_hash\")'"), "refused")
 
+    def test_a_cd_the_shell_reads_differently_is_not_followed(self) -> None:
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "state.json").write_text("{}")
+        (self.dir / "real" / "sub").mkdir(parents=True)
+        (self.dir / "dlink").symlink_to(self.dir / "real" / "sub")
+        (self.dir / "note.md").symlink_to(self.dir / ".sdlc" / "state.json")  # the shell's `cd dlink/..` stays here
+        for folder in ("dlink/..", "/.vol/1/2"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.answer(f"cd {folder} && python3 -c 'open(\"note.md\",\"w\").write(\"checked_hash\")'"), "refused")
+
     def test_harmless_lines_pass(self) -> None:
         for command in PASSES:
             with self.subTest(command=command):
