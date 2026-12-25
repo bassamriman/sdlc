@@ -16,7 +16,6 @@ import shellread
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
 TEMP_ROOTS = ("/var/folders/", "/private/var/folders/")  # where the user's own $TMPDIR lies on macOS
-TEMP_NAMED = re.compile(r"(?<![$\w])(?<!\$\{)TMPDIR\b")  # the variable named other than read: the line may point it elsewhere
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
@@ -57,10 +56,10 @@ def real_place(path: str) -> bool:
 
 
 def own_temp(command: str) -> str | None:
-    """The user's own temp folder, when this line can be trusted to mean the same one; else None."""
+    """The user's own temp folder, for a plain line: nothing on it can point TMPDIR elsewhere or build a path that climbs out."""
     value = os.environ.get("TMPDIR", "")
     real = os.path.realpath(value) + os.sep if value else ""
-    return real if real.startswith(TEMP_ROOTS) and real not in TEMP_ROOTS and not TEMP_NAMED.search(command) else None
+    return real if real.startswith(TEMP_ROOTS) and real not in TEMP_ROOTS and plain_line(command, globs=False) else None
 
 
 def scratch(path: str, temp: str | None) -> bool:
@@ -70,7 +69,7 @@ def scratch(path: str, temp: str | None) -> bool:
     real = os.path.realpath(path) + os.sep
     fleet = (os.path.dirname(os.path.realpath(os.environ["SDLC_AGENT_WORKSPACE"])), os.environ.get("SDLC_FLEET_ROOT"))
     kept = [os.path.join(os.path.realpath(folder), "") for folder in fleet if folder]
-    return real.startswith(temp) and not any(real.startswith(folder) or folder.startswith(real) for folder in kept)
+    return real.startswith(temp) and real != temp and not any(real.startswith(folder) or folder.startswith(real) for folder in kept)
 
 
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
@@ -84,36 +83,78 @@ BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|se
 GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
 
 
-# what a write verb writes: read with certainty for the shapes below, else the whole segment is judged as before
+# what a write verb writes. Narrowed only on a plain line: simple commands from a short list, every word written as it reads.
+# Any other line keeps every path judged, so a shape nobody thought of gets the answer it always got
 SHELL_WORD = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\()])+''', re.DOTALL)
-NOISE = (re.compile(r"(?<!\S)#.*", re.DOTALL), re.compile(r"\d*>&(?:\d+|-)"), re.compile(r"<<-?\s*[\"']?\w+[\"']?"),
+NOISE = (re.compile(r"(?<!\S)#.*", re.DOTALL), re.compile(r"\d*>&(?:\d+|-)"),
          re.compile(r"(?<!<)\d*<(?![<(&>])\s*[^\s;&|<>()]+"), REDIRECT)  # a comment, a duplicated stream, what is only read, and redirects
+TEMP_WORD = r"\$(?:TMPDIR\b|\{TMPDIR\})(?:/[\w./@+-]*)?"  # the one variable a plain word may hold
+PLAIN = re.compile(rf'''(?:'[^']*'|"(?:[^"$`\\]|{TEMP_WORD})*"|{TEMP_WORD}|(?:~(?=/))?[\w./@%+=:,^#-]+)''')  # a word that reads as written
+GLOB = re.compile(r"(?!.*(?:^|/)\.[^/]*[*?\[])[\w./@%+=:,^-]*/[\w./@%+=:,^*?\[\]-]*")  # under a folder, never matching hidden files
+CONTROL = re.compile(r"\.claude|\.git(?![\w-])|\.sdlc|settings(?:\.local)?\.json|sdlc\.check\.json", re.IGNORECASE)  # copied by name into a folder
+NARROWED = {"cp", "rsync", "install", "sed", "perl", "chmod", "chown", "tee", "mv", "rm", "mkdir", "touch", "truncate"}
+HARMLESS = {"ls", "cat", "head", "tail", "grep", "wc", "echo", "pwd", "true"}  # none changes a variable, a folder or a file
+LEADING_CD = re.compile(r"\s*cd\s+[^-\s]\S*\s*&&")
 SAFE_OPTIONS = {  # options of a copy that take no value, write nothing else and leave every source as it is
     "cp": re.compile(r"-[afinprRvLPHXc]+|--"),
     "rsync": re.compile(r"-[avzrhnqculptgoDP]+|--(?:delete|verbose|archive|recursive|dry-run)?"),
     "install": re.compile(r"-[Ccpv]+|--"),
 }
 SED_FLAGS, PERL_FLAGS, MODE_FLAGS = re.compile(r"-(?:i(?:\.\w+)?|[Enrsz]+)"), re.compile(r"-(?:[pnlwi]+|i\.\w+|0\d*)"), re.compile(r"-[RvfhHLP]+")
-SED_ACTS = re.compile(r"(?:^|[;{}\n/#|,:!@%]|\d|\$)[gpiImM]*\s*[wW](?:\s|(?=[/~.$]))"  # writes another file
-                      r"|(?:^|[;{}\n/]|\d|\$)\s*e(?:\s|$)|[^a-zA-Z\s][gpiImM0-9]*e[gpiImM0-9]*\s*(?:[;}\n]|$)")  # runs a command
-PERL_ACTS = re.compile(r"`|\b(?:qx|system|exec|open|unlink|rename|require|eval)\b")
+SUBSTITUTE = r"(?:s|y)([/#|,:_!=+])(?:(?!\1)[^\\\n]|\\.)*\1(?:(?!\1)[^\\\n]|\\.)*\1"
+SCRIPTS = {  # the only programs dropped from judging: ones that change text and can do nothing else
+    "sed": re.compile(rf"(?:{SUBSTITUTE}[gIip0-9]*|(?:\d+|\$)(?:,(?:\d+|\$))?[dp]|/[^/\n]*/[dp])(?:;|$)"),
+    "perl": re.compile(rf"{SUBSTITUTE}[gimsx0-9]*(?:;|$)"),
+}
+# a bracket hides a delimiter from sed; perl runs code held in a subscript or a block
+SCRIPT_RISK = {"sed": re.compile(r"\["), "perl": re.compile(r"\[|@|\$(?![1-9](?![\[{\w-])|[/#|,:!=+]|$)|\(\?\??\{")}
 
 
 def bare_words(segment: str, shown: str) -> list[str] | None:
-    """The command's own words without comments, inputs and redirects; None when shell syntax or an open quote is left over."""
-    for joined in re.finditer(r"\\\n", segment):
-        segment, shown = (t[:joined.start()] + "  " + t[joined.end():] for t in (segment, shown))
+    """The command's own words without comments, inputs and redirects; None when any other shell syntax is on the segment."""
+    if re.search(r"\$\(|`|<<", shown) or "\\\n" in segment:
+        return None
     for noise in NOISE:
         for found in list(noise.finditer(shown)):
             segment, shown = (t[:found.start()] + " " * len(found.group(0)) + t[found.end():] for t in (segment, shown))
-    text = segment[shellread.command_start(shown):]
-    if re.search(r"[<>`]|\$\(", shown) or SHELL_WORD.sub("", text).strip(" \t\n(){}"):
+    if re.search(r"[<>(){}]", shown.replace("${TMPDIR}", "")) or SHELL_WORD.sub("", segment).strip():
         return None
-    return SHELL_WORD.findall(text)
+    return SHELL_WORD.findall(segment)
+
+
+def command_name(word: str) -> str:
+    return re.sub(r"^(?:/usr)?/bin/", "", word)
+
+
+def plain_words(segment: str, shown: str, *, globs: bool) -> list[str] | None:
+    words = bare_words(segment, shown)
+    if words is None or not all(PLAIN.fullmatch(w) or globs and GLOB.fullmatch(w) for w in words):
+        return None
+    return words
+
+
+def plain_line(command: str, *, globs: bool = True) -> bool:
+    """Every command on the line is written plainly and is one of a short list; only one `cd <folder> &&` may lead. A copy
+    that can recreate a link is alone, so nothing after it can write through one."""
+    commands = [plain_words(segment, shown, globs=globs) for segment, shown in shellread.segments(command)]
+    if any(words is None for words in commands):
+        return False
+    run = [words for words in commands if words]
+    if run and run[0][0] == "cd":
+        if len(run[0]) != 2 or not LEADING_CD.match(command):
+            return False
+        run = run[1:]
+    if any(command_name(words[0]) not in NARROWED | HARMLESS for words in run):
+        return False
+    return len(run) == 1 or not any(links_kept(command_name(words[0]), words[1:]) for words in run)
+
+
+def links_kept(name: str, args: list[str]) -> bool:
+    return name == "rsync" or name == "cp" and any(re.fullmatch(r"-\w*[aRrP]\w*", shellread.unquoted(a)) for a in args)
 
 
 def script_and_operands(command: str, args: list[str]) -> tuple[list[str], list[str]] | None:
-    """(scripts given by -e, the other operands); None for a flag not known here."""
+    """(the script or mode, the files); None for a flag not known here."""
     flags, scripts, operands, rest = {"sed": SED_FLAGS, "perl": PERL_FLAGS}.get(command, MODE_FLAGS), [], [], iter(args)
     for word in rest:
         bare = shellread.unquoted(word)
@@ -123,61 +164,81 @@ def script_and_operands(command: str, args: list[str]) -> tuple[list[str], list[
             return None
         elif bare and not bare.startswith("-"):  # sed -i '' has an empty backup suffix
             operands.append(word)
-    return scripts, operands
+    if scripts or command == "perl":  # perl without -e runs its first operand as a program
+        return (scripts, operands) if scripts else None
+    return [shellread.unquoted(w) for w in operands[:1]], operands[1:]
+
+
+def only_edits_text(command: str, script: str) -> bool:
+    if command in SCRIPT_RISK and SCRIPT_RISK[command].search(script):
+        return False
+    return command not in SCRIPTS or bool(script) and not SCRIPTS[command].sub("", script)
 
 
 def edited_files(command: str, args: list[str]) -> list[str] | None:
-    """The files sed, perl, chmod or chown change: every operand but the script or mode. None for a flag not known here, or a
-    script that could write or run something itself."""
+    """The files sed, perl, chmod or chown change; None unless the script or mode is one that can do nothing else."""
     read = script_and_operands(command, args)
-    if read is None:
+    if not read or not read[1] or not all(only_edits_text(command, script) for script in read[0]):
         return None
-    scripts, operands = read
-    if command == "perl" and not scripts:
-        return None  # the first operand is a program file, which may do anything
-    if not scripts:
-        scripts, operands = [shellread.unquoted(w) for w in operands[:1]], operands[1:]
-    acts = {"sed": [SED_ACTS], "perl": [PERL_ACTS, shellread.WRITE_SIGN]}.get(command, [])
-    return None if not operands or any(a.search(script) for a in acts for script in scripts) else operands
+    return read[1]
 
 
-def copy_destination(command: str, args: list[str]) -> list[str] | None:
-    """The last operand of cp, rsync or install. None for any other option, and for ln: a link lets a later write reach its source."""
+def may_bring_more(command: str, args: list[str], sources: list[str], target: str, cwd: str) -> bool:
+    """The copy would make something its destination does not show: a link to a source, or files merged over a clone's own."""
+    if not links_kept(command, args):
+        return False
+    if any(os.path.islink(resolve(shellread.unquoted(s), cwd).rstrip("/")) for s in sources):
+        return True
+    landed = os.path.join(os.path.realpath(resolve(shellread.unquoted(target), cwd)), "")
+    holds_control = any(os.path.exists(os.path.join(landed, name)) for name in (".git", ".claude", ".sdlc"))
+    return holds_control or os.path.join(os.path.realpath(cwd), "").startswith(landed)
+
+
+def copy_destination(command: str, args: list[str], cwd: str) -> list[str] | None:
+    """The last operand of cp, rsync or install. None for any other option, a remote host, and for ln: a link lets a later
+    write reach its source."""
     safe = SAFE_OPTIONS.get(command)
     options = [w for w in map(shellread.unquoted, args) if w.startswith("-")]
     operands = [w for w in args if not shellread.unquoted(w).startswith("-")]
     if not safe or len(operands) < 2 or not all(safe.fullmatch(o) for o in options):
         return None
-    return operands[-1:]
+    remote = command == "rsync" and any(re.match(r"[^/]*:", shellread.unquoted(w)) for w in operands)
+    return None if remote or may_bring_more(command, args, operands[:-1], operands[-1], cwd) else operands[-1:]
 
 
-def leaves_by_name(word: str, cwd: str) -> bool:
-    """A relative destination that climbs back out, or passes through a link: its text does not say where it lands."""
+def unsure_where(word: str, cwd: str) -> bool:
+    """A destination whose text does not say where it lands: it climbs back out, passes through a link, or is a relative
+    name outside the folder the command runs in."""
     name = shellread.unquoted(word)
     parts = [p for p in name.split("/") if p not in ("", ".")]
     if ".." in parts[next((i for i, p in enumerate(parts) if p != ".."), len(parts)):]:
         return True
-    return not name.startswith(("/", "~", "$")) and os.path.realpath(os.path.join(cwd, name)) != os.path.normpath(os.path.join(os.path.realpath(cwd), name))
+    if name.startswith(("/", "~", "$")):
+        return False
+    home = os.path.realpath(cwd)
+    landed = os.path.realpath(os.path.join(cwd, name))
+    return "$" in cwd or landed != os.path.normpath(os.path.join(home, name)) or not (landed + os.sep).startswith(home + os.sep)
 
 
 def destinations(segment: str, shown: str, cwd: str) -> list[str] | None:
-    """The words this write verb writes to. None: not read with certainty, so every path in the segment is judged."""
-    at = shellread.command_start(shown)
-    verb, words = VERB.match(shown, at), bare_words(segment, shown)
-    if words is None or not verb:
+    """The words this write verb writes to, on a plain line. None: not read with certainty, so every path is judged."""
+    words = bare_words(segment, shown)
+    command = command_name(words[0]) if words else ""
+    if words is None or command not in NARROWED:
         return None
-    command = verb.group(1).split()[0].strip("\"'")
-    if command not in ("cp", "ln", "rsync", "install", "sed", "perl", "chmod", "chown"):
-        return words  # tee, mv, rm, mkdir, touch, truncate: every word, and mv changes its source too
+    if command in ("tee", "mv", "rm", "mkdir", "touch", "truncate"):
+        return words  # every word, and mv changes its source too
     args = words[1:]
-    if "xargs" in shown[:at] or any(w in ("\\;", "+") or "{}" in w or re.fullmatch(r"\$[^/]*", shellread.unquoted(w)) for w in args):
-        return None  # more words arrive at run time, or a variable could be an option
-    found = (copy_destination if command in ("cp", "ln", "rsync", "install") else edited_files)(command, args)
-    return None if found is None or any(leaves_by_name(w, cwd) for w in found) else found
+    if any(CONTROL.search(w) or command not in ("cp", "rsync", "install") and not PLAIN.fullmatch(w) for w in args):
+        return None
+    if args and not PLAIN.fullmatch(args[-1]):
+        return None
+    found = edited_files(command, args) if command in ("sed", "perl", "chmod", "chown") else copy_destination(command, args, cwd)
+    return None if found is None or any(unsure_where(w, cwd) for w in found) else found
 
 
-def verb_paths(segment: str, shown: str, cwd: str) -> list[str]:
-    words = destinations(segment, shown, cwd)
+def verb_paths(segment: str, shown: str, cwd: str, *, plain: bool) -> list[str]:
+    words = destinations(segment, shown, cwd) if plain else None
     if words is None:
         return segment_paths(REDIRECT.sub(" ", segment), cwd)
     return [path for word in words for path in segment_paths(word, cwd)]
@@ -219,18 +280,18 @@ def git_targets(segment: str, git: re.Match | None, cwd: str) -> list[str]:
     return [resolve(p, cwd) for p in places] or [cwd]
 
 
-def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
+def command_targets(segment: str, shown: str, cwd: str, *, plain: bool) -> list[str]:
     """What one simple command writes: redirect files, every path given to a write verb, dd's output, a git write's repository,
     what the code handed to a shell writes, and the paths of interpreter code that shows a write."""
     at = shellread.AT_COMMAND.match(shown).end()
     targets = redirect_targets(segment, shown, cwd) + git_targets(segment, GIT_WRITE.match(shown, at), cwd)
     targets += [resolve(segment[m.start(1):m.end(1)], cwd) for m in DD_OUT.finditer(shown)]
     if VERB.match(shown, at):
-        targets += verb_paths(segment, shown, cwd)
+        targets += verb_paths(segment, shown, cwd, plain=plain)
     elif shellread.SHELL_CODE.match(shown, at):
         code = shellread.SHELL_CODE.match(shown, at).end()
         for inner in shellread.quoted_words(segment[code:]) or [segment[code:]]:
-            targets += write_targets(inner, cwd)
+            targets += write_targets(inner, cwd, narrow=False)
     elif shellread.INLINE_CODE.match(shown, at) and shellread.WRITE_SIGN.search(segment):
         targets += segment_paths(segment[at:], cwd)
     return targets
@@ -259,7 +320,7 @@ def written_names(segment: str, shown: str) -> list[str]:
         return names
     words = [w for w in WORD.findall(REDIRECT.sub(" ", segment[verb.end():])) if not w.startswith("-")]
     command = verb.group(1).split()[0].strip("\"'")
-    if command == "sed" and words[:1] in (["''"], ['""']):
+    if command == "sed" and words[:1] in (["''"], ['""']) and not re.search(r"\s(?:-\w*[ef]\S|--)", segment):
         words = words[1:]  # macOS: the backup suffix comes first, and it is empty
     if command in ("cp", "ln", "rsync", "install"):
         return names + words[-1:]
@@ -277,15 +338,16 @@ def line_writes(command: str) -> bool:
     return any(writes_files(segment, shown) for segment, shown in shellread.segments(shellread.without_heredocs(command)[0]))
 
 
-def write_targets(command: str, cwd: str) -> list[str]:
+def write_targets(command: str, cwd: str, *, narrow: bool = True) -> list[str]:
     """Every path the command writes, simple command by simple command, following `cd` so relative targets resolve where they land."""
     line, codes = shellread.without_heredocs(command)
-    targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd)]
+    targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd, narrow=False)]
     for _, body in codes:
         written = segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
-        targets += [p for p in written if p.strip("/")]  # "//" alone is a comment in that language
+        targets += [p for p in written if p.strip("/") or re.search(r"""["']//+["']""", body)]  # bare // is a comment there
+    plain = narrow and plain_line(command)
     for segment, shown, here in walk(line, cwd):
-        targets += command_targets(segment, shown, here)
+        targets += command_targets(segment, shown, here, plain=plain)
         if here != cwd and writes_files(segment, shown):
             targets.append(here)
     return targets

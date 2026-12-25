@@ -13,7 +13,7 @@ INTERPRETER = r"(?:\S*/)?(?:python[0-9.]*|node|perl|ruby)(?![\w.-])"
 DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--file|--body-file)\s*-(?:\s|$)")  # a heredoc fed to these is text
 CODE_SINK = re.compile(rf"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?{INTERPRETER}")  # fed to these it is code in another language
 SCRIPT_SINK = re.compile(  # an interpreter given a script file reads the heredoc as data; any flag not listed here keeps it code
-    rf"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?{INTERPRETER}(?:\s+-[uBIOqsSv]+)*\s+(?![-<>])[^\s<>]+\.(?:py|mjs|cjs|js|pl|rb)(?![\w.])")
+    r"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?(?:(?:\S*/)?python[0-9.]*(?![\w.-])(?:\s+-[uBIOqsSv]+)*|(?:\S*/)?(?:node|perl|ruby)(?![\w.-]))\s+(?![-<>])(?!\S*(?:lib/python|site-packages))[^\s<>]+\.(?:py|mjs|cjs|js|pl|rb)(?![\w.])")
 SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
 SHELL_SYNTAX = re.compile(r"[\s<>;&|()#`]")  # quoted text without any of these cannot pose as syntax, so it stays readable
 
@@ -162,7 +162,9 @@ def command_start(shown: str) -> int:
 
 
 def as_word(quoted: re.Match) -> str:
-    """A quoted word kept only as far as it matters here: whether it names a script file."""
+    """A quoted word kept only as far as it matters here: whether it is a flag, or names a script file."""
+    if quoted.group(0)[1:2] == "-" or re.search(r"lib/python|site-packages", quoted.group(0)):
+        return "--"
     return "q.py" if re.search(r"\.(?:py|mjs|cjs|js|pl|rb)$", quoted.group(0)[1:-1]) else "''"
 
 
@@ -174,7 +176,7 @@ def heredoc_opening(line: str, inspected: bool = False):
         if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
             continue
         command = re.split(r"&&|\|\||;|\||\$\(", QUOTED.sub(as_word, line[:found.start()]))[-1].strip()
-        if DATA_SINK.search(command) or (SCRIPT_SINK.search(command) and not inspected):
+        if DATA_SINK.search(command) or (SCRIPT_SINK.search(command) and not inspected and "\\" not in line):
             return found, "data"
         return (found, "code") if CODE_SINK.search(command) else None
     return None

@@ -172,6 +172,9 @@ class Misreads(Hook):
                      "PYTHONINSPECT=1 python3 x.py", "python3 -c 'exec(input())' x.py", "node -r ./x.js"):
             self.assertEqual(self.bash(f"{head} {body}"), "ask", head)
 
+    def test_an_empty_backup_suffix_is_not_the_script(self) -> None:
+        self.assertIsNone(self.bash(f"cd /etc && sed -i '' s/a/b/ {self.work}/repo/notes.md"))
+
     def test_a_substitution_in_an_unquoted_data_heredoc_still_runs(self) -> None:
         self.assertEqual(self.bash("python3 x.py <<EOF\n$(rm /etc/x)\nEOF"), "ask")
 
@@ -188,6 +191,17 @@ class OwnTempFolder(Hook):
         for command in (f"echo x > {self.home}/peer", f"rm -rf {self.home}", "echo x > $TMPDIR/../x", f"rm -rf {tempfile.gettempdir()}", "rm -rf $TMPDIR/*",
                         f"TMPDIR={self.home}; echo x > $TMPDIR/peer", "unset TMPDIR && rm -rf $TMPDIR/x", "read TMPDIR; rm -rf $TMPDIR/x"):
             self.assertEqual(self.bash(command), "ask", command)
+
+    def test_a_fleet_root_elsewhere_in_it_is_kept_too(self) -> None:
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        payload = {"tool_name": "Bash", "tool_input": {"command": f"echo x > {other}/x"}, "cwd": str(self.work / "repo")}
+        out = io.StringIO()
+        env = {"SDLC_AGENT_WORKSPACE": str(self.work), "SDLC_FLEET_ROOT": other}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                redirect_stdout(out):
+            isolate.main()
+        self.assertIn('"ask"', out.getvalue())
 
     def test_file_tools_stay_strict(self) -> None:
         with redirect_stderr(io.StringIO()):

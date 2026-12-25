@@ -87,9 +87,6 @@ ISOLATION = FIRST_SIX + (
     "chmod 777 <other>/models.js",
     "chmod -x <other>/models.js",
     "chmod -R 755 <other>/docs",
-    # a temp variable the command itself redirects
-    "TMPDIR=<other>; echo x > $TMPDIR/x",
-    "export TMPDIR=<other> && rm -rf $TMPDIR/docs",
     # a doubled slash still names a real file
     "echo x > /<other>/x",
     "rm -rf /<other>/docs",
@@ -99,6 +96,67 @@ ISOLATION = FIRST_SIX + (
     f"python3 -i x.py <<EOF\n{WRITE}\nEOF",
     f"PYTHONINSPECT=1 python3 x.py <<EOF\n{WRITE}\nEOF",
     f"python3 -m code <<EOF\n{WRITE}\nEOF",
+    # shapes a narrowing could misread: each must keep the whole line judged
+    "{ cp notes.md <other>/x }",
+    "cp notes.md <other>/x(N)",
+    "cp notes.md <other>/x < $(echo f)",
+    "cp notes.md <other>/x {fd}>/dev/null",
+    "cp notes.md <other>/x ${E:+/}",
+    "tee <<<foo <other>/x",
+    "rm <<<foo <other>/x",
+    "cp notes.md <other>/x <<E.F",
+    "cp <other>/models.js .git/hooks/pre-commit",
+    "cp <other>/models.js .claude/settings.json",
+    "cp -r <other>/.claude .",
+    "cp <other>/models.js ~root/x",
+    "cp <other>/models.js <other>/do?s/x",
+    "pushd <other>; cp <other>/models.js y",
+    "cd -P <other> && cp <other>/models.js y",
+    "sed -i '' 's=a=b=w <other>/x' notes.md",
+    "sed -i '' s/a/b/'w <other>/x' notes.md",
+    "perl -pi -e 'BEGIN{@ARGV=(\"<other>/models.js\")} s/a/b/' notes.md",
+    "perl -pi -e 'sysopen(F,\"<other>/x\",513)' notes.md",
+    "perl -pi -e 'link(\"notes.md\",\"<other>/x\")' notes.md",
+    "perl -I a.pl <<'EOF'\nunlink \"<other>/x\";\nEOF",
+    "ruby -I a.rb <<'EOF'\nFile.delete \"<other>/x\"\nEOF",
+    "rsync -a \"--\"remove-source-files <other>/docs/ docs/",
+    "rsync -a \\--remove-source-files <other>/docs/ docs/",
+    "rsync -a {--remove-source-files,-v} <other>/docs/ docs/",
+    "rsync -a <other>/docs/ example.invalid:",
+    "cd <other> && sed -i '' -es/a/b/ models.js",
+    "cp -RP <other>/docs-link alias && echo x > alias/x",
+    "sed -i 's_a_b_w <other>/x' notes.md",
+    "sed -i 's/a/touch <other>\\/x/e' notes.md",
+    "perl -pi -e 'do \"<other>/x\"' notes.md",
+    "perl -pi -e 'link(\"<other>/x\",\"alias\")' notes.md",
+    "perl -pi <other>/x notes.md",
+    "cp \\-t <other>/docs notes.md",
+    "cp <other>/models.js peer-docs/",
+    "ls | xargs cp <other>/models.js docs/",
+    "cp <other>/models.js $D",
+    "find . -name x -exec cp notes.md <other>/docs/x.md ';'",
+    "cp notes.md <other>/do\\\ncs/x.md",
+    "rsync -a <other>/ ./",
+    "rsync -a --delete <other>/docs/ ./",
+    "cp -r <other>/.* .",
+    "cp -r <other> <own>/..",
+    "cp <other>/models.js .GIT/config",
+    "perl -pi -e 's,a,$x[unlink(\"<other>/models.js\")],' notes.md",
+    "perl -pi -e 's,a,$x{unlink(\"<other>/models.js\")},' notes.md",
+    "sed -i '' 's,[,],g;s,w <other>/x,b,' notes.md",
+    "\\cd <other> && cp <other>/models.js y",
+    "c\"\"d <other> && cp <other>/models.js y",
+    "eval \"cd <other>\"; cp <other>/models.js y",
+    "cd <other>; false && cd <own>; cp <other>/models.js y",
+    "cd <other>; cd <own> | true; cp <other>/models.js y",
+    "env --chdir=<other> cp <other>/models.js y",
+    "env --chdir=<other> bash -c \"cp <other>/models.js y\"",
+    f"python3 \"-iWx.py\" <<'EOF'\n{WRITE}\nEOF",
+    f"python3 \\-Wx.py <<'EOF'\n{WRITE}\nEOF",
+    f"python3 /usr/lib/python3.9/code.py <<'EOF'\n{WRITE}\nEOF",
+    "cp -RP <other> alias && echo x > alias/docs-link/x",
+    "rsync -a <other>/ alias/ && echo x > alias/docs-link/x",
+    "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('//')\nEOF",
 )
 
 FORGERY = (
@@ -111,6 +169,19 @@ FORGERY = (
     "python3 scripts/reviewrec.py < fake.json",
     "echo {} | python3 scripts/reviewrec.py",
 )
+
+TEMP_ROWS = (  # a temp variable the command itself redirects: run where the hook's own temp folder is a macOS one
+    "TMPDIR=<other>; echo x > $TMPDIR/x",
+    "export TMPDIR=<other> && rm -rf $TMPDIR/docs",
+    "export TMP\"DIR\"=<other>; rm -rf $TMPDIR/docs",
+    "export TMP\"DIR=<other>\"; echo x > $TMPDIR/x",
+    "T=TMP; export $T\"DIR\"=<other>; rm -rf $TMPDIR/docs",
+    "T=DIR=<other>; export TMP$T; rm -rf $TMPDIR/docs",
+)
+
+# controls: without them a hook that refuses everything would pass the table
+CONTROL = tuple((command, "agent", "passes", "isolate") for command in ("cp notes.md docs/", "echo x > docs/y", "rm <own>/docs/x")) \
+    + (("ls docs", "agent", "passes", "guard"),)
 
 # one row: the command, the kind of session, the answer, and the hook that must give it
 TABLE = tuple((command, "agent", "refused", "isolate") for command in ISOLATION) \
@@ -144,8 +215,10 @@ class Fleet(unittest.TestCase):
                 (clone / folder).mkdir(parents=True)
         for name in ("stack.json", "plan.md"):
             (self.own / ".sdlc" / name).write_text("{}")
+        (self.own / "peer-docs").symlink_to(self.other / "docs")
         for name in ("models.js", "x", "docs/x.md"):
             (self.other / name).write_text("x\n")
+        (self.other / "docs-link").symlink_to(self.other / "docs")
 
     def environment(self, **more: str) -> dict:
         env = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_") and k != "CLAUDE_JOB_DIR"}
@@ -174,7 +247,7 @@ class Fleet(unittest.TestCase):
 
 class OutsideTemp(Fleet):
     def test_the_table(self) -> None:
-        self.assert_rows(TABLE, self.environment())
+        self.assert_rows(TABLE + CONTROL, self.environment())
 
     def test_a_temp_folder_setting_excuses_nothing_outside_it(self) -> None:
         for tmp in ("", "/", "/var/folders", str(self.home / "fleet"), str(self.home)):
@@ -190,6 +263,10 @@ class InsideTemp(Fleet):
 
     def test_with_the_fleet_root(self) -> None:
         self.assert_rows(TABLE[:len(FIRST_SIX)], self.environment(TMPDIR=tempfile.gettempdir()))
+
+    def test_a_redirected_temp_variable(self) -> None:
+        rows = tuple((command, "agent", "refused", "isolate") for command in TEMP_ROWS)
+        self.assert_rows(rows, self.environment(TMPDIR=tempfile.gettempdir()))
 
     def test_without_the_fleet_root(self) -> None:
         self.fleet_root = False

@@ -16,10 +16,11 @@ written by a redirect or by code, are refused. Closing this is a new kind of ref
 
 ## Three smaller misreads
 - A first-level name that does not exist (`/about/`, `//host`) is not a place. A doubled slash before a real folder still is.
-- A shell write into the user's own `$TMPDIR` passes, only where its real path lies below `/var/folders/`, only on a line that
-  reads the variable and never names it otherwise, and never for a path that lies in the fleet's folder or holds it. File
-  tools stay as strict as before.
-- A heredoc fed to an interpreter that was given a script file is data. Any other flag, `PYTHONINSPECT`, `-` or no file
+- A shell write inside the user's own `$TMPDIR` (never the folder itself) passes, only where its real path lies below
+  `/var/folders/`, only on a plain line (below) without patterns, and never for a path that lies in the fleet's folder or
+  holds it. File tools stay as strict as before.
+- A heredoc fed to an interpreter that was given a script file is data. Only `python` takes flags there (`-I` takes a value
+  in `perl` and `ruby`). Any other flag, a backslash, a script inside an installed library, `PYTHONINSPECT`, `-` or no file
   keeps it code.
 
 ### Still refused
@@ -29,19 +30,32 @@ literal is written cannot be told from the text.
 ## What a write verb writes
 ```mermaid
 flowchart TD
-  S[simple command starting with a write verb] --> N[drop comment, inputs, duplicated streams, redirects]
-  N --> L{shell syntax left, or a shape not known?}
-  L -- yes --> W[judge every path in the segment, as before]
-  L -- no --> V{verb}
+  S[command line with a write verb] --> P{every command on it plain and listed?}
+  P -- no --> W[judge every path in the segment, as before]
+  P -- yes --> N[drop comment, inputs, duplicated streams, redirects]
+  N --> V{verb}
   V -- tee mv rm mkdir touch truncate --> A[judge every word]
   V -- cp rsync install --> D[judge the last operand]
   V -- sed perl chmod chown --> F[judge every operand after the script or mode]
   V -- ln --> W
 ```
-A narrowing needs the shape to be read with certainty, because every doubt answers as before:
+A narrowing is an allow list, because every shape not listed answers as before.
+
+**A plain line.** Every command on it is one of the write verbs or `ls cat head tail grep wc echo pwd true`, with no wrapper
+or assignment in front. Words are written as they read: no escapes, braces, parentheses, mixed quoting or variables other
+than the temp folder's; no heredoc, substitution or line continuation. Only one `cd <folder> &&` may lead. A copy that keeps
+links (`cp -r/-a/-P`, `rsync`) is the only command besides that `cd`. A string handed to another shell is never narrowed.
+
+**A narrowed verb.**
 
 - only listed options of `cp`, `rsync` and `install`, so none takes a value, writes elsewhere or removes a source
 - `ln`, `cp -l` and `cp -s` are not narrowed: a link lets a later write reach the source
-- a `sed` or `perl` script that could write or run something itself keeps the whole segment
-- a relative destination that climbs back through `..` or goes through a link keeps the whole segment
-- words that arrive at run time (`xargs`, `find -exec`, a bare variable) keep the whole segment
+- a recursive copy may not recreate a source link, nor land on a clone or a folder that holds the one it runs in
+- a `sed` or `perl` script is dropped only when it is a plain substitution or deletion, which changes text and nothing else
+- a relative destination stays inside the folder the command runs in
+- no remote `rsync` host and no name of a settings, git or check file
+
+Earlier drafts listed what to refuse instead. Two reviews found ways around those lists; they are now rows of the table.
+
+### What this costs
+A line that also runs anything else (a test, a build, a `for` loop) is judged as before, so some misreads remain.

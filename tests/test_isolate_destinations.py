@@ -1,7 +1,9 @@
 """isolate.py judges what a command writes, not every path on its line. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from test_false_stops import Hook
 
 
+@unittest.skipIf(os.path.realpath(tempfile.gettempdir()).startswith(("/tmp", "/private/tmp")), "every session may write below /tmp")
 class TwoClones(Hook):
     """The session's clone and the folders it may only read, all real so that every path counts as a place."""
 
@@ -43,7 +46,8 @@ class Destinations(TwoClones):
 
     def test_prose_around_a_write_is_not_a_destination(self) -> None:
         self.assert_passes("cp notes.md docs/ # see <other>/docs", "cp notes.md docs/x.md </etc/hosts", "cp notes.md docs/x.md 2>&1",
-                           "rm docs/x # not <other>/docs", "touch docs/x <<'EOF'\nsee <other>/docs\nEOF")
+                           "rm docs/x # not <other>/docs",
+                           "cd docs && cp <resources>/spec.md . && ls")
 
     def test_a_write_verb_on_a_line_with_a_web_address(self) -> None:
         self.assert_passes("cp notes.md docs/ # https://example.com/a/b", "rm docs/x </dev/null # from https://example.com/a")
