@@ -70,7 +70,7 @@ class Repo(unittest.TestCase):
 
 
 class StepsEnd(Repo):
-    HUNG = "echo 'Found 1 errors.'; sleep 30 & echo $! > .sdlc/child; wait"
+    HUNG = "echo 'Found 1 errors.'; sleep 600 & echo $! > .sdlc/child; wait"
 
     def test_a_step_over_its_limit_is_red_shows_its_output_and_leaves_no_child(self) -> None:
         for limit in (1, {"test": 1}):
@@ -122,7 +122,7 @@ class Fleet(Repo):
 
 class Orphans(Fleet):
     def test_the_next_check_ends_what_a_killed_check_left_running(self) -> None:
-        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        self.stack(check=["test"], commands={"test": "sleep 600 & echo $! > .sdlc/child; wait"})
         first, child = self.start(), self.dir / ".sdlc" / "child"
         until = time.monotonic() + 20
         while not (child.exists() and child.read_text().strip() and "pgid" in self.lock.read_text()) and time.monotonic() < until:
@@ -320,7 +320,7 @@ class Land(Repo):
 
 class ReviewFindings(Fleet):
     def test_a_hangup_ends_the_running_step_too(self) -> None:
-        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        self.stack(check=["test"], commands={"test": "sleep 600 & echo $! > .sdlc/child; wait"})
         proc, child = self.start(), self.dir / ".sdlc" / "child"
         until = time.monotonic() + 20
         while not (child.exists() and child.read_text().strip()) and time.monotonic() < until:
