@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,13 +19,34 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import check
 import fixtures
 import guard
+import perf
 import scan
 import state
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
 ME = ("-c", "user.email=a@b", "-c", "user.name=a")
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def gone(pid: int, seconds: float = 20) -> bool:
+    end = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < end:
+        time.sleep(0.02)
+    return not alive(pid)
+
+
+def patched_target(name: str) -> tuple:
+    return (perf.subprocess, name) if name == "Popen" else (perf.os, name)
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -327,6 +349,129 @@ class TheRecordHasSeveralWriters(Repo):
         with unittest.mock.patch.object(scan.st, "load", lambda *_: {}):
             self.assertTrue(scan.slice_warn_due(self.dir, 500))
         self.assertEqual(json.loads(self.record().read_text())["other"], 1)
+
+
+class WaitingForACheck(Repo):
+    HELD = "touch .sdlc/started; while [ ! -f .sdlc/go ]; do sleep 0.05; done"
+
+    def running(self, command: str):
+        self.stack(f"{self.HELD}; {command}", timeout_s=30)
+        check_run = self.start()
+        until((self.dir / ".sdlc" / "started").exists)
+        waiter = self.start("--wait")
+        self.assertIn("WAIT", waiter.stdout.readline())
+        return check_run, waiter
+
+    def test_it_prints_the_result_lines_and_exits_with_the_verdict(self) -> None:
+        for command, code, line in (("true", 0, "GREEN (test pass)"), ("false", 1, "FAIL test")):
+            (self.dir / ".sdlc" / "started").unlink(missing_ok=True)
+            (self.dir / ".sdlc" / "go").unlink(missing_ok=True)
+            check_run, waiter = self.running(command)
+            (self.dir / ".sdlc" / "go").touch()
+            out = waiter.communicate(timeout=30)[0]
+            self.assertEqual((waiter.returncode, check_run.wait(timeout=30)), (code, code), out)
+            self.assertIn(line, out)
+            again = self.check("--wait")
+            self.assertEqual(again.returncode, code, "the same tree, asked later: " + again.stdout)
+            self.assertIn(line, again.stdout)
+
+    def test_a_check_that_died_has_no_verdict(self) -> None:
+        check_run, waiter = self.running("true")
+        check_run.kill()
+        self.addCleanup((self.dir / ".sdlc" / "go").touch)  # the step it left behind ends itself
+        out = waiter.communicate(timeout=30)[0]
+        self.assertEqual(waiter.returncode, 2, out)
+        self.assertIn("without a result", out)
+
+    def test_nothing_running_and_nothing_recorded_for_this_tree_is_2(self) -> None:
+        self.stack()
+        self.assertEqual(self.check("--wait").returncode, 2)
+        self.assertEqual(self.check().returncode, 0)
+        (self.dir / "a.txt").write_text("two\n")
+        self.assertEqual(self.check("--wait").returncode, 2)
+
+    def test_a_check_still_counts_after_the_commit_of_everything(self) -> None:
+        self.stack()
+        (self.dir / "a.txt").write_text("two\n")
+        self.assertEqual(self.check().returncode, 0)
+        git(self.dir, "commit", "-q", "-am", "two")
+        out = self.check("--wait")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+
+class StepsEndWithTheCheck(Repo):
+    def bounded_with(self, patched: str, fake, raised) -> None:
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, number, signal.signal(number, signal.getsignal(number)))
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # a background job ignores it
+        with unittest.mock.patch.object(*patched_target(patched), fake), self.assertRaises(raised):
+            perf.bounded("sleep 600", self.dir, 20)
+
+    def test_an_interrupt_while_the_process_starts_leaves_no_step(self) -> None:
+        started: list[int] = []
+
+        class Interrupted(subprocess.Popen):
+            def __init__(self, *args, **kwargs) -> None:
+                super().__init__(*args, **kwargs)
+                started.append(self.pid)
+                if len(started) == 1:
+                    os.kill(os.getpid(), signal.SIGINT)
+
+        self.bounded_with("Popen", Interrupted, KeyboardInterrupt)
+        self.addCleanup(lambda: alive(started[0]) and os.kill(started[0], signal.SIGKILL))
+        self.assertTrue(gone(started[0]))
+
+    def test_a_second_signal_during_the_kill_does_not_stop_it(self) -> None:
+        real, groups = os.killpg, []
+
+        def signalled(group: int, number: int) -> None:
+            groups.append(group)
+            os.kill(os.getpid(), signal.SIGTERM)
+            real(group, number)
+
+        class Started(subprocess.Popen):
+            def wait(self, timeout=None):
+                if timeout == 20:
+                    os.kill(os.getpid(), signal.SIGINT)
+                return super().wait(timeout)
+
+        with unittest.mock.patch.object(perf.subprocess, "Popen", Started):
+            self.bounded_with("killpg", signalled, (KeyboardInterrupt, SystemExit))
+        self.addCleanup(lambda: alive(groups[0]) and real(groups[0], signal.SIGKILL))
+        self.assertTrue(gone(groups[0]))
+
+    def test_a_child_in_its_own_session_ends_with_the_limit(self) -> None:
+        program = ("import pathlib, subprocess; child = subprocess.Popen(['sleep', '600'], start_new_session=True); "
+                   "pathlib.Path('child').write_text(str(child.pid)); child.wait()")
+        out, why = perf.bounded(f'{sys.executable} -c "{program}"', self.dir, 5)
+        self.assertIsNone(out, why)
+        pid = int((self.dir / "child").read_text())
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+        self.assertTrue(gone(pid))
+
+
+class BoundedOutput(Repo):
+    BIG = ("echo FIRST-LINE; head -c 3000000 /dev/zero | tr '\\0' 'a'; echo; echo 'ImportError: Failed to import test module: x'; "
+           "head -c 3000000 /dev/zero | tr '\\0' 'b'; echo; echo LAST-LINE; echo 'Found 1 errors.'; exit 1")
+
+    def test_the_first_and_last_part_are_kept_and_the_cut_is_said(self) -> None:
+        out, _ = perf.bounded(f"({self.BIG}) ; true", self.dir, 30)
+        noisy, _ = perf.bounded("head -c 3000000 /dev/zero; head -c 3000000 /dev/zero >&2", self.dir, 30)
+        assert out and noisy
+        self.assertLessEqual(len(out.stdout) + len(out.stderr), 2_000_000)
+        self.assertLessEqual(len(noisy.stdout) + len(noisy.stderr), 2_000_000)
+        for part in ("FIRST-LINE", "LAST-LINE", "bytes cut"):
+            self.assertIn(part, out.stdout)
+
+    def test_tests_that_never_loaded_are_seen_in_the_part_that_was_cut(self) -> None:
+        verdict, _, count = check.measure(self.BIG, self.dir)
+        self.assertEqual((verdict, count), ("fail", None), "so no ratchet can pass it")
+
+    def test_a_time_limit_for_no_step_is_an_error(self) -> None:
+        self.stack(timeout_s={"test": 5, "tets": 5})
+        out = self.check()
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+        self.assertIn("tets", out.stdout)
 
 
 if __name__ == "__main__":

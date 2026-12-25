@@ -2,6 +2,7 @@
 """The measured side of delivered experience: the stack's perf command and the budgets it is held to."""
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
 import math
@@ -21,6 +22,8 @@ import state as st
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
 TIMEOUT_S = 300
+OUTPUT_LIMIT = 2_000_000  # of a step's output, kept in memory and in its log
+KEPT_LINES, KEPT_WIDTH = 20, 1200  # lines kept out of the cut middle, and the room each may take
 RESPONSIVENESS = {"tbt_ms": 200, "inp_ms": 200}  # lab runs report the first, field data the second
 BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
@@ -99,6 +102,8 @@ def keep_output(root, step: str, text: str) -> None:
 
 
 def terminated(signum, frame) -> None:
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
     sys.exit(128 + signum)
 
 
@@ -109,23 +114,90 @@ def kill_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s", started=None) -> tuple[subprocess.CompletedProcess | None, str]:
+def family(leader: int) -> set[int]:
+    """Every process in the leader's group or descended from one, as ps links them now. A process whose parent already
+    exited hangs under init and cannot be traced."""
+    try:
+        table = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=False, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    rows = [tuple(map(int, line.split())) for line in table.splitlines() if len(line.split()) == 3]
+    found = {pid for pid, _, group in rows if group == leader}
+    while more := {pid for pid, parent, _ in rows if parent in found | {leader}} - found:
+        found |= more
+    return found - {0, 1, os.getpid()}
+
+
+def end_step(process: subprocess.Popen) -> None:
+    """The step's group, and, while it still runs, the children that left it for a session of their own: stopped first, so
+    none starts another while they are listed."""
+    if process.poll() is None:
+        stopped: set[int] = set()
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGSTOP)
+        for _ in range(10):
+            found = family(process.pid) - stopped
+            if not found:
+                break
+            for pid in found:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGSTOP)
+            stopped |= found
+        for pid in stopped:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+    kill_group(process)
+
+
+def clipped(handle, size: int, limit: int, keep: list) -> str:
+    """The file's text; one over `limit` bytes keeps its first and last part, and of the middle the lines `keep` matches,
+    so a verdict never rests on output that was dropped unseen."""
+    handle.seek(0)
+    if size <= limit:
+        return handle.read().decode(errors="replace")
+    half = max(limit // 2 - KEPT_LINES * KEPT_WIDTH // 2 - 100, 0)
+    head = handle.read(half)
+    kept: collections.deque = collections.deque(maxlen=KEPT_LINES)
+    while keep and handle.tell() < size - half:
+        line = handle.readline(min(65536, size - half - handle.tell())).decode(errors="replace")
+        if any(pattern.search(line) for pattern in keep):
+            kept.append(line[:KEPT_WIDTH // 4].rstrip("\n"))
+    handle.seek(size - half)
+    marker = f"\n[... {size - 2 * half} bytes cut here: the output was over {OUTPUT_LIMIT} bytes ...]\n"
+    return head.decode(errors="replace") + marker + "".join(f"{line}\n" for line in kept) + handle.read().decode(errors="replace")
+
+
+def outputs(out, err, keep: list) -> list[str]:
+    """Both streams, at most OUTPUT_LIMIT bytes in all: a short one leaves its share to the other."""
+    sizes = [handle.seek(0, os.SEEK_END) for handle in (out, err)]
+    first = max(OUTPUT_LIMIT // 2, OUTPUT_LIMIT - sizes[1])
+    limits = (first, OUTPUT_LIMIT - min(sizes[0], first))
+    return [clipped(handle, size, limit, keep) for handle, size, limit in zip((out, err), sizes, limits)]
+
+
+def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s", started=None,
+            keep: list | None = None) -> tuple[subprocess.CompletedProcess | None, str]:
     """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
     hang the caller; the command leads its own process group, which is killed once it is over, however it ended.
-    `partial` gets what a command over its timeout had written; `key` is the setting the message names; `started` is told the group's id."""
+    `partial` gets what a command over its timeout had written; `key` is the setting the message names; `started` is told the
+    group's id; `keep` names the lines that survive the cut of a long output."""
     if not is_number(timeout) or timeout <= 0:
         return None, f"{key} must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # a hangup too: the step has its own session, so a closed terminal reaches only this process (nohup's ignore stays)
-        caught = [s for s in (signal.SIGTERM, signal.SIGHUP) if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN]
+        caught = [s for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT) if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN]
         process, why = None, ""
         noted: list[int] = []
+        ending = False
 
         def stop(signum, frame) -> None:
-            if process is None:  # Popen is still returning: exiting now would leave a step nobody ends
+            """The first signal ends the step; one that lands while Popen returns or while the step is being ended waits."""
+            nonlocal ending
+            if process is None or ending:
                 noted.append(signum)
-            else:
-                terminated(signum, frame)
+                return
+            ending = True
+            terminated(signum, frame)
 
         previous = {s: signal.signal(s, stop) for s in caught}
         try:
@@ -138,13 +210,20 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
         except subprocess.TimeoutExpired:
             why = f"timed out after {timeout:g}s ({key})"
         finally:
-            if process:
-                kill_group(process)
-            for number, handler in previous.items():
-                signal.signal(number, handler)
-            if noted and process is None:  # Popen failed: the signal still ends the check
-                terminated(noted[0], None)
-        texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
+            try:
+                ending = True
+                if process:
+                    end_step(process)
+            except BaseException:  # a signal that landed before `ending` was set; no second one raises
+                if process:
+                    end_step(process)
+                raise
+            finally:
+                for number, handler in previous.items():
+                    signal.signal(number, handler)
+                if noted:  # it still ends the check
+                    terminated(noted[0], None)
+        texts = outputs(out, err, keep or [])
     if why:
         if partial is not None:
             partial.extend(texts)

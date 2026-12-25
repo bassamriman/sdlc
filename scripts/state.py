@@ -88,6 +88,9 @@ def definition(r: Path) -> dict | str:
     land, commands = found.get("land", []), found.get("commands", {})
     if not (isinstance(land, list) and all(isinstance(step, str) and commands.get(step) for step in land)):
         return f"malformed {name} (land is a list of step names that each have a command): {fix}"
+    limits, steps = found.get("timeout_s"), {*found.get("check", []), *land}
+    if isinstance(limits, dict) and (unknown := sorted(set(limits) - steps)):
+        return f"malformed {name} (timeout_s names no step of check or land: {', '.join(unknown)}): {fix}"
     return found
 
 
@@ -278,8 +281,8 @@ def commit_tree(cwd: str | None = None) -> str | None:
             os.mkdir(env["GIT_OBJECT_DIRECTORY"])
             if index.exists():
                 shutil.copy2(index, env["GIT_INDEX_FILE"])  # its time too, or git would trust a stale entry
-            added = subprocess.run(["git", "add", "-A"], cwd=r, env=env, capture_output=True)
-            written = subprocess.run(["git", "write-tree"], cwd=r, env=env, capture_output=True, text=True)
+            added = subprocess.run(["git", "add", "-A"], cwd=r, env=env, capture_output=True, check=False)
+            written = subprocess.run(["git", "write-tree"], cwd=r, env=env, capture_output=True, text=True, check=False)
         except OSError:
             return None
     return written.stdout.strip() if added.returncode == 0 == written.returncode else None

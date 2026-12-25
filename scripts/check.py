@@ -58,7 +58,8 @@ def time_limit(stack: dict, name: str) -> float:
 def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIMEOUT_S, full: list | None = None) -> tuple[str, str, int | None]:
     """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
     partial: list = []
-    out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s", note_step)
+    keep = [NOT_RUN, *(re.compile(line) for line, _ in SUMMARIES), *([re.compile(pattern)] if pattern else [])]
+    out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s", note_step, keep)
     text = ("".join(partial) if out is None else out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
     if full is not None:
@@ -350,12 +351,99 @@ def never_tests(stack: dict, root) -> bool:
     return st.definition_file(root).name == st.DEFINITION and not any(s.startswith("test") and commands.get(s) for s in steps)
 
 
-def main() -> int:
+RESULT, RUNNING = "result.json", "running.lock"  # in .sdlc/check/: the last run's lines and verdict; held while one runs
+
+
+class Tee:
+    """What the check prints, also kept, so --wait can print it again."""
+
+    def __init__(self, out) -> None:
+        self.out, self.said = out, []
+
+    def write(self, text: str) -> int:
+        self.said.append(text)
+        return self.out.write(text)
+
+    def flush(self) -> None:
+        self.out.flush()
+
+
+def check_folder(root) -> Path:
+    folder = Path(root) / ".sdlc" / "check"
+    folder.mkdir(parents=True, exist_ok=True)
+    st.exclude_from_git(Path(root))
+    return folder
+
+
+@contextlib.contextmanager
+def announced(root):
+    """Say that a check runs in this clone, and leave its lines and verdict behind; a run that dies leaves none."""
+    folder = check_folder(root)
+    with (folder / RUNNING).open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        (folder / RESULT).unlink(missing_ok=True)
+        ran: dict = {}
+        said = Tee(sys.stdout)
+        with contextlib.redirect_stdout(said):
+            yield ran
+        st.replace(folder / RESULT, json.dumps({**ran, "lines": "".join(said.said)}))
+
+
+def wait_for_running(root) -> bool:
+    """Block while a check runs in this clone; whether one did."""
+    with (check_folder(root) / RUNNING).open("a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("WAIT: a check is running in this clone", flush=True)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            return True
+    return False
+
+
+def recorded_green(root) -> bool:
+    """The record speaks for this tree: as checked, or committed whole since."""
+    definition, state = st.definition(root), st.load(str(root))
+    if isinstance(definition, str) or state.get("checked_definition") != st.fingerprint(definition):
+        return False
+    if state.get("checked_hash") == st.tree_hash(str(root)):
+        return True
+    committed = state.get("checked_commit_tree")
+    return bool(committed) and not st.changed_paths(root) and st.git(root, "rev-parse", "--verify", "-q", "HEAD^{tree}").strip() == committed
+
+
+def wait(root) -> int:
+    waited = wait_for_running(root)
+    result = read_holder(check_folder(root) / RESULT)
+    if waited and not result:
+        print("the check ended without a result: run it again")
+        return 2
+    if not waited:
+        if recorded_green(root):
+            print(result.get("lines") if result.get("code") == 0 else "GREEN: recorded for this tree")
+            return 0
+        if result.get("tree") != st.tree_hash(str(root)) or result.get("code") in (0, None):
+            print("no check is running and none is recorded for this tree")
+            return 2
+    print(result.get("lines", ""), end="")
+    return int(result.get("code", 2))
+
+
+def main(argv: list[str] | None = None) -> int:
     root = st.root()
+    if "--wait" in (argv or []):
+        return wait(root)
     stack = st.definition(root)
     if isinstance(stack, str):
         print(stack)
         return 2
+    with announced(root) as ran:
+        ran["code"] = gate(root, stack, ran)
+    return ran["code"]
+
+
+def gate(root, stack: dict, ran: dict) -> int:
+    """Run the definition and record a green tree; `ran` gets the tree it ran on."""
     warnings = [UNDESIGNED] if undesigned(root) else []
     if never_tests(stack, root):
         print(f"WARNING: {st.DEFINITION}: no test step in check or land, so no test ever runs for this repository", flush=True)
@@ -365,11 +453,13 @@ def main() -> int:
         waited = time.monotonic() - began
         for line in warnings:
             print(line, flush=True)
-        stack = st.definition(root)  # it may have changed while the slot was busy
-        if isinstance(stack, str):
-            print(stack)
+        current = st.definition(root)  # it may have changed while the slot was busy
+        if isinstance(current, str):
+            print(current)
             return 2
+        stack = current
         before = what_ran_on(stack, root)
+        ran["tree"] = st.hash_of(before[0])
         committed = st.commit_tree(str(root))
         verdicts = run_checks(stack, root, perf_ran, waited, lambda: moved(before, root))
     if verdicts is not None:
@@ -386,4 +476,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

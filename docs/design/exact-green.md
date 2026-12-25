@@ -39,6 +39,33 @@ Every change goes through `state.update`. A writer that cannot get the lock, or 
 `RecordError`, says so and changes nothing; only a missing file starts from `{}`. Readers take no lock: they see the old
 file or the new one.
 
+## Checks that end and can be waited for
+
+```mermaid
+stateDiagram-v2
+  [*] --> running: check.py holds running.lock
+  running --> answered: writes result.json (lines, verdict, tree)
+  running --> gone: killed, no result
+  answered --> [*]: --wait prints it, exits with its verdict
+  gone --> [*]: --wait exits 2
+```
+
+With no check running, `--wait` answers 0 when the record speaks for this tree (as checked, or committed whole since),
+the last red verdict when it was about this tree, and 2 otherwise. A call made before the other check has taken its
+lock answers as if none ran.
+
+A step ends with its limit or with the first signal (`SIGINT`, `SIGTERM`, `SIGHUP`); a signal that lands while the step
+starts or is being ended waits until it is gone. Its process group is killed, and while it still runs, so are the
+children `ps` still links to it. **What cannot be ended:** a child that left for its own session and whose parent has
+already exited (including one left behind by a step that finished), because nothing links it to the step any more; and
+anything a step started when check.py itself is killed with `SIGKILL` (a fleet's next check ends the recorded group).
+
+A step's output is kept up to 2 MB, first and last part, with a line saying how many bytes were cut; lines of the cut
+middle that say tests never loaded, or give a findings count, are kept. The temporary file on disk is not bounded while
+the step runs. A perf report longer than that is cut too, so its budgets read as not reported and the step is red.
+
+`timeout_s` may name only steps of `check` or `land`.
+
 ## Entity
 
 `.sdlc/state.json` attestation keys: `checked_hash`, `checked_base`, `checked_definition`, `checked_steps`,

@@ -13,6 +13,7 @@ Rules:
 - `MISSING` means a declared step's tool cannot start: red, lint and format too. Fix the definition (runner form: `uvx ruff check .`, `npx eslint .`) or install the tool, then rerun.
 - `RATCHET` means the step was already red on the base: it passes while the count of findings does not grow. Never raise the number.
 - `WAIT` means the fleet's check slots are all busy; it runs when one frees, so give the call a long timeout and never kill and bypass it.
+- To wait for a check another call started in this clone: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check.py" --wait` prints its result and exits with its verdict (2: none runs and none is recorded for this tree). Never loop on `pgrep`: such loops find each other and never end.
 - `perf` runs after the others when front-end files differ from the base: a failing command or a missed budget is red like a test. Setting it up: `${CLAUDE_PLUGIN_ROOT}/skills/check/references/perf.md`. Never raise or delete a budget to get green without the human's yes.
 - `SKIP` means the pack has no command for that step; say so. `RED: nothing ran` means stack.json is empty: fill it.
 
