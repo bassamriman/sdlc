@@ -404,6 +404,34 @@ class DamagedFile(SharedFile):
         self.assertEqual(code, 2, out)
         self.assertIn("third", json.loads(self.config.read_text()))
 
+    def test_a_change_replaced_while_putting_one_back_is_reported(self) -> None:
+        self.init("api")
+        names = iter(["first", "second"])
+        with self.during_the_swap(before=lambda: self.add(next(names)), times=2):
+            code, out = self.quiet("trust", "--run")
+        self.assertEqual(code, 2, out)
+        self.assertIn("may be lost", out)
+
+    def test_a_change_still_owed_after_the_last_try_is_reported_as_lost(self) -> None:
+        self.init("api")
+        with unittest.mock.patch.object(trust, "TRIES", 1), self.during_the_swap(before=lambda: self.add("theirs")):
+            code, out = self.quiet("trust", "--run")
+        self.assertEqual(code, 2, out)
+        self.assertIn("may be lost", out)
+
+    def test_another_fleets_file_of_a_wrong_shape_refuses_and_never_crashes(self) -> None:
+        parent = self.home / "outer"
+        (parent / ".sdlc").mkdir(parents=True)
+        self.root = parent / "sub" / "fleet"
+        self.root.mkdir(parents=True)
+        self.init("api")
+        for agents in (None, ["x"], 3, [{"name": ["x"]}], [{}]):
+            with self.subTest(agents=agents):
+                (parent / ".sdlc" / "fleet.json").write_text(json.dumps({"name": "o", "agents": agents}))
+                code, out = self.quiet("trust", "--run")
+                self.assertEqual(code, 2, out)
+                self.assertIn("nothing trusted", out)
+
     def test_a_shape_that_is_not_claude_codes_is_reported_not_raised(self) -> None:
         self.init("api")
         for text in ('{"projects": []}', '{"projects": null}', "[1]"):

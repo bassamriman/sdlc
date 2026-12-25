@@ -22,6 +22,7 @@ from fleet_core import _load, load_fleet, repo_dir, shared_dir, standing_names
 KEY = "hasTrustDialogAccepted"
 GIT_SECONDS = 10
 TRIES = 5
+OWED = "another program wrote it again before its earlier change could be put back; that change may be lost"
 
 
 class Unanswered(OSError):
@@ -131,7 +132,7 @@ def swap(file: Path, keys: list[str], lost: Lost | None) -> tuple[bool, Lost | N
     the change to put back when ours replaced one."""
     seen = content(file)
     if lost and seen != lost.ours:
-        raise OSError("another program wrote it again before its earlier change could be put back; that change may be lost")
+        raise OSError(OWED)
     if not lost and seen is not None and holds(seen, keys):
         return True, None
     scratch = beside(file, with_keys(lost.theirs if lost else seen, keys))
@@ -142,6 +143,8 @@ def swap(file: Path, keys: list[str], lost: Lost | None) -> tuple[bool, Lost | N
             return False, lost
         os.replace(scratch, file)
         if held and held.read() != seen:
+            if lost:
+                raise OSError(OWED)  # keeping this one would drop the one we were putting back
             return False, Lost(settled(held), ours)
         return holds(content(file), keys), None
     finally:
@@ -163,7 +166,7 @@ def mark_keys(keys: list[str]) -> None:
             continue
         if done:
             return
-    raise fault
+    raise OSError(OWED) if lost else fault
 
 
 def mark(folders: list[Path]) -> list[str]:
@@ -177,6 +180,16 @@ def marker(root: Path) -> Path:
     return root / ".sdlc" / "trusted.json"
 
 
+def names_folders(spec) -> bool:
+    """A fleet.json whose agents and standing agents can be listed."""
+    if not isinstance(spec, dict):
+        return False
+    agents, standing = spec.get("agents", []), spec.get("standing", [])
+    if not (isinstance(agents, list) and isinstance(standing, list)):
+        return False
+    return all(isinstance(a, dict) and isinstance(a.get("name"), str) for a in agents) and all(isinstance(a, dict) for a in standing)
+
+
 def parent_folder_of(root: Path) -> str | None:
     """The other fleet's folder this root lies in: a session works there, so it could have made this fleet. Judged by the
     disk, since a session can clear its variables."""
@@ -186,11 +199,10 @@ def parent_folder_of(root: Path) -> str | None:
         if not definition.exists():
             continue
         spec = _load(definition, None)
-        if not isinstance(spec, dict):
+        if not names_folders(spec):
             return f"it lies under {parent}, whose fleet.json cannot be read"
         first = real.relative_to(parent).parts[0]
-        folders = [bus.ORCHESTRATOR, shared_dir(parent).name, *standing_names(parent),
-                   *(str(a.get("name")) for a in spec.get("agents", []) if isinstance(a, dict))]
+        folders = [bus.ORCHESTRATOR, shared_dir(parent).name, *standing_names(parent), *(str(a.get("name")) for a in spec.get("agents", []))]
         if first.casefold() in (f.casefold() for f in folders):
             return f"it lies in {parent / first}, a folder a session of another fleet works in"
     return None

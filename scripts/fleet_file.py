@@ -40,7 +40,7 @@ TOP_KEYS = {
     "deps": (lambda v: v is False or (isinstance(v, list) and all(isinstance(i, dict) for i in v)), "must be false or a list of objects"),
     "gates": (lambda v: v == "strict" or isinstance(v, dict), 'must be "strict" or an object'),
     "merge_by": (lambda v: v in (None, "agent", "orchestrator"), 'must be "agent" or "orchestrator"'),
-    "workspace": (lambda v: v in ("worktree", "clone"), 'must be "worktree" or "clone"'),
+    "workspace": (lambda v: v in (None, "worktree", "clone"), 'must be "worktree" or "clone"'),
     "check_slots": (lambda v: v is None or (type(v) is int and v > 0), "must be a positive whole number"),
     "unread_restart_seconds": AT_LEAST_ZERO, "restart_cooldown_seconds": AT_LEAST_ZERO,
     "stuck_seconds": AT_LEAST_ZERO, "step_wait_seconds": AT_LEAST_ZERO,

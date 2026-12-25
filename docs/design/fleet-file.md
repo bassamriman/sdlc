@@ -48,7 +48,8 @@ sequenceDiagram
 - The owner's yes counts only with its proof in Claude Code's file, where `trust --run` marked the orchestrator's folder
   and no session may write.
 - Nothing is marked when the owner's yes or `.sdlc` is a link, when the root lies in an agent, orchestrator or resources
-  folder of another fleet (read from disk), or in the session's own workspace.
+  folder of another fleet (read from disk), or in the session's own workspace. A parent `fleet.json` that cannot list
+  its folders refuses trust.
 - A store or working copy is marked where it is made (`fleet_store`), so `reset` and `land` are covered.
 - git has 10 seconds to say which repository a folder is; no answer means not trusted.
 - Claude Code cannot be locked out of its file. A change made while ours is prepared, written in place as we swap, or
