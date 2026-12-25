@@ -5,6 +5,7 @@ import json
 import subprocess
 import unittest
 
+import rows
 from test_auto import SCRIPTS, Fleet
 
 
@@ -17,22 +18,22 @@ class PushTarget(Fleet):
         other = self.tmp / "fleet" / "api" / "scratch"
         other.mkdir()
         subprocess.run(["git", "init", "-q", str(other)], check=True)
-        for command in ("git push", "git push origin", "git push origin main", "git push upstream feat", "git push .. feat",
+        commands = ("git push", "git push origin", "git push origin main", "git push upstream feat", "git push .. feat",
                         "git push origin feat:main", "git push origin feat other", "git push --all origin",
                         "git push --tags origin feat", "git push --mirror origin", "git push --repo=x origin feat", "git push origin --delete main",
                         "git -c remote.origin.url=x push origin feat", "GIT_DIR=/x git push origin feat", "cd ../scratch && git push origin feat",
-                        "git -C ../scratch push origin feat", "git push origin feat && git push origin main", "git push origin $(x)"):
-            for mode in ("default", "auto"):
-                decision, reason = self.hook("guard.py", "Bash", {"command": command}, mode)
-                self.assertEqual(decision, "deny", command)
-                self.assertIn("feat", reason)
+                        "git -C ../scratch push origin feat", "git push origin feat && git push origin main", "git push origin $(x)")
+        for (command, mode), (decision, reason) in rows.each(lambda row: self.hook("guard.py", "Bash", {"command": row[0]}, row[1]),
+                                                            [(command, mode) for command in commands for mode in ("default", "auto")]):
+            self.assertEqual(decision, "deny", f"{command} ({mode})")
+            self.assertIn("feat", reason)
 
     def test_review_findings_are_refused(self) -> None:
-        for command in ("git push origin feat\ngit push origin main", "timeout 60 git push origin main", "env -i git push origin main",
+        for command, got in rows.each(lambda command: self.guard(command, "default"), ("git push origin feat\ngit push origin main", "timeout 60 git push origin main", "env -i git push origin main",
                         "/usr/bin/git push origin main", "nice git push origin main", "bash -c 'git push origin main'",
                         "git --config-env=remote.origin.push=PU push origin feat", "git -c alias.p=push p origin main", "pushd .. && git push origin feat",
-                        "git config remote.origin.push refs/heads/feat:refs/heads/main && git push origin feat", "echo $(git push origin main)"):
-            self.assertEqual(self.guard(command, "default"), "deny", command)
+                        "git config remote.origin.push refs/heads/feat:refs/heads/main && git push origin feat", "echo $(git push origin main)")):
+            self.assertEqual(got, "deny", command)
         for command in ("git config alias.p push", "git config remote.origin.push refs/heads/feat:refs/heads/main"):
             self.git(*command.split()[1:])
             self.assertEqual(self.guard("git p origin main" if "alias" in command else "git push origin feat"), "deny", command)

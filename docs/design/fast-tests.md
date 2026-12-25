@@ -40,7 +40,20 @@ Two costs sit under every git start. On macOS `/usr/bin/git` is a launcher that 
 What a build writes outside its own folder (telemetry rows) happens once per run, not once per test; no test reads such a
 row from a fixture build.
 
+- Independent rows are judged four at a time (`tests/rows.py`; the guard table holds its own copy of the pool, so it still
+  runs on any revision by itself). Every row is still a real hook process with its own input and environment, and every
+  answer is asserted as before. Used in the guard table, the push refusals, the gate contracts and the no-allow list.
+- Two tests slept 6 s and 9 s to see that a child of a timed step was gone. They now wait for the process itself to leave
+  the table, with a child that would live 90 s, and also assert that the check did not wait for it.
+
+## Hooks in one process: not done
+
+Calling `guard.py` and `isolate.py` inside the test process would save the start of each Python, but answers could then
+differ from the real hook (state kept between calls, a cached temp folder), and the guard table must run on any revision
+without importing from `scripts/`. Running the same processes side by side gets most of the gain with none of that risk.
+
 ## Trade-off
 
 The run differs from a real session in one way: git does no background maintenance. In return every git command in every
-test, including those the scripts under test run, costs about half as much.
+test, including those the scripts under test run, costs about half as much. Rows that run side by side must change nothing
+another row reads; a loop whose steps build on each other stays a loop.

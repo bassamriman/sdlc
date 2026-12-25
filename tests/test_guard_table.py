@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -323,10 +324,14 @@ class Fleet(unittest.TestCase):
         return "refused" if decided in ("deny", "ask") else "passes"
 
     def assert_rows(self, rows: tuple, env: dict) -> None:
-        for command, _, expected, hook in rows:
-            line = command.replace("<other>", str(self.other)).replace("<own>", str(self.own)).replace("<plugin>", str(ROOT))
+        lines = [command.replace("<other>", str(self.other)).replace("<own>", str(self.own)).replace("<plugin>", str(ROOT))
+                 for command, *_ in rows]
+        # a row is judged by its own real process and changes nothing, so four may run at once
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            answers = list(pool.map(lambda pair: self.answer(pair[0][3], pair[1], env), zip(rows, lines)))
+        for (command, _, expected, hook), line, got in zip(rows, lines, answers):
             with self.subTest(command=command):
-                self.assertEqual(self.answer(hook, line, env), expected, f"{hook}.py on: {line}")
+                self.assertEqual(got, expected, f"{hook}.py on: {line}")
 
 
 class OutsideTemp(Fleet):

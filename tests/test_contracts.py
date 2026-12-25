@@ -6,6 +6,7 @@ import json
 import re
 import unittest
 
+import rows
 from test_auto import SCRIPTS, Fleet
 
 SKILLS = SCRIPTS.parent / "skills"
@@ -52,15 +53,13 @@ class Contracts(Hooks):
     def test_autopilot_runs_every_skill_command_and_approves_the_gated_ones(self) -> None:
         self.fleet(autopilot=True)
         self.reviewed()
-        for command in literal_commands():
-            decision, reason = self.decide(command, "auto")
+        for command, (decision, reason) in rows.each(lambda command: self.decide(command, "auto"), literal_commands()):
             self.assertEqual(decision, "allow" if GATED.search(command) else "", f"{command}: {reason}")
 
     def test_strict_unattended_refuses_each_gated_step_with_the_next_one(self) -> None:
         self.fleet(gates="strict")
         self.reviewed()
-        for command in literal_commands():
-            decision, reason = self.decide(command, "auto")
+        for command, (decision, reason) in rows.each(lambda command: self.decide(command, "auto"), literal_commands()):
             if GATED.search(command):
                 self.assertEqual(decision, "deny", command)
                 self.assertIn("status blocked:", reason, command)
@@ -70,8 +69,8 @@ class Contracts(Hooks):
     def test_strict_interactive_asks_for_each_gated_step(self) -> None:
         self.fleet(gates="strict")
         self.reviewed()
-        for command in filter(GATED.search, literal_commands()):
-            self.assertEqual(self.decide(command, "default")[0], "ask", command)
+        for command, got in rows.each(lambda command: self.decide(command, "default"), filter(GATED.search, literal_commands())):
+            self.assertEqual(got[0], "ask", command)
 
 
 class ReviewGateFalsePositives(Hooks):
