@@ -81,3 +81,15 @@ the old median.
 - A push as written runs to its first newline that no backslash continues.
 - An `rsync` exclude, name or pattern, counts only ahead of every rule that could bring a file back.
 - A remote delete is also looked for in the first push up to its next operator, across newlines.
+
+## Everyday lines
+- A name the line assigns once, unconditionally, to a plain value (or one under `$CLAUDE_JOB_DIR`) is judged by its value. Any
+  other name is left as written; a verb added here is not refused only because its place has such a name.
+- `git fetch` writes only when a refspec or a flag reaches beyond the remote refs, which all worktrees share.
+- The source-edit rule sees the git verbs that edit source files, not `fetch`, `add` or `stash`.
+- In a shared repository only `pop`, `drop`, `clear`, `branch` and an `apply` without a full object id are refused: a push loses
+  nothing. This replaces the earlier refusal of `push` and of a bare `git stash`.
+- Redirect signs are read from the masked line, so a quoted one stays part of its word.
+- A `find` whose every action only reads may start anywhere.
+- Deferred: other tools that write (archivers, sorting and splitting into a file, argument runners, loops) are not judged by
+  where they land.

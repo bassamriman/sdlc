@@ -83,7 +83,7 @@ UNSAFE_READS = rows(
 # ---- slice 2: git, and where a write lands
 SLICE2 = rows(
     "refused", "isolate", "agent",
-    "git -C <other> pull", "git -C <other> update-ref refs/heads/main HEAD", "git -C <other> fetch", "git -C <other> stash",
+    "git -C <other> pull", "git -C <other> update-ref refs/heads/main HEAD", "git -C <other> stash",
     "git -C <other> restore .", "git -C <other> clean -fd", "git -C <other> rm x", "git -C <other> mv x y",
     "git -C <other> config user.name x", "git -C <other> tag v1", "git -C <other> remote add a b", "git -C <other> submodule update",
     "git -C <other> add -A", "git -C <other> --no-pager pull", "git --git-dir <other>/.git pull",
@@ -116,12 +116,14 @@ KEEP2 = rows(
 )
 STASH = rows(
     "refused", "isolate", "agent",
-    "git stash", "git stash push -u -m x", "git stash pop", "git stash apply", "git stash drop", "git stash clear",
-    "cd sub && git stash", "git -C <own> stash", "git stash -u", "git -C . --work-tree=/tmp stash",
+    "git stash pop", "git stash apply", "git stash apply stash@{0}", "git stash drop", "git stash clear", "git stash branch x",
+    "git stash \"pop\"", "cd sub && git stash pop", "git -C <own> stash drop", "git -C . --work-tree=/tmp stash pop",
 )
 KEEP_STASH = rows(
     "passes", "isolate", "agent",
-    "git stash list", "git stash show -p stash@{0}", "git commit -am wip", "git status",
+    "git stash list", "git stash show -p stash@{0}", "git commit -am wip", "git status", "git stash", "git stash -u",
+    "git stash push -u -m x", "git stash -m drop", "git stash save pop", "git stash create", "git stash store -m x HEAD",
+    "git stash apply 0123456789abcdef0123456789abcdef01234567",
 )
 
 # ---- slice 3: pushes, and text that only names things
@@ -281,6 +283,82 @@ class Arrivals(Hooks):
         ))
 
 
+# ---- lines of everyday work, and the commands next to them that stay refused
+JOB = "T=$CLAUDE_JOB_DIR/tmp; "
+NAMED = (
+    rows("passes", "isolate", "orchestrator",
+         JOB + "cd $T/w; git fetch -q origin", "T=<own>; cd $T; git fetch -q origin", "T=<own>\ncd \"${T}\"\ngit pull",
+         "W=$CLAUDE_JOB_DIR/tmp/w; git worktree add -q --detach $W HEAD", JOB + "W=$T/w; git -C $W tag v1",
+         "cd $T/w; git fetch -q origin", "git -C $X pull", "git -C \"$X\" tag v1", "git worktree add -q --detach $W HEAD",
+         "for d in a b; do git -C $d pull; done", "T=<own>; T=<other>; git -C $T tag v1", "git config -f $F a.b c",
+         "for T in <other>; do git -C $T stash; done", "false && T=<other>; git -C $T tag v1")
+    + rows("refused", "isolate", "agent",
+           "T=<other>; cd $T; git tag x", "T=<other>; git -C $T pull", "T=<other>\ncd \"$T\"\ngit add -A",
+           "T=<other>; rm -rf $T/.git", "T=<other>; git -C ${T} config user.name x", "export T=<other> && git -C $T stash",
+           "T=<other>; echo x > $T/models.js", "T=<other>; find $T -delete", "A=<other>; B=$A; git -C $B tag x")
+)
+FETCH = (
+    rows("passes", "isolate", "agent",
+         "git -C <other> fetch", "git -C <other> fetch -q", f"cd {ROOT} && git fetch -q", "git -C <other> fetch --all --prune --tags",
+         "git -C <other> fetch origin main", "git -C <other> fetch origin +main:refs/remotes/origin/main 2>&1")
+    + rows("refused", "isolate", "agent",
+           "git -C <other> fetch origin +main:refs/heads/x", "git -C <other> fetch . main:main", "git -C <other> fetch --prune-tags",
+           "git -C <other> fetch -u origin", "git -C <other> fetch --update-head-ok origin", "git -C <other> fetch origin tag v1",
+           "git -C <other> fetch --upload-pack=x .", "git -C <other> fetch --refmap=+refs/heads/*:refs/heads/* origin main")
+)
+SED_LINE = """sed -i '' "s|f(F, 'b'), 12 / 5|abs(f - 12 / 5) < 1e-9|" notes.md"""
+QUOTED_REDIRECT = (
+    rows("passes", "isolate", "agent", SED_LINE, """sed -i '' "s|f(F, 'b') - 12 / 5|abs(f - 12 / 5) < 1e-9|" notes.md""")
+    + rows("refused", "isolate", "agent", 'rm -rf "a>" .git "b"', 'rm "x >" <other>/x "y"', 'rm "< " .git "y"', 'rm -rf "a>" .git "b>"')
+)
+FINDS = (
+    rows("passes", "isolate", "agent",
+         *(f"find <other> -name x -exec {reader} {{}} +" for reader in ("grep -l y", "wc -l", "cat", "stat", "ls -l", "head -1", "du", "shasum")),
+         "find <other> -type f -exec test -s {} \\;", "find <other> -execdir /bin/cat {} \\;", "find $D -type f -exec grep x {} +",
+         "D=docs; find $D -exec rm {} \\;")
+    + rows("refused", "isolate", "agent",
+           "find <other> -exec grep x {} \\; -exec rm {} \\;", "find <other> -exec sh -c 'rm x' \\;", "find <other> -exec ./grep {} \\;",
+           "find <other> -exec cat {} + -delete", "D=<other>; find $D -exec rm {} \\;")
+)
+
+
+class Everyday(Hooks):
+    def role(self, name: str) -> dict:
+        (self.home / "job" / "tmp" / "w").mkdir(parents=True, exist_ok=True)
+        return {**super().role(name), "CLAUDE_JOB_DIR": str(self.home / "job")}
+
+    def test_a_name_the_line_assigns_is_judged_by_its_value(self) -> None:
+        self.assert_table(NAMED)
+
+    def test_a_fetch_writes_only_where_a_refspec_does(self) -> None:
+        self.assert_table(FETCH)
+
+    def test_a_redirect_sign_inside_quotes_is_text(self) -> None:
+        self.assert_table(QUOTED_REDIRECT)
+
+    def test_a_quoted_redirect_sign_does_not_split_a_word(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import isolate
+
+        self.assertEqual(isolate.shell_words(SED_LINE), ["sed", "-i", "", "s|f(F, 'b'), 12 / 5|abs(f - 12 / 5) < 1e-9|", "notes.md"])
+        self.assertEqual(isolate.shell_words('rm "x >" y "z" 2>&1 > out <in'), ["rm", "x >", "y", "z"])
+
+    def test_a_find_that_only_reads_passes(self) -> None:
+        self.assert_table(FINDS)
+
+
+class BeforeInit(Hooks):
+    """The source-edit rule sees the git verbs it saw before this branch."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.own / ".sdlc" / "stack.json").unlink()
+
+    def test_fetch_add_and_stash_edit_no_source(self) -> None:
+        self.assert_table(rows("passes", "isolate", "agent", "cd gone && git add -A", "cd gone && git fetch -q", "cd gone && git stash"))
+        self.assert_table(rows("refused", "isolate", "agent", "cd gone && git commit -m x", "cp notes.md docs/y"))
+
+
 class SharedRepository(Hooks):
     """The clone has a linked worktree, so the stash is shared."""
 
@@ -306,8 +384,8 @@ class LinkedWorktree(Hooks):
         (self.own / "module" / ".git").write_text(f"gitdir: {self.own}/.git/modules/module\n")
 
     def test_the_stash_is_shared_from_a_linked_worktree_only(self) -> None:
-        self.assert_table(rows("refused", "isolate", "agent", "cd tree && git stash", "git -C tree stash pop"))
-        self.assert_table(rows("passes", "isolate", "agent", "cd module && git stash", "cd tree && git stash list"))
+        self.assert_table(rows("refused", "isolate", "agent", "cd tree && git stash pop", "git -C tree stash drop"))
+        self.assert_table(rows("passes", "isolate", "agent", "cd module && git stash pop", "cd tree && git stash list", "cd tree && git stash"))
 
 
 class OrchestratorPush(Hooks):

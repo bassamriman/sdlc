@@ -167,6 +167,54 @@ def without_comments(command: str) -> str:
     return "".join(out) + command[kept:]
 
 
+ASSIGNED = re.compile(  # a plain value, or one under the session's job folder, alone as its own command
+    r"""(?:^|[;\n])[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_]\w*)=(?P<quote>["']?)"""
+    r"""(?P<value>(?:\$\{?CLAUDE_JOB_DIR\}?(?!\w))?[\w./@%+=:,~-]*)(?P=quote)(?=[ \t]*(?:;|\n|&&|$))""")
+NOT_STRAIGHT = re.compile(r"(?<![\w$./-])(?:if|for|while|until|case|select|function|eval|source|trap)(?![\w./-])|\(\s*\)|<<")
+ASSIGNERS = r"(?<![\w-])(?:read|unset|declare|typeset|local|readonly|getopts|mapfile|printf[ \t]+-v)(?![\w-])[^;&|\n]*(?<![\w$])"
+
+
+def surely_assigned(command: str, masked: str, found: re.Match) -> bool:
+    """The assignment runs, outside every group and condition, and nothing else on the line sets the name."""
+    before, name = masked[:found.start()].rstrip(" \t\n"), found["name"]
+    if before.endswith(("&&", "||", "|")) or before.count("(") != before.count(")") or before.count("{") != before.count("}"):
+        return False
+    if found["quote"] == "'" and "$" in found["value"] or not found["value"]:
+        return False
+    return len(re.findall(rf"(?<![\w$]){name}\+?=", command)) == 1 and not re.search(ASSIGNERS + name + r"(?!\w)", command)
+
+
+def filled(text: str, name: str, value: str) -> str:
+    """`$name` and `${name}` replaced where the shell expands them: not in single quotes, a comment or after a backslash."""
+    use = re.compile(rf"\$(?:\{{{name}\}}|{name}(?![\w\[]|:[A-Za-z]))")
+    out, at = [], 0
+    while at < len(text):
+        found = use.match(text, at)
+        if found:
+            out.append(value)
+            at = found.end()
+            continue
+        end = hidden_at(text, at)[0]
+        span = text[at:end]
+        out.append(use.sub(lambda _: value, span) if span.startswith('"') else span)
+        at = end
+    return "".join(out)
+
+
+def with_assigned(command: str) -> str:
+    """The command with each name it surely assigns once read as that value; every other name stays as written."""
+    masked = mask(command)
+    if NOT_STRAIGHT.search(masked) or len(ASSIGNED.findall(masked)) > 50:  # each one costs a pass over the line
+        return command
+    at = 0
+    while found := ASSIGNED.search(mask(command), at):
+        at = found.end()
+        if surely_assigned(command, mask(command), found):
+            value = command[found.start("value"):found.end("value")]
+            command = command[:at] + filled(command[at:], found["name"], value)
+    return command
+
+
 def segments(command: str, separators: re.Pattern = SEPARATOR) -> list[tuple[str, str]]:
     """(original, masked) for every simple command in the line."""
     masked, start, found = mask(command), 0, []
