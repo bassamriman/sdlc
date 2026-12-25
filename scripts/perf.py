@@ -86,6 +86,18 @@ def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     return failures
 
 
+def keep_output(root, step: str, text: str) -> None:
+    """A step's whole output in .sdlc/check/<step>.log, outside the recorded tree; prints where. Never changes a verdict."""
+    target = Path(root) / ".sdlc" / "check" / f"{step.replace('/', '-')}.log"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        st.exclude_from_git(Path(root))
+        target.write_text(text, encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return
+    print(f"full output: {target}")
+
+
 def terminated(signum, frame) -> None:
     sys.exit(128 + signum)
 
@@ -134,11 +146,13 @@ def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
     if not command:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
-    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), started=started)
+    partial: list = []
+    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), partial, started=started)
     if out is None:
         if ran is not None:
             ran["perf"] = "fail"
         print(f"FAIL perf: {command}\n{why}")
+        keep_output(root, "perf", "".join(partial))
         return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
     if ran is not None:
@@ -146,6 +160,7 @@ def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
         print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))
+        keep_output(root, "perf", out.stdout + out.stderr)
     return not failures
 
 

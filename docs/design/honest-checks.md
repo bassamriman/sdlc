@@ -62,6 +62,11 @@ flowchart TD
 Each run logs one `check` row, red ones included: `steps` (with `perf` when its command ran), `green`, `tested`,
 `seconds` per step, `waited` for the slot, `mode`, `head`. `green` on the row now includes the perf result.
 
+## The whole output is kept
+
+A step that is not `pass` (perf too) writes all it printed to `.sdlc/check/<step>.log` (`/` in a name becomes `-`)
+and prints the path under its last 12 lines. `.sdlc` is outside the recorded tree.
+
 ## Pitfalls
 
 | Hazard | Where | State |
@@ -74,3 +79,4 @@ Each run logs one `check` row, red ones included: `steps` (with `perf` when its 
 | An orphan is only found by the next check that takes the same slot; a fleet with no slot limit has no file | `check.check_slot` | accepted, verified |
 | A step named `lint` that in fact runs a heavy suite runs beside other checks | `check.queues` | accepted: the name is the rule, inferred |
 | A check killed from outside (SIGKILL, or SIGTERM between steps) leaves no row | `check.run_checks` | accepted by the brief, inferred |
+| A log from an earlier red run stays after the step passes | `perf.keep_output` | accepted: only a path just printed is current, inferred |

@@ -21,6 +21,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import check
+import state
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
 
@@ -228,6 +229,31 @@ class SaysWhatRan(Repo):
             self.stack(**definition)
             self.assertEqual(self.check().returncode, 1, definition)
             self.assertEqual([(r["steps"][step], r["green"]) for r in self.rows()], [(verdict, False)], definition)
+
+
+class WholeOutput(Repo):
+    LONG = "seq 100; exit 1"
+
+    def test_a_step_that_is_not_pass_keeps_its_whole_output(self) -> None:
+        for name, more, log in (("lint", {}, "lint.log"), ("lint/js", {"ratchet": {"lint/js": 100}, "count": {"lint/js": "(100)"}}, "lint-js.log")):
+            self.stack(check=[name], commands={name: self.LONG}, **more)
+            out = self.check()
+            target = self.dir / ".sdlc" / "check" / log
+            self.assertEqual(target.read_text().split(), [str(n) for n in range(1, 101)], out.stdout)
+            self.assertIn(f"full output: {target}", out.stdout)
+
+    def test_a_perf_command_that_failed_keeps_it_too(self) -> None:
+        self.stack(check=["lint"], commands={"lint": "true", "perf": self.LONG})
+        out = self.check()
+        self.assertEqual(len((self.dir / ".sdlc" / "check" / "perf.log").read_text().split()), 100, out.stdout)
+
+    def test_the_file_does_not_change_the_tree_record(self) -> None:
+        self.stack(check=["lint"], commands={"lint": self.LONG})
+        (self.dir / "a.py").write_text("x = 1\n")
+        before = state.tree_hash(str(self.dir))
+        self.check()
+        self.assertTrue((self.dir / ".sdlc" / "check" / "lint.log").exists())
+        self.assertEqual(state.tree_hash(str(self.dir)), before)
 
 
 if __name__ == "__main__":

@@ -52,12 +52,14 @@ def time_limit(stack: dict, name: str) -> float:
     return value.get(name, TIMEOUT_S) if isinstance(value, dict) else value
 
 
-def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIMEOUT_S) -> tuple[str, str, int | None]:
+def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIMEOUT_S, full: list | None = None) -> tuple[str, str, int | None]:
     """pass, fail or missing (the tool could not be started), the output tail, and a red run's findings count when it has one."""
     partial: list = []
     out, why = perf.bounded(command, cwd, timeout, partial, "timeout_s", note_step)
     text = ("".join(partial) if out is None else out.stdout + out.stderr).strip()
     tail = "\n".join(text.splitlines()[-12:])
+    if full is not None:
+        full.append(text)
     if out is None:  # no result is never missing and never ratcheted
         return "fail", f"{tail}\n{why}".lstrip(), None
     if out.returncode == 0:
@@ -68,9 +70,9 @@ def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIME
     return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
 
 
-def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None, timeout: float = TIMEOUT_S) -> tuple[str, str]:
+def run(command: str, cwd, ratchet: int | None = None, pattern: str | None = None, timeout: float = TIMEOUT_S, full: list | None = None) -> tuple[str, str]:
     """measure, held to the ratchet: ratchet means red with no more findings than recorded."""
-    verdict, tail, count = measure(command, cwd, pattern, timeout)
+    verdict, tail, count = measure(command, cwd, pattern, timeout, full)
     if verdict == "fail" and ratchet is not None and count is not None:
         if count <= ratchet:
             return "ratchet", f"{count} of at most {ratchet}"
@@ -85,13 +87,16 @@ def definition_hash(stack: dict) -> str:
 
 def run_one(name: str, stack: dict, root) -> str:
     command = stack["commands"][name]
-    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name), time_limit(stack, name))
+    full: list = []
+    verdict, shown = run(command, root, stack.get("ratchet", {}).get(name), stack.get("count", {}).get(name), time_limit(stack, name), full)
     if verdict == "ratchet":
         print(f"RATCHET {name}: {shown}: {command}")
+        perf.keep_output(root, name, "".join(full))
         return verdict
     print(f"{verdict.upper()} {name}: {command}")
     if verdict != "pass":
         print(shown)
+        perf.keep_output(root, name, "".join(full))
     return verdict
 
 
