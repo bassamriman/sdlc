@@ -86,6 +86,18 @@ def budget_failures(budgets: object, rows: list[dict]) -> list[str]:
     return failures
 
 
+def keep_output(root, step: str, text: str) -> None:
+    """A step's whole output in .sdlc/check/<step>.log, outside the recorded tree; prints where. Never changes a verdict."""
+    target = Path(root) / ".sdlc" / "check" / f"{step.replace('/', '-')}.log"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        st.exclude_from_git(Path(root))
+        target.write_text(text, encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return
+    print(f"full output: {target}")
+
+
 def terminated(signum, frame) -> None:
     sys.exit(128 + signum)
 
@@ -97,43 +109,61 @@ def kill_group(process: subprocess.Popen) -> None:
     process.wait()
 
 
-def bounded(command: str, cwd, timeout: object) -> tuple[subprocess.CompletedProcess | None, str]:
+def bounded(command: str, cwd, timeout: object, partial: list | None = None, key: str = "perf_timeout_s", started=None) -> tuple[subprocess.CompletedProcess | None, str]:
     """The finished command, or None and why it has no result. Output goes to files, so a child left holding it cannot
-    hang the caller; the command leads its own process group, which is killed once it is over, however it ended."""
+    hang the caller; the command leads its own process group, which is killed once it is over, however it ended.
+    `partial` gets what a command over its timeout had written; `key` is the setting the message names; `started` is told the group's id."""
     if not is_number(timeout) or timeout <= 0:
-        return None, "perf_timeout_s must be a positive number of seconds"
+        return None, f"{key} must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        previous = signal.signal(signal.SIGTERM, terminated)
-        process = None
+        # a hangup too: the step has its own session, so a closed terminal reaches only this process (nohup's ignore stays)
+        caught = [s for s in (signal.SIGTERM, signal.SIGHUP) if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN]
+        previous = {s: signal.signal(s, terminated) for s in caught}
+        process, why = None, ""
         try:
             process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+            if started:
+                started(process.pid)
             process.wait(timeout)
         except subprocess.TimeoutExpired:
-            return None, f"timed out after {timeout:g}s (perf_timeout_s)"
+            why = f"timed out after {timeout:g}s ({key})"
         finally:
             if process:
                 kill_group(process)
-            signal.signal(signal.SIGTERM, previous)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
         texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
+    if why:
+        if partial is not None:
+            partial.extend(texts)
+        return None, why
     return subprocess.CompletedProcess(command, process.returncode, *texts), ""
 
 
-def gate(stack: dict, root) -> bool:
-    """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown."""
+def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
+    """True when perf passes or does not apply. It applies when front-end files differ from the base, or the base is unknown.
+    A command that did run puts its verdict in `ran["perf"]`."""
     if frontend.changed(root, st.load(str(root)).get("base_sha")) == []:
         return True
     command = stack.get("commands", {}).get("perf")
     if not command:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
-    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S))
+    partial: list = []
+    if ran is not None:
+        ran["perf"] = "fail"  # what the row says if the command is interrupted
+    out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), partial, started=started)
     if out is None:
         print(f"FAIL perf: {command}\n{why}")
+        keep_output(root, "perf", "".join(partial))
         return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
+    if ran is not None:
+        ran["perf"] = "fail" if failures else "pass"
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
         print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))
+        keep_output(root, "perf", out.stdout + out.stderr)
     return not failures
 
 
