@@ -42,7 +42,8 @@ def watch_ticks(root, ticks: int) -> None:
         if next(left, None) is None:
             raise KeyboardInterrupt
 
-    with watcher_clock(nap), fleetpatch.patch("listed_sessions", return_value=[]):
+    with watcher_clock(nap), fleetpatch.patch("listed_sessions", return_value=[]), fleetpatch.patch("plugin_commit", return_value="a"), \
+            fleetpatch.patch("listing_or_none", return_value=[]):
         try:
             fleet.watch(root)
         except KeyboardInterrupt:
