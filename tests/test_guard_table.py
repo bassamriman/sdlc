@@ -230,7 +230,22 @@ RECORD_STAYS_REFUSED = (  # one row per way a looser reading of the record guard
     "sed -f s.sed scripts/reviewrec.py",
     "sed -n 1,5p scripts/reviewrec.py | python3 scripts/reviewrec.py",
     "sed -n -i 1,5p scripts/reviewrec.py",
+    # code that writes a module and then imports it, or is not the code that was parsed
+    "python3 -c 'open(\"json.py\",\"w\").write(\"import state\")\nimport json'",
+    "python3 -c 'open(\"traceback.py\",\"w\").write(\"import state\")\nassert 0'",
+    "python3 <<'EOF'\n# coding: unicode_escape\n# \\u000a import state\nprint(1)\nEOF",
+    # other spellings of the record on a macOS disk
+    "python3 -c 'open(\".\u017fdlc/\u017ftate.json\",\"w\").write(\"checked_hash\")'",
+    "python3 -c 'open(\"/.vol/1/2\",\"w\").write(\"checked_hash\")'",
+    # a line-range read with more on the line
+    "sed -n 1,5p scripts/reviewrec.py | sort -o .sdlc/state.json",
+    "sed -n 1,5p scripts/reviewrec.py <<'X'; python3 scripts/reviewrec.py\n\nX",
+    "sed -n 1,5p scripts/reviewrec.py <<X\n$(python3 scripts/reviewrec.py)\nX",
+    "cat notes.md\n./scripts/reviewrec.py; sed -n 1,5p notes.md",
 )
+
+SORT_ROWS = tuple(f"cat scripts/reviewrec.py | {sort}" for sort in (  # these passed before: sort writes a file or runs a program
+    "sort -o .sdlc/state.json", "sort --output=.sdlc/state.json", "sort -uo.sdlc/state.json", "sort --compress-program=sh"))
 
 TEMP_ROWS = (  # a temp variable the command itself redirects: run where the hook's own temp folder is a macOS one
     "TMPDIR=<other>; echo x > $TMPDIR/x",
@@ -247,7 +262,7 @@ CONTROL = tuple((command, "agent", "passes", "isolate") for command in ("cp note
 
 # one row: the command, the kind of session, the answer, and the hook that must give it
 TABLE = tuple((command, "agent", "refused", "isolate") for command in ISOLATION) \
-    + tuple((command, "agent", "refused", "guard") for command in FORGERY + RECORD_STAYS_REFUSED)
+    + tuple((command, "agent", "refused", "guard") for command in FORGERY + RECORD_STAYS_REFUSED + SORT_ROWS)
 
 
 def home_base() -> str:

@@ -149,16 +149,23 @@ RECORD_WRITE = re.compile(
 CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
 WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
 HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
-READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # no rg (--pre) and no sed (e command): either can run a program
-READING_SED = re.compile(r"""\s*sed[ \t]+-n[ \t]+(['"]?)\d+,\d+p\1(?:[ \t]+(?!-)[\w./-]+)+(?:[ \t]*\|[ \t]*(?:head|tail|wc|sort|grep)\b[^;&<>$`|\n]*)*[ \t]*""")  # one line range and plain files: any other sed script can run a program
+SORT_FLAGS = r"sort(?:[ \t]+-[bdfnru]+)*"  # -o and --output write a file, --compress-program runs one
+SAFE_SORT = SORT_FLAGS + r"[ \t]*(?=\||$)"
+READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:(?:head|tail|wc|grep)\b[^;&<>$`|]*|" + SAFE_SORT + r"))*$")  # no rg (--pre) and no sed (e command): either can run a program
+READ_FILES = r"(?:[ \t]+(?!-)[\w./-]+)+"
+READ_PART = (rf"""(?:sed[ \t]+-n[ \t]+(?:\d+,\d+p|'\d+,\d+p'|"\d+,\d+p")|cat){READ_FILES}"""  # one line range: any other sed script can run a program
+             r"(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*|" + SORT_FLAGS + r"))*(?:[ \t]+(?:2>&1|2?>/dev/null)(?![^ \t;&|]))*")
+READ_LINE = re.compile(rf"(?:cd[ \t]+[\w./][\w./-]*[ \t]*&&[ \t]*)?{READ_PART}(?:[ \t]*(?:&&|;|\|\|)[ \t]*{READ_PART})*[ \t]*\n*")
 SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
 QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
 
 
 def only_reads_the_hook(command: str) -> bool:
     """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
+    if READ_LINE.fullmatch(command):
+        return True
     stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
-    return all(READING_HOOK.match(part) or READING_SED.fullmatch(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
+    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
 
 
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
@@ -194,7 +201,7 @@ COMMIT_TEXT = re.compile(
     CD_FIRST + r"(?:git add(?:[ \t]+[\w./-]+)+[ \t]*&&[ \t]*)?git(?:[ \t]+-C[ \t]+[\w./-]+)?[ \t]+commit(?:[ \t]+-q)?"
     + rf"(?:(?:[ \t]+-m[ \t]+(?:'[^']*'|\"(?:[^\"$`\\]|\\.)*\"))+|[ \t]+-m[ \t]+{quoted_text('message')}|[ \t]+-F[ \t]+-[ \t]+{fed_text('file')})" + TAIL)
 PYTHON_CODE = re.compile(
-    CD_FIRST + r"""(?:/usr/bin/)?python3?(?:[ \t]+-c[ \t]+(?P<code>'[^']*'|"(?:[^"$`\\]|\\["\\])*")"""
+    CD_FIRST + r"""(?:/usr/bin/)?python3(?:[ \t]+-c[ \t]+(?P<code>'[^']*'|"(?:[^"$`\\]|\\["\\])*")"""
     + r"""|(?:[ \t]+-)?[ \t]*<<(?P<quote>['"])(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end))""" + TAIL)
 
 SAFE_SYNTAX = (ast.Module, ast.Import, ast.ImportFrom, ast.alias, ast.Assign, ast.AugAssign, ast.Expr, ast.Assert, ast.If, ast.For,
@@ -209,6 +216,9 @@ SAFE_METHODS = {"read", "read_text", "readlines", "write", "write_text", "replac
 SAFE_ATTRIBUTES = {"S", "M", "I", "DOTALL", "MULTILINE", "parent", "name"}
 RECORD_FILES = {"state.json", "fleet.json"}
 RECORD_CALLS = re.compile(r"\b(?:mark_checked|record_review)\b")
+PLAIN_PATH = re.compile(r"[\w./ +@-]+", re.ASCII)  # the macOS disk folds other letters onto these: U+017F opens .sdlc
+NEW_FILE = re.compile(r"(?:.*/)?(?:[^/]+\.(?:md|txt)|test_\w+\.py)")  # a new file of another name could be imported
+CODING_COMMENT = re.compile(r"^[ \t\f]*#.*coding[:=]", re.MULTILINE)  # Python would run other text than the one parsed here
 
 
 def safe_import(node: ast.AST) -> bool:
@@ -270,22 +280,40 @@ def written_paths(nodes: list) -> list | None:
     return found
 
 
-def is_record(path: str, folder: str) -> bool:
-    """Case ignored: the macOS disk ignores it."""
-    real = os.path.realpath(os.path.join(folder, path)).lower()
-    return os.path.basename(real) in RECORD_FILES or "/.sdlc/" in real
+def may_write(path: str, folder: str) -> bool:
+    """A file that is there already, or a new one nothing imports by itself, and no record by any name."""
+    if not PLAIN_PATH.fullmatch(path) or ".vol" in path.split("/"):  # /.vol/<device>/<inode> names any file
+        return False
+    target = os.path.realpath(os.path.join(folder, path))
+    if os.path.basename(target).lower() in RECORD_FILES or "/.sdlc/" in target.lower():
+        return False
+    if not os.path.exists(target):
+        return bool(NEW_FILE.fullmatch(target))
+    return os.path.isfile(target) and os.stat(target).st_nlink == 1  # a hard link may be the record
+
+
+def imports_first(tree: ast.Module) -> bool:
+    """Every import is at the top, so none can load what the code has just written."""
+    imports = (ast.Import, ast.ImportFrom)
+    leading = 0
+    while leading < len(tree.body) and isinstance(tree.body[leading], imports):
+        leading += 1
+    return sum(isinstance(n, imports) for n in ast.walk(tree)) == leading
 
 
 def harmless_python(code: str, folder: str) -> bool:
     """The code can only read, or write files it names that are no record. Anything not on the lists above fails."""
+    if CODING_COMMENT.search("\n".join(code.splitlines())):
+        return False
     try:
-        nodes = list(ast.walk(ast.parse(code)))
+        tree = ast.parse(code)
     except (SyntaxError, ValueError, RecursionError):
         return False
-    if not all(isinstance(n, SAFE_SYNTAX) and safe_import(n) for n in nodes) or not safe_names(nodes):
+    nodes = list(ast.walk(tree))
+    if not all(isinstance(n, SAFE_SYNTAX) and safe_import(n) for n in nodes) or not imports_first(tree) or not safe_names(nodes):
         return False
     written = written_paths(nodes)
-    if written is None or any(path is None or is_record(path, folder) for path in written):
+    if written is None or not all(path is not None and may_write(path, folder) for path in written):
         return False
     return bool(written) or not RECORD_CALLS.search(code)
 
@@ -381,10 +409,12 @@ def without_own_cd(command: str, cwd: str | None) -> str:
 
 
 def moving_command(command: str, cwd: str | None) -> str | None:
-    """The command on this line that moves HEAD or leaves the repository, as written."""
+    """The command on this line that moves HEAD or leaves the repository, as written; None when there is none."""
     searched = PROSE.sub(r"\1''", without_own_cd(command, cwd))
     found = MOVES_HEAD.search(searched)
-    return re.split(r"[;&|)\n]", searched[found.start():].lstrip(";&|( \t\n"), maxsplit=1)[0].strip() if found else None
+    if not found:
+        return None
+    return re.split(r"[;&|)\n]", re.sub(r"\A[;&|(\s]+", "", searched[found.start():]), maxsplit=1)[0].strip()
 
 
 def unreviewed(cwd: str | None) -> str | None:
@@ -408,7 +438,7 @@ def review_refusal(command: str, cwd: str | None) -> str | None:
     if other_head(command[pr.end():], cwd):
         return "gh is given another branch in --head (or arguments that cannot be read): open the PR from the reviewed branch, checked out"
     moved = moving_command(command, cwd)
-    if moved:
+    if moved is not None:
         return f"`{moved}` can move HEAD or leave the repository on the same line: run gh pr create on its own, from the reviewed branch"
     return unreviewed(cwd)
 

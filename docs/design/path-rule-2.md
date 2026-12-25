@@ -28,15 +28,21 @@ Each shape may start with `cd <plain folder> &&`.
   `"$(cat <<'EOF' ... )"` the body also holds no `)`: the old bash of macOS closes the substitution there and runs the rest.
 - **Python.** `python3 -c <code>` or `python3 [-] <<'EOF'`. The code is parsed and every part of it must be on a list: the
   imports `json`, `re` and `pathlib.Path`, a few calls and string methods, no function, no name that stands for another one.
-  Each file it writes is a literal, or a name bound once to a literal, and is neither a record file nor inside `.sdlc/`. Code
-  that writes nothing stays refused when it names `mark_checked` or `record_review`.
+  Code that writes nothing stays refused when it names `mark_checked` or `record_review`.
+- **What it may write.** A literal path, or a name bound once to one, in plain ASCII, that is no record by any name (link, hard
+  link, `/.vol/` number), and either exists already or is a new `.md`, `.txt` or `test_*.py`. Imports come before anything
+  else. Without these, code could write a module and import it, and another spelling could reach a record on the macOS disk.
+  Encoding comments are refused.
 
 This lets through an inline script that only reads a record, one that rewrites a source file whose text imports the state
 module, and one that writes another file whose text mentions the fleet's config.
 
 ## Reading the review hook
-`sed -n N,Mp <plain files>`, with or without a reader pipe, counts as a read. Every other `sed` form stays refused: `sed` has a
-command that runs programs.
+A whole line of `sed -n N,Mp <plain files>` and `cat <plain files>`, joined by `&&`, `;` or `||`, piped at most into `head`,
+`tail`, `wc` or `sort`, counts as a read. Every other `sed` form stays refused: `sed` has a command that runs programs.
+
+One thing is stricter than before: `sort`'s output option is refused, in these lines and after `cat`. `sort` takes only the
+flags `b d f n r u`.
 
 ## Still refused
 Anything off the shapes: a message with other commands around it, a `python3` called through a wrapper, code with a loop or a

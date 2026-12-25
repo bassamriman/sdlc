@@ -37,6 +37,9 @@ PASSES = (
     f"cd sub && sed -n '1,5p' {HOOK} docs/x.md | head -3",
     f"sed -n 1,5p {HOOK}; cat {HOOK}",
     "grep -n mark_checked scripts/state.py",
+    f"cat {HOOK} | sort -u -r | head -3",
+    f"sed -n 1,5p {HOOK} | sort",
+    heredoc("python3", "s = open('scripts/x.py', encoding='utf-8').read()  # reads checked_hash\nopen('scripts/x.py', 'w', encoding='utf-8').write(s)"),
 )
 
 REFUSED = (
@@ -55,13 +58,21 @@ class RecordGuard(unittest.TestCase):
         self.data = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.addCleanup(shutil.rmtree, self.data, True)
-        (self.dir / "sub").mkdir()
+        for folder in ("sub", "scripts"):
+            (self.dir / folder).mkdir()
+        (self.dir / "scripts" / "x.py").write_text("import os\n")
 
     def answer(self, command: str) -> str:
         out = subprocess.run([sys.executable, str(SCRIPTS / "guard.py")], input=json.dumps({"cwd": str(self.dir), "tool_input": {"command": command}}),
                              cwd=self.dir, text=True, capture_output=True, env={**HERMETIC, "SDLC_DATA_DIR": self.data, "SDLC_GATES": "commit=off"}, check=False)
         self.assertEqual(out.returncode, 0, out.stderr)
         return "refused" if "check and review records" in out.stdout else "passes"
+
+    def test_a_hard_link_to_the_record_is_the_record(self) -> None:
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "state.json").write_text("{}")
+        os.link(self.dir / ".sdlc" / "state.json", self.dir / "notes.md")
+        self.assertEqual(self.answer("python3 -c 'open(\"notes.md\",\"w\").write(\"checked_hash\")'"), "refused")
 
     def test_harmless_lines_pass(self) -> None:
         for command in PASSES:
@@ -156,6 +167,7 @@ class RefusedReview(Repo):
         self.review()
         self.assertIn("`git pull`", self.reason("git pull && gh pr create"))
         self.assertIn("`cd /`", self.reason("cd / && gh pr create"))
+        self.assertIn("`git checkout other`", self.reason("true;\r\ngit checkout other\ngh pr create"))
 
     def test_no_review_recorded(self) -> None:
         self.assertIn("no review is recorded", self.reason())
