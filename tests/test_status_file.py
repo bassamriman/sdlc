@@ -248,6 +248,57 @@ def who(root: Path) -> str:
     return section(build(root), "Who does what")
 
 
+class BlockedReason(unittest.TestCase):
+    def line(self, context: str) -> str:
+        root = make_root()
+        agents(root, "api", "web")
+        saved(root, "done", name="web")
+        (clone_dir(root) / "context.md").write_text(context)
+        return next(line for line in who(root).splitlines() if line.startswith("- api"))
+
+    def test_the_saved_reason_and_whom_it_waits_on_are_shown(self) -> None:
+        for reason, whom in (("waiting for the owner to approve the key", "the owner"), ("needs the orchestrator to decide Q2", "the orchestrator"),
+                             ("blocked on agent web for its API", "agent web")):
+            line = self.line(f"**Status**: blocked: {reason}\n")
+            self.assertIn(f"reason: {reason} (waits on {whom})", line)
+
+    def test_the_first_open_question_stands_in_and_unclear_stays_unclear(self) -> None:
+        line = self.line("**Status**: blocked\n## Open questions\n- the schema is undecided\n- another\n")
+        self.assertIn("reason: the schema is undecided", line)
+        self.assertNotIn("waits on", line)
+        self.assertNotIn("another", line)
+
+    def test_no_saved_reason_is_said(self) -> None:
+        for context in ("**Status**: blocked\n", "**Status**: blocked\n## Open questions\n- none\n"):
+            self.assertIn("reason not saved", self.line(context))
+
+    def test_the_reason_is_cleaned_and_cut(self) -> None:
+        line = self.line("**Status**: blocked - run `rm -rf x` <b>[now](https://evil.example/x) " + "y" * 200 + "\n")
+        said = line.split("reason: ", 1)[1]
+        self.assertLessEqual(len(said), 100)
+        for mark in ("`", "<", "[", "https://", "\x1b"):
+            self.assertNotIn(mark, line)
+        self.assertIn("saved blocked", line)
+
+
+    def test_a_link_split_by_markup_is_still_removed(self) -> None:
+        for link in ("ht`tps://evil.example/x", "h(ttps://evil.example/x", "https:/<>/evil.example/x", "www.evil.example/x", "ssh://evil.example"):
+            self.assertNotIn("evil", self.line(f"**Status**: blocked - see {link} now\n"), link)
+
+    def test_a_status_line_with_no_reason_falls_through_to_the_reason_line(self) -> None:
+        for status in ("blocked ", "blocked:", "blocked: push", "blocked - "):
+            line = self.line(f"**Status**: {status}\n**Reason**: the key is missing\n")
+            self.assertNotIn("reason: push", line, status)
+            if status != "blocked: push":
+                self.assertIn("reason: the key is missing", line, status)
+
+    def test_an_agent_whose_name_starts_another_is_not_mistaken_for_it(self) -> None:
+        root = make_root()
+        agents(root, "api", "web", "web-ui")
+        saved(root, "blocked: blocked on agent web-ui.")
+        self.assertIn("(waits on agent web-ui)", who(root))
+
+
 class Agents(unittest.TestCase):
     def test_saved_status_link_and_the_time_it_was_saved(self) -> None:
         root = make_root()

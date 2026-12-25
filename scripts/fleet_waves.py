@@ -9,46 +9,31 @@ import trust
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from fleet_clean import prune
-from fleet_delivery import ending, post
+from fleet_delivery import ending, overdue, post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
-from fleet_core import _load, _store, active, launched_file, load_fleet, parked, read_status, repo_dir, waves
-from fleet_single import one_each, record_started, refuse_second
+from fleet_core import _load, _store, active, launched_file, load_fleet, parked, repo_dir, waves
+from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, start, turn  # noqa: F401
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
-from fleet_sessions import WAKEABLE, listed_sessions, session_state, wake_now
-
-
-LAUNCH_GRACE = 300
+from fleet_sessions import WAKEABLE, listing_or_none, session_state, wake_now
 
 
 LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
 
 
-LAUNCH_LIMIT = 120
-
-
-def recently_launched(root: Path, name: str) -> bool:
-    """A background session is not listed for a moment after `claude --bg` returns, so it must not read as lost yet."""
-    at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
-    return time.time() - at < LAUNCH_GRACE
-
-
-def is_lost(root: Path, agent: dict) -> bool:
-    """Recorded as launched, yet no session exists and nothing was saved. Never judged when the session list is empty: a failed
-    `claude agents` listing looks the same, and a second session in the same clone is worse than a late relaunch."""
-    return (not recently_launched(root, agent["name"]) and bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
-            and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
-
-
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
+    with turn(root, run) as mine:
+        return start_ready(root, ready, run=run) if mine else []
+
+
+def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
     by_name = {a["name"]: a for a in fleet["agents"]}
@@ -56,6 +41,11 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
+    if run:
+        asked = fleet_wakes.gated(root, "launch")  # read now: a gate change applies at once
+        fleet_wakes.hold_back(root, "launch", started if asked else [])
+        if asked:
+            return []
     if run and refused_launch(root, started):
         return []
     for name in started:
@@ -66,21 +56,13 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
             print(f"{name} {untrusted}", file=sys.stderr)
         elif run and (running := refuse_second(root, name)):
             print(running, file=sys.stderr)
-        elif run and start(root, name, command):
+        elif run and not fleet_wakes.gated(root, "launch") and start(root, name, command) == 0:
+            record_started(root, name)  # now: a step that dies later must not leave a session nobody knows of
             ran.append(name)
     _store(path, sorted(set(_load(path, [])) | set(ran)))  # written even when empty; a running session was recorded above
-    for name in ran:
-        record_started(root, name)
+    if run and fleet_wakes.gated(root, "launch"):  # set while this loop ran: the rest are held, and listed
+        fleet_wakes.hold_back(root, "launch", [n for n in started if n not in ran])
     return ran if run else started
-
-
-def start(root: Path, name: str, command: str) -> bool:
-    """Run a launch. One that timed out may have started its session: it gets the launch grace, and is not reported."""
-    try:
-        return subprocess.run(command, shell=True, check=False, timeout=LAUNCH_LIMIT).returncode == 0
-    except subprocess.TimeoutExpired:
-        record_started(root, name)
-        return False
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -98,10 +80,23 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     return reasons
 
 
+def answer(root: Path, name: str, state: str, reasons: list, text: str, *, run: bool, waiting: dict | None) -> bool:
+    """Deliver the reasons and wake for them. `waiting` is a dict when the wake gate holds: what would have been woken
+    goes there instead. A live session that would not be restarted yet is not held back: the message reaches it."""
+    if run and state == "idle":
+        post(root, name, reasons)
+    if not reasons or state not in WAKEABLE:
+        return False
+    if waiting is None:
+        return not fleet_wakes.gated(root, "wake") and wake_now(root, name, text, keys_of(reasons)) if run else True
+    if state == "stopped" or overdue(root, name):
+        waiting[name] = keys_of(reasons)
+    return False
+
+
 def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], list[str]]:
     """Wake idle agents with unread messages, a landed merge dependency, a landed branch, or a session that stopped mid-brief."""
-    woken, stalled = [], []
-    gone = parked(root)
+    woken, stalled, gone, waiting = [], [], parked(root), {} if run and fleet_wakes.gated(root, "wake") else None
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
@@ -110,18 +105,19 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
                                   f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". " + ending(reasons)
-        if run and state == "idle":
-            post(root, name, reasons)
-        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if answer(root, name, state, reasons, text, run=run, waiting=waiting):
             woken.append(name)
     for name in (n for n in current.get("done", []) if n not in gone):
         reasons = fleet_wakes.done_reasons(root, name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + "."
-        state = session_state(root, name)
-        if run and state == "idle":
-            post(root, name, reasons)
-        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if answer(root, name, session_state(root, name), reasons, text, run=run, waiting=waiting):
             woken.append(name)
+    if waiting is not None and (key := fleet_wakes.unread_key(root, bus.ORCHESTRATOR)):
+        state = session_state(root, bus.ORCHESTRATOR)
+        if state == "stopped" or (state == "idle" and overdue(root, bus.ORCHESTRATOR)):
+            waiting[bus.ORCHESTRATOR] = [key]
+    if run and (waiting is None or listing_or_none() is not None):  # an unreadable list says nothing about who waits
+        fleet_wakes.hold_wakes(root, waiting or {})
     return woken, stalled
 
 
@@ -165,7 +161,15 @@ def log_merges(root: Path, done: list[str]) -> None:
 
 
 def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
-    """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
+    """One orchestration step, one at a time: a second one waits, and then says it was held."""
+    if run:
+        log_merges(root, [])  # outside the lock: it may wait on GitHub, starts nothing, and has its own lock; before any prune
+    with turn(root, run) as mine:
+        return one_step(root, run=run, read=read) if mine else held_step(root)
+
+
+def one_step(root: Path, *, run: bool, read: bool) -> dict:
+    """Launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     if run:
         sync(root)
         one_each(root)  # before prune, which would remove a copy without a word
@@ -177,8 +181,6 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
-    if run:
-        log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     may_prune = run and gates.current_of(load_fleet(root))["cleanup"] == "auto"  # read now: a gate change applies at once
@@ -187,7 +189,7 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
     mine = run and read and os.environ.get("SDLC_AGENT_NAME") == bus.ORCHESTRATOR  # only its session sees what it marks read
-    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, **refused, "held_back": fleet_wakes.held_commands(root) if run else [], "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -222,7 +224,7 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase (a pushed branch merges the base in: never rebase a pushed branch), /sdlc:check "
                                                          "(a merge is denied until a check ran against that base), push normally, /sdlc:save pr-open, then tell the orchestrator on the bus.")
             sent.write_text(tip)
-        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
+        if not fleet_wakes.gated(root, "wake") and wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
             marker.write_text(tip)
             ordered.append(entry["name"])
     return ordered
@@ -250,6 +252,11 @@ def start_watch(root: Path) -> None:
 def up(root: Path, *, run: bool) -> dict:
     """Make sure the orchestrator session exists and is awake: launch it when absent, wake it when idle, leave it when busy;
     and keep the merge watcher running."""
+    with turn(root, run) as mine:
+        return bring_up(root, run=run) if mine else {"orchestrator": "step_held", "reason": f"{BUSY}; nothing was started"}
+
+
+def bring_up(root: Path, *, run: bool) -> dict:
     if run:
         sync(root)
         start_watch(root)
@@ -262,7 +269,7 @@ def up(root: Path, *, run: bool) -> dict:
         command = orchestrator_command(root, load_fleet(root))
         if run and (running := refuse_second(root, bus.ORCHESTRATOR)):
             return {"orchestrator": "refused", "reason": running}
-        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        if run and start(root, bus.ORCHESTRATOR, command) == 0:
             record_started(root, bus.ORCHESTRATOR)
         return {"orchestrator": "launched" if run else "absent", "command": command}
     text = "Fleet: run fleet.py orchestrate --run, continue /sdlc:orchestrate."
