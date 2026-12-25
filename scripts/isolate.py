@@ -63,6 +63,106 @@ BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|se
 GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
 
 
+# what a write verb writes: read with certainty for the shapes below, else the whole segment is judged as before
+SHELL_WORD = re.compile(r'''(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\()])+''', re.DOTALL)
+NOISE = (re.compile(r"(?<!\S)#.*", re.DOTALL), re.compile(r"\d*>&(?:\d+|-)"), re.compile(r"<<-?\s*[\"']?\w+[\"']?"),
+         re.compile(r"(?<!<)\d*<(?![<(&>])\s*[^\s;&|<>()]+"), REDIRECT)  # a comment, a duplicated stream, what is only read, and redirects
+SAFE_OPTIONS = {  # options of a copy that take no value, write nothing else and leave every source as it is
+    "cp": re.compile(r"-[afinprRvLPHXc]+|--"),
+    "rsync": re.compile(r"-[avzrhnqculptgoDP]+|--(?:delete|verbose|archive|recursive|dry-run)?"),
+    "install": re.compile(r"-[Ccpv]+|--"),
+}
+SED_FLAGS, PERL_FLAGS, MODE_FLAGS = re.compile(r"-(?:i(?:\.\w+)?|[Enrsz]+)"), re.compile(r"-(?:[pnlwi]+|i\.\w+|0\d*)"), re.compile(r"-[RvfhHLP]+")
+SED_ACTS = re.compile(r"(?:^|[;{}\n/#|,:!@%]|\d|\$)[gpiImM]*\s*[wW](?:\s|(?=[/~.$]))"  # writes another file
+                      r"|(?:^|[;{}\n/]|\d|\$)\s*e(?:\s|$)|[^a-zA-Z\s][gpiImM0-9]*e[gpiImM0-9]*\s*(?:[;}\n]|$)")  # runs a command
+PERL_ACTS = re.compile(r"`|\b(?:qx|system|exec|open|unlink|rename|require|eval)\b")
+
+
+def bare_words(segment: str, shown: str) -> list[str] | None:
+    """The command's own words without comments, inputs and redirects; None when shell syntax or an open quote is left over."""
+    for joined in re.finditer(r"\\\n", segment):
+        segment, shown = (t[:joined.start()] + "  " + t[joined.end():] for t in (segment, shown))
+    for noise in NOISE:
+        for found in list(noise.finditer(shown)):
+            segment, shown = (t[:found.start()] + " " * len(found.group(0)) + t[found.end():] for t in (segment, shown))
+    text = segment[shellread.AT_COMMAND.match(shown).end():]
+    if re.search(r"[<>`]|\$\(", shown) or SHELL_WORD.sub("", text).strip(" \t\n(){}"):
+        return None
+    return SHELL_WORD.findall(text)
+
+
+def script_and_operands(command: str, args: list[str]) -> tuple[list[str], list[str]] | None:
+    """(scripts given by -e, the other operands); None for a flag not known here."""
+    flags = {"sed": SED_FLAGS, "perl": PERL_FLAGS}.get(command, MODE_FLAGS)
+    scripts, operands, rest = [], [], iter(args)
+    for word in rest:
+        bare = shellread.unquoted(word)
+        if (command == "sed" and bare == "-e") or (command == "perl" and re.fullmatch(r"-[pnlw]*e", bare)):
+            scripts.append(shellread.unquoted(next(rest, "")))
+        elif bare.startswith("-") and not flags.fullmatch(bare):
+            return None
+        elif bare and not bare.startswith("-"):  # sed -i '' has an empty backup suffix
+            operands.append(word)
+    return scripts, operands
+
+
+def edited_files(command: str, args: list[str]) -> list[str] | None:
+    """The files sed, perl, chmod or chown change: every operand but the script or mode. None for a flag not known here, or a
+    script that could write or run something itself."""
+    read = script_and_operands(command, args)
+    if read is None:
+        return None
+    scripts, operands = read
+    if command == "perl" and not scripts:
+        return None  # the first operand is a program file, which may do anything
+    if not scripts:
+        scripts, operands = [shellread.unquoted(w) for w in operands[:1]], operands[1:]
+    acts = {"sed": [SED_ACTS], "perl": [PERL_ACTS, shellread.WRITE_SIGN]}.get(command, [])
+    return None if not operands or any(a.search(script) for a in acts for script in scripts) else operands
+
+
+def copy_destination(command: str, args: list[str]) -> list[str] | None:
+    """The last operand of cp, rsync or install. None for any other option, and for ln: a link lets a later write reach its source."""
+    safe = SAFE_OPTIONS.get(command)
+    options = [w for w in map(shellread.unquoted, args) if w.startswith("-")]
+    operands = [w for w in args if not shellread.unquoted(w).startswith("-")]
+    if not safe or len(operands) < 2 or not all(safe.fullmatch(o) for o in options):
+        return None
+    return operands[-1:]
+
+
+def leaves_by_name(word: str, cwd: str) -> bool:
+    """A relative destination that climbs back out, or passes through a link: its text does not say where it lands."""
+    name = shellread.unquoted(word)
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if ".." in parts[next((i for i, p in enumerate(parts) if p != ".."), len(parts)):]:
+        return True
+    return not name.startswith(("/", "~", "$")) and os.path.realpath(os.path.join(cwd, name)) != os.path.normpath(os.path.join(os.path.realpath(cwd), name))
+
+
+def destinations(segment: str, shown: str, cwd: str) -> list[str] | None:
+    """The words this write verb writes to. None: not read with certainty, so every path in the segment is judged."""
+    at = shellread.AT_COMMAND.match(shown).end()
+    command = VERB.match(shown, at).group(1).split()[0].strip("\"'")
+    words = bare_words(segment, shown)
+    if words is None:
+        return None
+    if command not in ("cp", "ln", "rsync", "install", "sed", "perl", "chmod", "chown"):
+        return words  # tee, mv, rm, mkdir, touch, truncate: every word, and mv changes its source too
+    args = words[1:]
+    if "xargs" in shown[:at] or any(w in ("\\;", "+") or "{}" in w or re.fullmatch(r"\$[^/]*", shellread.unquoted(w)) for w in args):
+        return None  # more words arrive at run time, or a variable could be an option
+    found = (copy_destination if command in ("cp", "ln", "rsync", "install") else edited_files)(command, args)
+    return None if found is None or any(leaves_by_name(w, cwd) for w in found) else found
+
+
+def verb_paths(segment: str, shown: str, cwd: str) -> list[str]:
+    words = destinations(segment, shown, cwd)
+    if words is None:
+        return segment_paths(REDIRECT.sub(" ", segment), cwd)
+    return [path for word in words for path in segment_paths(word, cwd)]
+
+
 def git_read_only(verb: str, rest: str) -> bool:
     """git branch only lists when it names no branch or asks for a list, and carries no flag that changes a branch;
     git worktree list only reads. Anything else stays a write: fail closed."""
@@ -106,7 +206,7 @@ def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
     targets = redirect_targets(segment, shown, cwd) + git_targets(segment, GIT_WRITE.match(shown, at), cwd)
     targets += [resolve(segment[m.start(1):m.end(1)], cwd) for m in DD_OUT.finditer(shown)]
     if VERB.match(shown, at):
-        targets += segment_paths(REDIRECT.sub(" ", segment), cwd)
+        targets += verb_paths(segment, shown, cwd)
     elif shellread.SHELL_CODE.match(shown, at):
         code = shellread.SHELL_CODE.match(shown, at).end()
         for inner in shellread.quoted_words(segment[code:]) or [segment[code:]]:
@@ -139,6 +239,8 @@ def written_names(segment: str, shown: str) -> list[str]:
         return names
     words = [w for w in WORD.findall(REDIRECT.sub(" ", segment[verb.end():])) if not w.startswith("-")]
     command = verb.group(1).split()[0].strip("\"'")
+    if command == "sed" and words[:1] in (["''"], ['""']):
+        words = words[1:]  # macOS: the backup suffix comes first, and it is empty
     if command in ("cp", "ln", "rsync", "install"):
         return names + words[-1:]
     return names + (words[1:] if command in ("sed", "perl", "chmod", "chown") else words)
