@@ -2,8 +2,6 @@
 name: wrap
 description: Finish - run the evidence gate, get an independent review of the whole diff, simplify, and produce the 60-second summary (what, why, trade-offs, next) plus the commit message. Use at the end of a task or in the last 10 minutes of a timebox.
 allowed-tools: Read, Edit, Bash(git:*), Bash(python3:*), Agent
-model: sonnet
-effort: low
 ---
 
 1. `/sdlc:check`; do not continue on red.

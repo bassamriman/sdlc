@@ -3,8 +3,6 @@ name: debug
 description: Systematic debugging when a test, check or command fails for an unclear reason - reproduce, read the whole error, one hypothesis at a time, smallest experiment, fix, regression test. Use when an agent's check or test fails and the cause is not obvious in one look, instead of retrying.
 argument-hint: "<failing command or error>"
 allowed-tools: Read, Grep, Glob, Edit, Bash
-model: sonnet
-effort: low
 ---
 If `engineering:debug` is installed, use it with this input and apply only the rules below that it lacks. Otherwise:
 

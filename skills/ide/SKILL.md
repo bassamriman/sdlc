@@ -3,8 +3,6 @@ name: ide
 description: "Open the project, or a file:line from a review finding, in the IDE that matches the stack (PyCharm, IntelliJ IDEA, GoLand, RustRover, WebStorm, VS Code, Cursor). Use when asked to open the project or jump to a file, or to inspect an agent's clone."
 argument-hint: "[file[:line]] [--print]"
 allowed-tools: Bash(python3:*)
-model: sonnet
-effort: low
 ---
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/ide.py" $ARGUMENTS` and relay its one line.
 
