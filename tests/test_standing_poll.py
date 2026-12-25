@@ -44,7 +44,7 @@ class Case(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         for patching in (fleetpatch.patch("listed_sessions", return_value=[]),
-                         unittest.mock.patch.object(standing, "tell_owner", lambda root, text: self.told.append(text))):
+                         unittest.mock.patch.object(standing, "log_for_owner", lambda root, text: self.told.append(text))):
             patching.__enter__()
             self.addCleanup(patching.__exit__, None, None, None)
         self.told: list = []

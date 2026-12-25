@@ -72,7 +72,7 @@ def reset_refusal(root: Path, name: str) -> str | None:
 
 
 def tell_duplicate(root: Path, name: str, kept: str, others: list[dict], stopped: set[str]) -> None:
-    from fleet_watch import tell_owner  # fleet_watch imports this module
+    from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
 
     path = root / bus.ORCHESTRATOR / "duplicates.json"
     path.parent.mkdir(exist_ok=True)
@@ -81,4 +81,4 @@ def tell_duplicate(root: Path, name: str, kept: str, others: list[dict], stopped
         return
     _store(path, {**told, name: ids})
     copies = ", ".join(f"{r['sessionId'][:8]} ({'stopped' if r['sessionId'] in stopped else 'left running: ' + str(r.get('status'))})" for r in others)
-    tell_owner(root, f"{name} had more than one live session in one folder: kept {kept[:8]}, copies {copies}.")
+    (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name} had more than one live session in one folder: kept {kept[:8]}, copies {copies}.")
