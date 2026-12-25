@@ -25,6 +25,7 @@ class Trust(Hermetic):
         self.addCleanup(patched.stop)
 
     def owner_trusts(self, root: Path) -> None:
+        trust.mark([root / "orchestrator"])  # as trust --run does
         trust.marker(root).write_text(json.dumps({"trusted_at": 1}))
 
     def test_a_new_store_is_marked_and_its_worktrees_read_as_trusted(self) -> None:

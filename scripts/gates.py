@@ -67,10 +67,17 @@ def current_of(fleet: dict) -> dict:
 
 
 def encode(fleet: dict) -> str:
-    if isinstance(fleet.get("gates"), str):  # the preset "strict"; any other word is a typo and tightens to it
+    autopilot = fleet.get("autopilot", False)
+    if isinstance(fleet.get("gates"), str) or not isinstance(autopilot, bool):  # "strict", or a value nobody can mean
         return ",".join(f"{k}={v}" for k, v in STRICT.items())
-    base = AUTOPILOT if fleet.get("autopilot") else DEFAULTS
-    return ",".join(f"{k}={v}" for k, v in parse(",".join(f"{k}={v}" for k, v in {**base, **fleet.get("gates", {})}.items())).items())
+    base = AUTOPILOT if autopilot else DEFAULTS
+    chosen = {**base, **fleet.get("gates", {})}
+    return ",".join(f"{gate}={known(gate, chosen[gate])}" for gate in DEFAULTS)  # only listed names and values are ever joined
+
+
+def known(gate: str, value) -> str:
+    """The value when it is one of the gate's, else the strictest: what fleet.json holds never reaches the joined text."""
+    return value if isinstance(value, str) and value in VALUES[gate] else STRICT[gate]
 
 
 UNATTENDED = {"auto", "dontAsk", "bypassPermissions"}
