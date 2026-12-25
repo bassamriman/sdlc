@@ -22,6 +22,23 @@ flowchart LR
   gives another id. A nested repository with changes of its own gets no id: no commit here could hold what was tested.
 - Records written before this change no longer match: one new check per clone.
 
+## One writer at a time
+
+```mermaid
+sequenceDiagram
+  participant W as writer
+  participant L as state.lock
+  participant F as state.json
+  W->>L: flock, waiting at most 5 s
+  W->>F: read
+  W->>F: write beside it, os.replace
+  W->>L: release
+```
+
+Every change goes through `state.update`. A writer that cannot get the lock, or finds a file it cannot read, raises
+`RecordError`, says so and changes nothing; only a missing file starts from `{}`. Readers take no lock: they see the old
+file or the new one.
+
 ## Entity
 
 `.sdlc/state.json` attestation keys: `checked_hash`, `checked_base`, `checked_definition`, `checked_steps`,

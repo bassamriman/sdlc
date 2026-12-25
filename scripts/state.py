@@ -2,6 +2,7 @@
 """Per-repo session state in .sdlc/state.json: base ref, timebox, phase, last green tree. Python 3.9+."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 PHASES = (("orient", 0.10), ("plan", 0.20), ("build", 0.76), ("wrap", 1.0))
@@ -125,11 +127,63 @@ def exclude_from_git(r: Path) -> None:
         exclude.write_text(text.rstrip("\n") + "\n.sdlc/\n")
 
 
-def save(state: dict, cwd: str | None = None) -> None:
+LOCK_WAIT_S = 5
+
+
+class RecordError(OSError):
+    """The record was not changed."""
+
+
+def read_record(p: Path) -> dict:
+    """What a change starts from: {} only when there is no file. A file that cannot be read is never replaced."""
+    try:
+        found = json.loads(p.read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise RecordError(f"{p} cannot be read ({exc}): fix or delete it; nothing was recorded") from exc
+    if not isinstance(found, dict):
+        raise RecordError(f"{p} is not an object: fix or delete it; nothing was recorded")
+    return found
+
+
+def lock(handle, p: Path) -> None:
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise RecordError(f"another writer held the lock of {p} for {LOCK_WAIT_S}s: nothing was recorded") from None
+            time.sleep(0.02)
+        else:
+            return
+
+
+def replace(p: Path, text: str) -> None:
+    """A reader sees the old file or the new one, never a part of either."""
+    handle, temp = tempfile.mkstemp(prefix="state.", suffix=".tmp", dir=p.parent)
+    try:
+        with os.fdopen(handle, "w") as out:
+            out.write(text)
+        os.chmod(temp, 0o644)
+        os.replace(temp, p)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def update(change: Callable[[dict], dict], cwd: str | None = None) -> None:
+    """Every change of the record: read, change and replace under one lock, so two writers keep both their keys."""
     p = path(cwd)
     p.parent.mkdir(exist_ok=True)
     exclude_from_git(p.parent.parent)
-    p.write_text(json.dumps(state, indent=2))
+    with (p.parent / "state.lock").open("a") as handle:
+        lock(handle, p)
+        replace(p, json.dumps(change(read_record(p)), indent=2))
+
+
+def save(state: dict, cwd: str | None = None) -> None:
+    update(lambda _: state, cwd)
 
 
 def status_entries(r: Path) -> tuple[str, list[tuple[str, str]]]:
@@ -277,9 +331,11 @@ def phase_hook() -> int:
     phase = SKILL_PHASE.get(str(event.get("tool_input", {}).get("skill", "")))
     cwd = event.get("cwd")
     if phase and (root(cwd) / ".sdlc").exists():
-        state = load(cwd)
-        if state.get("phase") != phase:
-            save({**state, "phase": phase}, cwd)
+        if load(cwd).get("phase") != phase:
+            try:
+                update(lambda s: {**s, "phase": phase}, cwd)
+            except RecordError as exc:
+                print(f"sdlc: {exc}", file=sys.stderr)
     return 0
 
 
@@ -385,11 +441,12 @@ RECORDS = ("checked_hash", "checked_base", "checked_definition", "checked_steps"
 def mark_checked(cwd: str | None = None, *, definition: str, steps: dict, seen: tuple[str, str | None, str | None] | None = None) -> None:
     """Called by check.py once every step of that definition passed on this exact tree. `seen` is the (tree hash, base tip,
     commit tree) the steps ran on; without it they are read now."""
-    state = load(cwd)
-    tree, base, committed = seen or (tree_hash(cwd), base_tip(state, cwd), commit_tree(cwd))
+    tree, base, committed = seen or (tree_hash(cwd), base_tip(load(cwd), cwd), commit_tree(cwd))
     head = head_sha(cwd)
     noted = [head, head_tree(root(cwd), head)] if head else None
-    save({**state, "checked_hash": tree, "checked_base": base, "checked_commit_tree": committed, "checked_head": noted, "checked_definition": definition, "checked_steps": steps}, cwd)
+    attested = {"checked_hash": tree, "checked_base": base, "checked_commit_tree": committed, "checked_head": noted,
+                "checked_definition": definition, "checked_steps": steps}
+    update(lambda s: {**s, **attested}, cwd)
 
 
 def base_tip(state: dict, cwd: str | None = None) -> str | None:
@@ -401,7 +458,12 @@ def base_tip(state: dict, cwd: str | None = None) -> str | None:
 
 def record_review(cwd: str | None = None) -> None:
     """Called by the SubagentStop hook (reviewrec.py) when a reviewer finishes: bound to HEAD and the uncommitted tree."""
-    save({**load(cwd), "reviewed_head": head_sha(cwd), "reviewed_tree": tree_hash(cwd)}, cwd)
+    attested = {"reviewed_head": head_sha(cwd), "reviewed_tree": tree_hash(cwd)}
+    try:
+        update(lambda s: {**s, **attested}, cwd)
+    except RecordError as exc:
+        print(f"sdlc: the review was not recorded: {exc}", file=sys.stderr)
+        raise
 
 
 def main(argv: list[str]) -> int:
@@ -412,10 +474,15 @@ def main(argv: list[str]) -> int:
         return set_status(args)
     if cmd == "context":
         return set_context(args)
-    state = load()
     if cmd in TRANSITIONS:
-        save(TRANSITIONS[cmd](state, args))
-    elif cmd == "tick":
+        try:
+            update(lambda s: TRANSITIONS[cmd](s, args))
+        except RecordError as exc:
+            print(f"sdlc: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    state = load()
+    if cmd == "tick":
         line = tick(state)
         if line:
             print(line)

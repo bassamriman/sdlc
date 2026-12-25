@@ -177,7 +177,7 @@ def slice_warn_due(root, lines: int) -> bool:
     last = state.get("slice_warned", "")
     if last.startswith(head + ":") and int(last.split(":")[1] or 0) >= step:
         return False
-    st.save({**state, "slice_warned": f"{head}:{step}"}, str(root))
+    st.update(lambda s: {**s, "slice_warned": f"{head}:{step}"}, str(root))
     return True
 
 

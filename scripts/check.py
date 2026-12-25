@@ -373,7 +373,11 @@ def main() -> int:
         committed = st.commit_tree(str(root))
         verdicts = run_checks(stack, root, perf_ran, waited, lambda: moved(before, root))
     if verdicts is not None:
-        st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed))
+        try:
+            st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed))
+        except st.RecordError as exc:
+            print(f"NOT GREEN, nothing was recorded: {exc}")
+            return 1
         print(green_line(verdicts, perf_ran))
         print(f"commit record template: {RECORD}")
     for line in warnings:

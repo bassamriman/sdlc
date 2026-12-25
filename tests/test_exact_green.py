@@ -2,6 +2,7 @@
 and can be waited for. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
@@ -18,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fixtures
 import guard
+import scan
 import state
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
@@ -254,6 +257,76 @@ class TheTreeACommitWouldGive(Repo):
         (self.dir / "sub" / "loose").write_text("tested, and no commit here can hold it\n")
         self.assertIsNone(self.recorded())
         self.assertTrue(self.green())
+
+
+class TheRecordHasSeveralWriters(Repo):
+    WRITER = ("import sys; sys.path.insert(0, sys.argv[1]); import state\n"
+              "for i in range(30): assert state.main(['state.py', 'set', f'{sys.argv[2]}-{i}', 'v']) == 0")
+
+    def record(self) -> Path:
+        return self.dir / ".sdlc" / "state.json"
+
+    def held(self) -> None:
+        """Another writer has the record and does not let go."""
+        handle = (self.dir / ".sdlc" / "state.lock").open("a")
+        self.addCleanup(handle.close)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.record().write_text('{"kept": "yes"}')
+
+    def run_script(self, name: str, *args: str, stdin: str = ""):
+        return subprocess.run([sys.executable, str(SCRIPTS / name), *args], cwd=self.dir, input=stdin, text=True,
+                              capture_output=True, check=False, env=self.env(), timeout=60)
+
+    def test_writers_lose_no_key_and_a_reader_never_sees_half_a_file(self) -> None:
+        self.record().write_text(json.dumps({"pad": "x" * 200_000}))  # large enough that a plain write is seen half done
+        writers = [subprocess.Popen([sys.executable, "-c", self.WRITER, str(SCRIPTS), f"w{n}"], cwd=self.dir, env=self.env()) for n in range(5)]
+        for writer in writers:
+            self.addCleanup(writer.wait)
+            self.addCleanup(writer.kill)
+        broken = 0
+        while any(writer.poll() is None for writer in writers):
+            try:
+                json.loads(self.record().read_text())
+            except ValueError:
+                broken += 1
+        self.assertEqual([writer.returncode for writer in writers], [0] * 5)
+        self.assertEqual(broken, 0)
+        self.assertEqual(len(json.loads(self.record().read_text())), 1 + 5 * 30)
+
+    def test_a_writer_that_cannot_get_the_lock_says_so_and_records_nothing(self) -> None:
+        self.held()
+        out = self.run_script("state.py", "set", "a", "b")
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("lock", out.stderr)
+        self.stack()
+        checked = self.check()
+        self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+        self.assertIn("nothing was recorded", checked.stdout)
+        self.assertNotIn("\nGREEN", checked.stdout)
+        said = self.run_script("reviewrec.py", stdin=json.dumps({"agent_type": "reviewer", "cwd": str(self.dir)}))
+        self.assertIn("review was not recorded", said.stderr)
+        self.assertEqual(self.record().read_text(), '{"kept": "yes"}')
+
+    def test_the_pr_hook_does_not_say_recorded_when_nothing_was(self) -> None:
+        self.held()
+        event = {"tool_input": {"command": "gh pr create --fill"}, "tool_response": {"stdout": "https://github.com/o/r/pull/7\n"}}
+        out = self.run_script("prlink.py", stdin=json.dumps(event))
+        self.assertNotIn("recorded PR", out.stdout)
+        self.assertIn("not recorded", out.stdout)
+
+    def test_a_file_that_cannot_be_read_is_not_replaced(self) -> None:
+        for text in ("{half", "[1]", ""):
+            self.record().write_text(text)
+            out = self.run_script("state.py", "set", "a", "b")
+            self.assertEqual((out.returncode, self.record().read_text()), (1, text), out.stderr)
+            with self.assertRaises(state.RecordError):
+                state.save({"a": "b"}, str(self.dir))
+
+    def test_the_slice_warning_keeps_a_key_written_after_it_read(self) -> None:
+        self.record().write_text('{"other": 1}')
+        with unittest.mock.patch.object(scan.st, "load", lambda *_: {}):
+            self.assertTrue(scan.slice_warn_due(self.dir, 500))
+        self.assertEqual(json.loads(self.record().read_text())["other"], 1)
 
 
 if __name__ == "__main__":
