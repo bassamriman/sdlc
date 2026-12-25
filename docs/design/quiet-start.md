@@ -66,12 +66,13 @@ flowchart TD
 ```
 
 The row holds no path and no text. `source` is one of startup, resume, clear, compact; anything else is `unknown`, so an event
-cannot put text into the log.
+cannot put text into the log. It names no agent or fleet either, so it counts starts by source and not who restarts.
 
 ## Slice 6: other false sentences
 
 README's `rebase` row named `--onto` and `--force-with-lease` although a pushed branch is merged, and its telemetry line now
-names the start rows. `docs/design/sessions-not-restarted.md` no longer names a project or dates.
+names the start rows, as `/sdlc:telemetry` now does. The Bash guard line said `--force-with-lease` is allowed, which a fleet
+session refuses. `docs/design/sessions-not-restarted.md` no longer names a project or dates.
 
 ## Pitfalls
 

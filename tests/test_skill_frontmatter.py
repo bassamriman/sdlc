@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OTHERS = ("orchestrate", "reflect")  # their own agents remove the lines
 SETTINGS = re.compile(r"^(model|effort)\s*:", re.MULTILINE)
 
 
@@ -16,7 +15,7 @@ def frontmatter(path: Path) -> str:
 
 class Frontmatter(unittest.TestCase):
     def test_no_skill_sets_model_or_effort(self) -> None:
-        paths = [p for p in (ROOT / "skills").glob("*/SKILL.md") if p.parent.name not in OTHERS]
+        paths = list((ROOT / "skills").glob("*/SKILL.md"))
         self.assertTrue(paths)
         self.assertEqual([p.parent.name for p in paths if SETTINGS.search(frontmatter(p))], [])
 

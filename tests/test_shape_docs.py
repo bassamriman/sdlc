@@ -17,6 +17,8 @@ SPARSE = ("clarify", "debug", "par", "ide", "telemetry", "arch", "standards")
 def start(folder: Path, event: dict | None = None, **env: str) -> subprocess.CompletedProcess:
     """One SessionStart run with a hermetic environment: no inherited SDLC_ variable, and telemetry under the folder."""
     clean = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
+    (folder / "data").mkdir(exist_ok=True)
+    (folder / "data" / "plugin-fetch.at").touch()  # a fresh marker: no test starts a git fetch of this checkout
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "session.py")], cwd=folder, text=True, capture_output=True, check=False,
                           input=json.dumps({"cwd": str(folder), **(event or {})}),
                           env={**clean, "SDLC_DATA_DIR": str(folder / "data"), **env})
@@ -26,6 +28,11 @@ def member(root: Path, name: str) -> dict:
     """The environment of one fleet session, its folder under the fleet root."""
     (root / name).mkdir(exist_ok=True)
     return {"SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_NAME": name, "SDLC_AGENT_WORKSPACE": str(root / name)}
+
+
+def without_drift(out: str) -> list[str]:
+    """The start text less the line about this checkout's own commits, which another session can change at any time."""
+    return [line for line in out.splitlines() if "behind its origin" not in line]
 
 
 def description(verb: str) -> str:
@@ -102,7 +109,10 @@ class SessionStart(unittest.TestCase):
 
     def test_orchestrator_gets_no_init_line(self) -> None:
         env = member(self.root, "orchestrator")
-        self.assertNotIn("/sdlc:init", start(self.root / "orchestrator", **env).stdout)
+        out = start(self.root / "orchestrator", **env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("you are orchestrator", out.stdout)
+        self.assertNotIn("/sdlc:init", out.stdout)
 
     def test_an_agent_without_a_stack_file_is_told_to_init(self) -> None:
         env = member(self.root, "api")
@@ -120,7 +130,7 @@ class StartRow(unittest.TestCase):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
     def switch_on(self) -> None:
-        self.data.mkdir(exist_ok=True)  # the drift check may have made it
+        self.data.mkdir(exist_ok=True)
         (self.data / "telemetry.on").touch()
 
     def test_compact_start_writes_one_row(self) -> None:
@@ -137,15 +147,16 @@ class StartRow(unittest.TestCase):
         self.assertEqual([r["source"] for r in self.rows()], ["unknown", "unknown"])
 
     def test_telemetry_off_writes_no_row(self) -> None:
-        start(self.dir, {"source": "startup"})
-        self.assertEqual(self.rows(), [])
+        out = start(self.dir, {"source": "startup"})
+        self.assertEqual((out.returncode, self.rows()), (0, []), out.stderr)
+        self.assertIn("sdlc verbs:", out.stdout)
 
     def test_unwritable_data_changes_nothing(self) -> None:
         plain = start(self.dir, {"source": "resume"})
         self.switch_on()
         (self.data / "usage.jsonl").mkdir()  # a folder where the log goes: every write fails
         out = start(self.dir, {"source": "resume"})
-        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, plain.stdout, plain.stderr))
+        self.assertEqual((out.returncode, without_drift(out.stdout), out.stderr), (0, without_drift(plain.stdout), plain.stderr))
 
 
 if __name__ == "__main__":
