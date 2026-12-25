@@ -2,8 +2,6 @@
 name: rebase
 description: Bring a moved base into the current branch safely - preflight, fetch, semantic-conflict preview, merge for a pushed branch or rebase --onto for an unpushed one, resolve one conflict at a time, recheck. Use when the base branch moved under an open branch or PR.
 allowed-tools: Read, Edit, Bash(git:*), Bash(python3:*)
-model: sonnet
-effort: low
 ---
 Base is `base_ref`/`base_sha` in `.sdlc/state.json`; `<base>` below is `base_ref` with any `origin/` prefix stripped. Run `/sdlc:init` first if absent.
 

@@ -3,8 +3,6 @@ name: run
 description: Boot the app from this repo's own clone and prove it is up - find how the repo runs (Makefile, compose, package scripts, CLAUDE.md), start it in the background, wait until healthy, list the URLs, and optionally smoke-test the UI and API pages. Use when asked to boot, start, run or open the service, or to check what still blocks it from starting.
 argument-hint: "[--smoke] [--stop]"
 allowed-tools: Read, Grep, Glob, Bash
-model: sonnet
-effort: low
 ---
 1. **How it runs:** read the repo's CLAUDE.md, README and Makefile (`up`, `run`, `dev`, `start`, `serve` targets) and any compose file; prefer the repo's own documented command, and its parallel-instance or slot mechanism when it has one, so this clone never collides with another clone's stack.
 2. **Blockers first:** ports the app needs already listening (`lsof -nP -iTCP:<port> -sTCP:LISTEN`, and which folder or container holds them), missing tools, missing env files, a database to seed. Report each with the one command that clears it; stop a stack only when it is this clone's own.

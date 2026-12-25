@@ -4,8 +4,6 @@ description: "Turn the local usage log on or off, or show its status: /sdlc:tele
 argument-hint: "<on | off | status>"
 disable-model-invocation: true
 allowed-tools: Bash(python3:*)
-model: sonnet
-effort: low
 ---
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record.py" $ARGUMENTS` and relay the line.
 

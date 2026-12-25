@@ -3,8 +3,6 @@ name: init
 description: Set up sdlc in a repo - detect the stack, write .sdlc/stack.json from a pack, record the base branch, exclude .sdlc from git, optionally start a timebox, then confirm the commands against the repo's own Makefile and CLAUDE.md. Use first in any new repo or timeboxed task.
 argument-hint: "[timebox minutes]"
 allowed-tools: Read, Edit, Bash(python3:*), Bash(make:*), Bash(git:*), Bash(lsof:*), Bash(podman:*), Bash(pnpm:*)
-model: sonnet
-effort: low
 ---
 **Already set up** (`.sdlc/stack.json` exists, as on every agent wake): run step 1 only, which refreshes the base; skip steps 2 to 7 and report in one line.
 

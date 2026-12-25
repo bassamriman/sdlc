@@ -3,8 +3,6 @@ name: sessions
 description: Show the agent view filtered to this fleet's sessions, open an agent's clone in the IDE, or retire a finished agent - lists the sessions by agent with their status, state and PR, and prints the agent view command. Use when asked to see, watch, list, open or clean up the fleet's agents or sessions.
 argument-hint: "[fleet root] [ide <agent> [file[:line]] | retire <agent> [--delete-clone] | reset <agent>]"
 allowed-tools: Bash(python3:*), Bash(claude agents:*)
-model: sonnet
-effort: low
 ---
 1. Root: `$ARGUMENTS`, else `$SDLC_FLEET_ROOT`, else the current fleet (`.sdlc/fleet.json` above the cwd).
 2. List the sessions first, from the root: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" agents` and show its table (agent, status, session state, current title, PR). It finds each session by its recorded id, so one the model retitled still reads as its agent. Flag any `blocked` or `absent` one still in progress (`resting` is normal: the next wake resumes it) and say what to run (`fleet.py wake <agent> --run`, or `/sdlc:orchestrate`). A title that is not `sdlc/<epic>/<agent>`: offer `fleet.py rename <agent> --run` once it is idle (it restarts the session and clears its job temp folder).

@@ -2,12 +2,30 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SPARSE = ("clarify", "debug", "par", "ide", "telemetry", "arch", "standards")
+
+
+def start(folder: Path, event: dict | None = None, **env: str) -> subprocess.CompletedProcess:
+    """One SessionStart run with a hermetic environment: no inherited SDLC_ variable, and telemetry under the folder."""
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "session.py")], cwd=folder, text=True, capture_output=True, check=False,
+                          input=json.dumps({"cwd": str(folder), **(event or {})}),
+                          env={**clean, "SDLC_DATA_DIR": str(folder / "data"), **env})
+
+
+def member(root: Path, name: str) -> dict:
+    """The environment of one fleet session, its folder under the fleet root."""
+    (root / name).mkdir(exist_ok=True)
+    return {"SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_NAME": name, "SDLC_AGENT_WORKSPACE": str(root / name)}
 
 
 def description(verb: str) -> str:
@@ -45,6 +63,89 @@ class Descriptions(unittest.TestCase):
     def test_every_skill_under_30_lines(self) -> None:
         for path in (ROOT / "skills").glob("*/SKILL.md"):
             self.assertLess(len(path.read_text().splitlines()), 30, path)
+
+
+class Settings(unittest.TestCase):
+    def test_no_claim_that_skills_run_low(self) -> None:
+        for name in ("README.md", "SPEC.md"):
+            text = (ROOT / name).read_text().lower()
+            self.assertNotRegex(text, r"skills? (runs?|is) on sonnet", name)
+            self.assertNotRegex(text, r"skills?\b[^.]*\blow effort", name)
+
+
+class SessionStart(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp()).resolve()
+
+    def outbox(self, sender: str, to: str, text: str) -> None:
+        (self.root / sender).mkdir(exist_ok=True)
+        row = {"ts": "2026-01-01T00:00:00+00:00", "to": to, "text": text}
+        (self.root / sender / "outbox.jsonl").write_text(json.dumps(row) + "\n")
+
+    def test_fleet_start_does_not_order_inbox(self) -> None:
+        env = member(self.root, "api")
+        self.outbox("orchestrator", "api", "go")
+        out = start(self.root / "api", **env).stdout
+        self.assertIn("you are api; 1 unread message(s)", out)
+        self.assertRegex(out, r'Send: python3 "[^"]*/scripts/bus\.py" send <agent\|all\|orchestrator> <text>')
+        self.assertNotRegex(out, r'bus\.py"? inbox')
+
+    def test_a_standing_agent_keeps_the_command_to_read(self) -> None:
+        env = member(self.root, "watch")
+        (self.root / ".sdlc").mkdir()
+        spec = {"name": "watch", "repo": "r", "source": {"type": "jsonl", "path": "reports.jsonl"}}
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({"standing": [spec]}))
+        self.assertRegex(start(self.root / "watch", **env).stdout, r'bus\.py" inbox')
+
+    def test_load_does_not_order_inbox(self) -> None:
+        self.assertNotIn('bus.py" inbox', (ROOT / "skills" / "load" / "SKILL.md").read_text())
+
+    def test_orchestrator_gets_no_init_line(self) -> None:
+        env = member(self.root, "orchestrator")
+        self.assertNotIn("/sdlc:init", start(self.root / "orchestrator", **env).stdout)
+
+    def test_an_agent_without_a_stack_file_is_told_to_init(self) -> None:
+        env = member(self.root, "api")
+        subprocess.run(["git", "init", "-q"], cwd=self.root / "api", check=True)
+        self.assertIn("Stack pack: none, run /sdlc:init", start(self.root / "api", **env).stdout)
+
+
+class StartRow(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp()).resolve()
+        self.data = self.dir / "data"
+
+    def rows(self) -> list[dict]:
+        log = self.data / "usage.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def switch_on(self) -> None:
+        self.data.mkdir(exist_ok=True)  # the drift check may have made it
+        (self.data / "telemetry.on").touch()
+
+    def test_compact_start_writes_one_row(self) -> None:
+        self.switch_on()
+        out = start(self.dir, {"source": "compact"}).stdout
+        (row,) = self.rows()
+        self.assertEqual((row["kind"], row["source"], row["chars"]), ("start", "compact", len(out)))
+        self.assertLessEqual(set(row), {"ts", "v", "sha", "kind", "source", "chars"})
+
+    def test_a_start_without_a_usable_source_is_unknown(self) -> None:
+        self.switch_on()
+        start(self.dir)
+        start(self.dir, {"source": "/some/path or text"})
+        self.assertEqual([r["source"] for r in self.rows()], ["unknown", "unknown"])
+
+    def test_telemetry_off_writes_no_row(self) -> None:
+        start(self.dir, {"source": "startup"})
+        self.assertEqual(self.rows(), [])
+
+    def test_unwritable_data_changes_nothing(self) -> None:
+        plain = start(self.dir, {"source": "resume"})
+        self.switch_on()
+        (self.data / "usage.jsonl").mkdir()  # a folder where the log goes: every write fails
+        out = start(self.dir, {"source": "resume"})
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, plain.stdout, plain.stderr))
 
 
 if __name__ == "__main__":
