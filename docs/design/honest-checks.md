@@ -72,6 +72,12 @@ and prints the path under its last 12 lines. `.sdlc` is outside the recorded tre
 With `gates.record` on, a changed source file (`guard.SOURCE_EXT`) and no change under `docs/design/` prints one
 warning before the first step and again after the last line. The verdict and exit code do not change.
 
+## `land`
+
+An optional list of step names, each with a command, for `fleet.py land` to run on the merged result; `check` ignores
+it. It joins the fingerprint only when present, so no clone has to check again. A tracked definition with no `test*`
+step in `check` or `land` is warned about by name.
+
 ## Pitfalls
 
 | Hazard | Where | State |
@@ -85,3 +91,4 @@ warning before the first step and again after the last line. The verdict and exi
 | A step named `lint` that in fact runs a heavy suite runs beside other checks | `check.queues` | accepted: the name is the rule, inferred |
 | A check killed from outside (SIGKILL, or SIGTERM between steps) leaves no row | `check.run_checks` | accepted by the brief, inferred |
 | A log from an earlier red run stays after the step passes | `perf.keep_output` | accepted: only a path just printed is current, inferred |
+| An installed plugin older than this ignores `land`, so its green record differs from the new one once `land` is added | `state.fingerprint` | deferred: reload sessions first, verified |

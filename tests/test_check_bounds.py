@@ -279,5 +279,43 @@ class EarlyWarning(Repo):
         self.assertNotIn(self.LINE, self.check().stdout)
 
 
+TODAY = {"check": ["test", "test39", "typecheck", "types", "lint"], "commands": {"test": "t", "test39": "t39", "typecheck": "c", "types": "y", "lint": "l"},
+         "ratchet": {"types": 107, "lint": 326}}
+
+
+class Land(Repo):
+    NO_TEST = "no test step in check or land"
+
+    def define(self, **definition) -> None:
+        (self.dir / "sdlc.check.json").write_text(json.dumps(definition))
+
+    def test_without_land_the_fingerprint_is_the_one_before_land_existed(self) -> None:
+        self.assertEqual(state.fingerprint(TODAY), "c3ebe78683b91ee77ff66a982faf42e8ca50bb45")
+        self.assertNotEqual(state.fingerprint({**TODAY, "land": ["test"]}), "c3ebe78683b91ee77ff66a982faf42e8ca50bb45")
+        self.assertNotEqual(state.fingerprint({**TODAY, "land": ["test"]}), state.fingerprint({**TODAY, "land": ["lint"]}))
+
+    def test_a_land_list_of_the_wrong_shape_is_refused(self) -> None:
+        for land in ("test", {"test": 1}, [1], ["nope"], ["empty"], None):
+            self.define(check=["lint"], commands={"lint": "true", "test": "true", "empty": None}, land=land)
+            out = self.check()
+            self.assertEqual(out.returncode, 2, f"{land}: {out.stdout}{out.stderr}")
+            self.assertIn("malformed sdlc.check.json (land is a list of step names that each have a command)", out.stdout)
+
+    def test_check_ignores_the_land_steps(self) -> None:
+        self.define(check=["lint"], commands={"lint": "true", "test-all": "touch .sdlc/ran"}, land=["test-all"])
+        out = self.check()
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertFalse((self.dir / ".sdlc" / "ran").exists())
+        self.assertNotIn(self.NO_TEST, out.stdout)
+
+    def test_a_tracked_definition_that_never_tests_is_warned_about(self) -> None:
+        for more, warned in (({}, True), ({"land": ["lint"]}, True), ({"land": ["test"]}, False)):
+            self.define(check=["lint"], commands={"lint": "true", "test": "true"}, **more)
+            self.assertEqual(f"WARNING: sdlc.check.json: {self.NO_TEST}" in self.check().stdout, warned, more)
+        (self.dir / "sdlc.check.json").unlink()
+        self.stack(check=["lint"], commands={"lint": "true"})
+        self.assertNotIn(self.NO_TEST, self.check().stdout, "only a tracked definition is named")
+
+
 if __name__ == "__main__":
     unittest.main()

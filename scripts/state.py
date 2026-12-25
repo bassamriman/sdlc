@@ -78,6 +78,9 @@ def definition(r: Path) -> dict | str:
         return f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"
     if not time_limits(found.get("timeout_s", 1)):
         return f"malformed {name} (timeout_s is a positive number of seconds, or an object from step name to one): {fix}"
+    land, commands = found.get("land", []), found.get("commands", {})
+    if not (isinstance(land, list) and all(isinstance(step, str) and commands.get(step) for step in land)):
+        return f"malformed {name} (land is a list of step names that each have a command): {fix}"
     return found
 
 
@@ -85,7 +88,9 @@ DEFINING = ("check", "commands", "ratchet", "count", "budgets", "perf_timeout_s"
 
 
 def fingerprint(found: dict) -> str:
-    return hashlib.sha1(json.dumps({k: found.get(k) for k in DEFINING}, sort_keys=True).encode()).hexdigest()
+    """`land` counts only where a definition has one, so a definition without it keeps the record it had."""
+    keys = DEFINING + (("land",) if "land" in found else ())
+    return hashlib.sha1(json.dumps({k: found.get(k) for k in keys}, sort_keys=True).encode()).hexdigest()
 
 
 def load(cwd: str | None = None) -> dict:

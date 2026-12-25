@@ -303,6 +303,13 @@ def undesigned(root) -> bool:
     return source and not any(path.startswith("docs/design/") for path in changed)
 
 
+def never_tests(stack: dict, root) -> bool:
+    """A tracked definition under which no test runs, at a commit or before a merge."""
+    commands = stack.get("commands", {})
+    steps = [*stack.get("check", []), *stack.get("land", [])]
+    return st.definition_file(root).name == st.DEFINITION and not any(s.startswith("test") and commands.get(s) for s in steps)
+
+
 def main() -> int:
     root = st.root()
     stack = st.definition(root)
@@ -310,6 +317,8 @@ def main() -> int:
         print(stack)
         return 2
     warnings = [UNDESIGNED] if undesigned(root) else []
+    if never_tests(stack, root):
+        print(f"WARNING: {st.DEFINITION}: no test step in check or land, so no test ever runs for this repository", flush=True)
     perf_ran: dict = {}
     began = time.monotonic()
     with check_slot(stack):
