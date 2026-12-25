@@ -4,6 +4,7 @@
 The commit gate fails closed: a crash exits 2, and hooks.json sets onFailure=block for timeouts."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -142,6 +143,7 @@ CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b
 WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
 HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
 READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # no rg (--pre) and no sed (e command): either can run a program
+READING_SED = re.compile(r"""\s*sed[ \t]+-n[ \t]+(['"]?)\d+,\d+p\1(?:[ \t]+(?!-)[\w./-]+)+(?:[ \t]*\|[ \t]*(?:head|tail|wc|sort|grep)\b[^;&<>$`|\n]*)*[ \t]*""")  # one line range and plain files: any other sed script can run a program
 SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
 QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
 
@@ -149,7 +151,7 @@ QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
 def only_reads_the_hook(command: str) -> bool:
     """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
     stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
-    return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
+    return all(READING_HOOK.match(part) or READING_SED.fullmatch(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
 
 
 CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)")
@@ -157,6 +159,145 @@ CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)"
 
 # a state.json with no folder of its own in front: a search, a join or a bare open can all reach the record by it
 BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+")
+
+
+# The record guard reads every line as it always did. Only a line that is wholly one of the shapes below, where a record is
+# named in nothing but text, is let through: a bus message, a commit message, or Python that shows what it writes.
+CD_FIRST = r"(?:cd[ \t]+(?P<folder>[\w./][\w./-]*)[ \t]*&&[ \t]*)?"
+TAIL = r"(?:[ \t]+2>&1)?\n*"
+
+
+def fed_text(name: str, line: str = r"[^\n]") -> str:
+    """A quoted heredoc, closed by the first line that starts with its word: the shell passes the body on unread."""
+    return rf"<<'(?P<{name}>\w+)'\n(?:(?!(?P={name})){line}*\n)*(?P={name})"
+
+
+NO_PAREN = r"[^)\n]"
+
+
+def quoted_text(name: str) -> str:
+    """Inside $( ) the body holds no ): macOS bash would close the substitution there and run what follows."""
+    return rf"""(?:'[^']*'|"(?:[^"$`\\]|\\.)*"|"\$\(cat {fed_text(name, NO_PAREN)}\n\)")"""
+
+
+BUS_SEND = re.compile(
+    CD_FIRST + r"""(?:/usr/bin/)?python3[ \t]+(?:(?:[\w./-]*/)?bus\.py|"(?:\$\{CLAUDE_PLUGIN_ROOT\}|[\w./-]*)/scripts/bus\.py")"""
+    + r"[ \t]+send[ \t]+[\w.-]+[ \t]+" + quoted_text("sent") + TAIL)
+COMMIT_TEXT = re.compile(
+    CD_FIRST + r"(?:git add(?:[ \t]+[\w./-]+)+[ \t]*&&[ \t]*)?git(?:[ \t]+-C[ \t]+[\w./-]+)?[ \t]+commit(?:[ \t]+-q)?"
+    + rf"(?:(?:[ \t]+-m[ \t]+(?:'[^']*'|\"(?:[^\"$`\\]|\\.)*\"))+|[ \t]+-m[ \t]+{quoted_text('message')}|[ \t]+-F[ \t]+-[ \t]+{fed_text('file')})" + TAIL)
+PYTHON_CODE = re.compile(
+    CD_FIRST + r"""(?:/usr/bin/)?python3?(?:[ \t]+-c[ \t]+(?P<code>'[^']*'|"(?:[^"$`\\]|\\["\\])*")"""
+    + r"""|(?:[ \t]+-)?[ \t]*<<(?P<quote>['"])(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end))""" + TAIL)
+
+SAFE_SYNTAX = (ast.Module, ast.Import, ast.ImportFrom, ast.alias, ast.Assign, ast.AugAssign, ast.Expr, ast.Assert, ast.If, ast.For,
+               ast.With, ast.withitem, ast.Name, ast.Constant, ast.JoinedStr, ast.FormattedValue, ast.BinOp, ast.BoolOp, ast.UnaryOp,
+               ast.Compare, ast.IfExp, ast.Call, ast.keyword, ast.Attribute, ast.Subscript, ast.Slice, ast.List, ast.Tuple, ast.Dict,
+               ast.Set, ast.ListComp, ast.GeneratorExp, ast.comprehension, ast.expr_context, ast.operator, ast.boolop, ast.unaryop, ast.cmpop)
+SAFE_MODULES = {"json", "re"}
+SAFE_CALLS = {"open", "Path", "print", "len", "str", "int", "repr", "list", "dict", "sorted", "range", "enumerate", "min", "max", "sum"}
+SAFE_METHODS = {"read", "read_text", "readlines", "write", "write_text", "replace", "split", "splitlines", "join", "strip", "lstrip", "rstrip", "startswith",
+                "endswith", "count", "index", "find", "format", "get", "items", "keys", "values", "append", "sub", "search", "findall",
+                "match", "escape", "load", "loads", "dump", "dumps", "exists", "group", "lower", "upper"}
+SAFE_ATTRIBUTES = {"S", "M", "I", "DOTALL", "MULTILINE", "parent", "name"}
+RECORD_FILES = {"state.json", "fleet.json"}
+RECORD_CALLS = re.compile(r"\b(?:mark_checked|record_review)\b")
+
+
+def safe_import(node: ast.AST) -> bool:
+    if isinstance(node, ast.Import):
+        return all(a.name in SAFE_MODULES and not a.asname for a in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return node.module == "pathlib" and not node.level and all(a.name == "Path" and not a.asname for a in node.names)
+    return True
+
+
+def safe_names(nodes: list) -> bool:
+    """Nothing but the listed calls and methods, and no name that could stand for another function."""
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if stored & (SAFE_CALLS | SAFE_MODULES) or any(n.startswith("_") for n in stored):
+        return False
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if not (node.id in SAFE_CALLS if id(node) in called else node.id in stored | SAFE_MODULES):
+                return False
+        elif (isinstance(node, ast.Attribute) and node.attr not in (SAFE_METHODS if id(node) in called else SAFE_ATTRIBUTES)
+              or isinstance(node, ast.Call) and not isinstance(node.func, (ast.Name, ast.Attribute))):
+            return False
+    return True
+
+
+def literal_path(node: ast.AST, bound: dict) -> str | None:
+    if isinstance(node, ast.Name):
+        return bound.get(node.id)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" and len(node.args) == 1 and not node.keywords:
+        node = node.args[0]
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def bound_paths(nodes: list) -> dict:
+    """Names assigned once, to a literal path."""
+    stores = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    plain = {n.targets[0].id: literal_path(n.value, {}) for n in nodes
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    return {name: path for name, path in plain.items() if path is not None and stores.count(name) == 1}
+
+
+def written_paths(nodes: list) -> list | None:
+    """Every file the code writes, None for one it does not spell out; None altogether for a call that cannot be read."""
+    bound, found = bound_paths(nodes), []
+    for node in (n for n in nodes if isinstance(n, ast.Call)):
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "replace" and len(node.args) != 2:
+                return None  # Path.replace moves a file
+            if node.func.attr == "write_text":
+                found.append(literal_path(node.func.value, bound))
+        elif node.func.id == "open":
+            options = {k.arg: k.value for k in node.keywords}
+            mode = node.args[1] if len(node.args) > 1 else options.get("mode", ast.Constant(value="r"))
+            if not node.args or len(node.args) > 2 or set(options) - {"mode", "encoding", "errors", "newline"} or not isinstance(mode, ast.Constant):
+                return None
+            if set("wax+") & set(str(mode.value)):
+                found.append(literal_path(node.args[0], bound))
+    return found
+
+
+def is_record(path: str, folder: str) -> bool:
+    """Case ignored: the macOS disk ignores it."""
+    real = os.path.realpath(os.path.join(folder, path)).lower()
+    return os.path.basename(real) in RECORD_FILES or "/.sdlc/" in real
+
+
+def harmless_python(code: str, folder: str) -> bool:
+    """The code can only read, or write files it names that are no record. Anything not on the lists above fails."""
+    try:
+        nodes = list(ast.walk(ast.parse(code)))
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    if not all(isinstance(n, SAFE_SYNTAX) and safe_import(n) for n in nodes) or not safe_names(nodes):
+        return False
+    written = written_paths(nodes)
+    if written is None or any(path is None or is_record(path, folder) for path in written):
+        return False
+    return bool(written) or not RECORD_CALLS.search(code)
+
+
+def only_text(command: str, cwd: str) -> bool:
+    """The whole line is a shape in which naming a record cannot write one."""
+    if BUS_SEND.fullmatch(command) or COMMIT_TEXT.fullmatch(command):
+        return True
+    found = PYTHON_CODE.fullmatch(command)
+    if not found:
+        return False
+    if found["code"] is None:
+        if found["end"] in found["body"].split("\n"):
+            return False  # the shell closes the heredoc there, and runs what follows
+        code = found["body"]
+    else:
+        code = found["code"][1:-1]
+        code = re.sub(r'\\(["\\])', r"\1", code) if found["code"].startswith('"') else code
+    return harmless_python(code, os.path.join(cwd, found["folder"] or ""))
 
 
 def names_record(command: str, body: str, cwd: str) -> bool:
@@ -169,6 +310,8 @@ def names_record(command: str, body: str, cwd: str) -> bool:
 def forges_record(command: str, cwd: str = "") -> bool:
     """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
+    if only_text(command, cwd):
+        return False
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
     runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says

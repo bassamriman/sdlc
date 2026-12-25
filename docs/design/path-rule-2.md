@@ -5,3 +5,39 @@ in script files that no hook reads. This loosens a safety hook, so what must sta
 `tests/test_guard_table.py` (`RECORD_STAYS_REFUSED`). Every row there is refused by the old hook too.
 
 Two known gaps of the old hook were reported to the orchestrator. They are not changed here.
+
+## The record guard: the old reading, plus a few whole-line shapes
+The old guard takes the rest of the line after an interpreter's `-c` or heredoc as code. `isolate.code_bodies` sees less (a
+here-string, `uv run python -c`, `python3 -W <arg> -c`), so it does not replace that reading. Every line is read as before
+unless the **whole** of it has one of these shapes.
+
+```mermaid
+flowchart TD
+  L[command line] --> S{whole line is one shape?}
+  S -- "bus.py send with quoted text" --> P[no forgery]
+  S -- "git commit message" --> P
+  S -- "python heredoc or -c that only reads or writes named files that are no record" --> P
+  S -- no --> O[the old reading] --> Q{reads as a write of a record?}
+  Q -- yes --> D[deny]
+  Q -- no --> P
+```
+
+Each shape may start with `cd <plain folder> &&`.
+
+- **Message.** A single-quoted or a double-quoted word without `$` or backtick, or a heredoc with a quoted word. Inside
+  `"$(cat <<'EOF' ... )"` the body also holds no `)`: the old bash of macOS closes the substitution there and runs the rest.
+- **Python.** `python3 -c <code>` or `python3 [-] <<'EOF'`. The code is parsed and every part of it must be on a list: the
+  imports `json`, `re` and `pathlib.Path`, a few calls and string methods, no function, no name that stands for another one.
+  Each file it writes is a literal, or a name bound once to a literal, and is neither a record file nor inside `.sdlc/`. Code
+  that writes nothing stays refused when it names `mark_checked` or `record_review`.
+
+This lets through an inline script that only reads a record, one that rewrites a source file whose text imports the state
+module, and one that writes another file whose text mentions the fleet's config.
+
+## Reading the review hook
+`sed -n N,Mp <plain files>`, with or without a reader pipe, counts as a read. Every other `sed` form stays refused: `sed` has a
+command that runs programs.
+
+## Still refused
+Anything off the shapes: a message with other commands around it, a `python3` called through a wrapper, code with a loop or a
+function of its own, a `$(cat <<'EOF')` message that holds a `)`.
