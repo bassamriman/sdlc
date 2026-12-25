@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fleet_core import _load, load_fleet, repo_dir, retired
 from fleet_state import agent_saved
-from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name
+from fleet_sessions import STOP_LIMIT, alive,listed_sessions, row_of, session_id, session_name
 
 
 def wrapped(root: Path) -> set[str]:
@@ -117,12 +117,20 @@ def clean_retired(root: Path, *, run: bool) -> list[dict]:
     return [r for r in rows if r["removed"]]
 
 
+def remove_session(sid: str) -> bool:
+    """Stop and remove one session. False on a timeout: it stays listed, and the next step tries again."""
+    try:
+        for verb in ("stop", "rm"):
+            subprocess.run(["claude", verb, sid], capture_output=True, timeout=STOP_LIMIT, check=False)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
 def prune(root: Path, *, finished: bool, run: bool) -> dict:
     """Remove stray copies under the fleet root (sessions that are not the recorded real ones); with finished=True also the real
     sessions of agents that saved done. Also empties the rebuildable leftovers of retired agents' clones, and reports the space freed."""
     victims = prune_victims(root, finished=finished)
     if run:
-        for sid in victims:
-            subprocess.run(["claude", "stop", sid], capture_output=True)
-            subprocess.run(["claude", "rm", sid], capture_output=True)
+        victims = [sid for sid in victims if remove_session(sid)]
     return {"pruned" if run else "would_prune": victims, "cleaned" if run else "would_clean": clean_retired(root, run=run)}

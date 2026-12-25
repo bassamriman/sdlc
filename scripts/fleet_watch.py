@@ -4,8 +4,10 @@ from __future__ import annotations
 import bus
 import datetime as dt
 import json
+import os
 import shutil
 import subprocess
+import sys
 import time
 import traceback
 import fleet_wakes
@@ -24,6 +26,15 @@ STALL_SECONDS = 600
 
 
 STUCK_NOTICE_SECONDS = 3600  # a slow check under load goes silent again and again
+
+
+STATE_FRESH_SECONDS = 600  # what a restarted watcher still takes over from the one before it
+
+
+GIT_LIMIT, IMPORT_LIMIT = 30, 60
+
+
+SCRIPTS = Path(__file__).resolve().parent
 
 
 OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
@@ -146,30 +157,102 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
 
 
 def log_watch_error(root: Path) -> None:
+    write_watch_log(root, traceback.format_exc())
+
+
+def write_watch_log(root: Path, text: str) -> None:
     log = root / bus.ORCHESTRATOR / "watch.log"
     log.parent.mkdir(exist_ok=True)
     with log.open("a") as f:
-        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {traceback.format_exc()}")
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
+
+
+def plugin_commit() -> str | None:
+    """The plugin's HEAD, asked of git each time (record.commit_of caches its answer); None when git does not say."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=SCRIPTS.parent, capture_output=True, text=True, timeout=GIT_LIMIT, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() or None if out.returncode == 0 else None
+
+
+def importable() -> bool:
+    """The code on disk imports in a new process; a half updated checkout does not."""
+    try:
+        return subprocess.run([sys.executable, "-c", "import fleet"], cwd=SCRIPTS, capture_output=True, timeout=IMPORT_LIMIT, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def reload_if_updated(root: Path, running: str | None, state: tuple[str | None, bool]) -> None:
+    """Replace this process with one running the plugin's new commit. The pid stays, so watch.pid stays true."""
+    now = plugin_commit()
+    if running is None or now is None or now == running or not importable():
+        return  # looked at again after the next tick
+    try:
+        _store(root / bus.ORCHESTRATOR / "watch.json", {"last": state[0], "owed": state[1], "at": wall_clock()})
+        write_watch_log(root, f"restart: the plugin moved from {running[:12]} to {now[:12]}")
+        os.execv(sys.executable, [sys.executable, str(SCRIPTS / "fleet.py"), "watch"])
+    except OSError:
+        log_watch_error(root)
+
+
+def wall_clock() -> float:
+    return dt.datetime.now(dt.timezone.utc).timestamp()
+
+
+def first_state(root: Path) -> tuple[str | None, bool]:
+    """(last, owed): what the watcher that restarted into this one stored, when recent; else read now."""
+    state = _load(root / bus.ORCHESTRATOR / "watch.json", {})
+    if wall_clock() - state.get("at", 0) < STATE_FRESH_SECONDS:
+        return state.get("last"), bool(state.get("owed"))
+    try:
+        return watch_signature(root), False
+    except Exception:  # the watcher must outlive any one bad read
+        log_watch_error(root)
+        return None, False
+
+
+def write_status(root: Path) -> None:
+    """The owner's status file, another module's work: absent is fine, and a failure never ends the watch."""
+    try:
+        import fleet_status  # here: the module may not exist, and broken new code of it must not stop the watcher
+
+        if fleet_status.write(root) is False:  # it never raises: False is how it says it could not
+            write_watch_log(root, "the status page could not be written")
+    except ModuleNotFoundError as missing:
+        if missing.name != "fleet_status":
+            log_watch_error(root)
+    except Exception:  # noqa: BLE001 - nothing about the page may end the watch
+        log_watch_error(root)
+
+
+def try_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool] | None:
+    """One tick and the status file; None when the tick failed, which is logged."""
+    try:
+        ticked = watch_tick(root, last, owed)
+    except Exception:  # noqa: BLE001 - the watcher must outlive any one bad tick
+        log_watch_error(root)
+        ticked = None
+    write_status(root)
+    return ticked
 
 
 def watch(root: Path) -> int:
     """Background poller started by `up` and `orchestrate`: when a merge or status change happens that no hook saw (a PR merged on
     GitHub), run one orchestrate step, which wakes whoever is waiting, and wake the orchestrator. A failed poll is logged to
-    orchestrator/watch.log and retried; exits when the epic is done or the fleet is gone."""
-    try:
-        last = watch_signature(root)
-    except Exception:  # the watcher must outlive any one bad read
-        log_watch_error(root)
-        last = None
-    owed = False
+    orchestrator/watch.log and retried; exits when the epic is done or the fleet is gone. After a tick, also a failed one, it restarts
+    itself when the plugin has a new commit."""
+    running = plugin_commit()
+    state = first_state(root)
     while True:
         time.sleep(WATCH_INTERVAL)
         if not (root / ".sdlc" / "fleet.json").exists():
             return 0
-        try:
-            last, owed, done = watch_tick(root, last, owed)
-        except Exception:
-            log_watch_error(root)
-            continue
-        if done:
-            return 0
+        if ticked := try_tick(root, *state):  # a failed one keeps the state from before it
+            last, owed, done = ticked
+            if done:
+                return 0
+            state = last, owed
+        running = running or plugin_commit()
+        reload_if_updated(root, running, state)

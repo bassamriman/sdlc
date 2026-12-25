@@ -132,6 +132,10 @@ class NothingHangsTheWatcher(unittest.TestCase):
             self.assertEqual(fleet.launch_new(self.root, ["api"], run=True), [])
         self.assertTrue(fleet.recently_launched(self.root, "api"))
 
+    def test_a_hung_claude_stop_leaves_the_session_for_the_next_step(self) -> None:
+        with fleetpatch.patch("prune_victims", return_value=[SID[:8]]):
+            self.assertEqual(fleet.prune(self.root, finished=False, run=True)["pruned"], [])
+
     def test_an_unknown_base_tip_is_not_a_change(self) -> None:
         with fleetpatch.patch("watch_signature", return_value="None|api=x|unread=0"), fleetpatch.patch("listed_sessions", return_value=[]), \
                 fleetpatch.patch("watch_step") as step:
