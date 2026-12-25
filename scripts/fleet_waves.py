@@ -28,6 +28,12 @@ from fleet_sessions import WAKEABLE, listed_sessions, session_state, wake_now
 LAUNCH_GRACE = 300
 
 
+LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
+
+
+LAUNCH_LIMIT = 120
+
+
 def recently_launched(root: Path, name: str) -> bool:
     """A background session is not listed for a moment after `claude --bg` returns, so it must not read as lost yet."""
     at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
@@ -60,13 +66,21 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
             print(f"{name} {untrusted}", file=sys.stderr)
         elif run and (running := refuse_second(root, name)):
             print(running, file=sys.stderr)
-        elif run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        elif run and start(root, name, command):
             ran.append(name)
     _store(path, sorted(set(_load(path, [])) | set(ran)))  # written even when empty; a running session was recorded above
     for name in ran:
         record_started(root, name)
     return ran if run else started
 
+
+def start(root: Path, name: str, command: str) -> bool:
+    """Run a launch. One that timed out may have started its session: it gets the launch grace, and is not reported."""
+    try:
+        return subprocess.run(command, shell=True, check=False, timeout=LAUNCH_LIMIT).returncode == 0
+    except subprocess.TimeoutExpired:
+        record_started(root, name)
+        return False
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -116,7 +130,11 @@ def base_sha(root: Path, fleet: dict) -> str | None:
     for agent in fleet["agents"]:
         repo = repo_dir(root, agent)
         if repo.exists():
-            out = subprocess.run(["git", "ls-remote", "origin", fleet.get("base", "main")], cwd=repo, capture_output=True, text=True)
+            try:
+                out = subprocess.run(["git", "ls-remote", "origin", fleet.get("base", "main")], cwd=repo, capture_output=True, text=True,
+                                     timeout=LS_REMOTE_LIMIT)
+            except subprocess.TimeoutExpired:
+                return None  # the other clones would ask the same origin and wait as long
             if out.returncode == 0 and out.stdout.strip():
                 return out.stdout.split()[0]
     return None

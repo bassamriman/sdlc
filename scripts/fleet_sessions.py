@@ -78,6 +78,12 @@ def session_row(root: Path, name: str) -> dict | None:
 STUCK_SECONDS = 600
 
 
+STOP_LIMIT = 30  # seconds: a `claude` call that never answers would stop the watcher without a word
+
+
+RESUME_LIMIT = 120
+
+
 WAKEABLE = ("idle", "stopped")  # a long silent tool run reads as stuck: no wake cuts it off
 
 
@@ -119,14 +125,17 @@ def stop_named(root: Path, name: str) -> None:
     for row in listed_sessions():
         if row.get("name") == wanted and row.get("sessionId") and alive(row):
             with contextlib.suppress(OSError, subprocess.TimeoutExpired):  # a hung CLI must not hang the poller
-                subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True, check=False, timeout=30)
+                subprocess.run(["claude", "stop", row["sessionId"][:8]], capture_output=True, check=False, timeout=STOP_LIMIT)
 
 
 def stop_and_wait(root: Path, name: str, seconds: float = 20) -> bool:
     """Stop the session's process and wait until it is gone, so a resume continues the same session instead of forking a copy."""
     sid = session_id(root, name)
     before = session_row(root, name) or {}  # its pid is watched even once the listing stops naming it
-    subprocess.run(["claude", "stop", sid[:8]], capture_output=True)  # the CLI takes the short id; the full uuid is silently ignored
+    try:
+        subprocess.run(["claude", "stop", sid[:8]], capture_output=True, timeout=STOP_LIMIT)  # the CLI takes the short id; the full uuid is silently ignored
+    except subprocess.TimeoutExpired:
+        return False
     deadline = time.time() + seconds
     while time.time() < deadline:
         if not alive(before) and confirm_gone(root, name):
@@ -220,7 +229,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
             why = fleet_delivery.overdue(root, name)
             if not why:
                 return "live"
-        if not force and (live or keys) and fleet_delivery.cooling(root, name):  # a keyless resume is a human's or a rename's
+        timed_out = _load(fleet_wakes.ledger_file(root, name), {}).get("restart", {}).get("how") == "timeout"  # may have started
+        if not force and (live or keys or timed_out) and fleet_delivery.cooling(root, name):  # a keyless resume is a human's or a rename's
             return "cooldown"
         command = wake_command(root, name, text)
         if not command:
@@ -235,6 +245,10 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
             return "running"  # another live session carries the name: a resume would put two in one folder
         fleet_delivery.started(root, name)
         result = resume_with(command)
+        if result == "timeout":
+            fleet_wakes.record(root, name, ["restart"], "timeout")
+            fleet_delivery.log(root, name, "restart" if live else "resume", "timeout", why)
+            return "failed"
         if result == "sent":
             fleet_wakes.record(root, name, list(keys), "sent")
         fleet_delivery.log(root, name, "restart" if live else "resume", result, why)
@@ -244,12 +258,16 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
 
 
 def resume_with(command: str) -> str:
-    """Run the resume and say whether it reached the session: sent, forked or failed."""
-    out = subprocess.run(command, shell=True, capture_output=True, text=True)
+    """Run the resume and say whether it reached the session: sent, forked, failed, or timeout (it may have started)."""
+    try:
+        out = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=RESUME_LIMIT)
+    except subprocess.TimeoutExpired:
+        return "timeout"
     copy = re.search(r"started a copy as ([0-9a-f]+)", out.stderr + out.stdout)
     if copy:  # the original was still alive after all: discard the fork, keep the identity clean
-        subprocess.run(["claude", "stop", copy.group(1)], capture_output=True)
-        subprocess.run(["claude", "rm", copy.group(1)], capture_output=True)
+        for verb in ("stop", "rm"):
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(["claude", verb, copy.group(1)], capture_output=True, timeout=STOP_LIMIT)
         return "forked"
     return "sent" if out.returncode == 0 else "failed"
 
