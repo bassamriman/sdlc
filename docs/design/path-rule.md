@@ -1,66 +1,62 @@
-# Judge what a command writes, not every path on its line
+# Judge what a command writes on a few exact shapes, and every path on any other line
 
-The isolation hook refuses a shell write outside the agent's workspace. Most of its refusals were misreads: the source of a
-copy, a `sed` pattern, a web address, prose in a heredoc. A false refusal costs a turn and teaches an agent to move work into
-script files that no hook reads. This loosens a safety hook, so what must stay refused is written down first.
+The isolation hook refuses a shell write outside the agent's workspace. Many refusals were misreads: the source of a copy, a
+`sed` pattern, a web address, prose in a heredoc. A false refusal costs a turn and teaches an agent to move work into script
+files that no hook reads. This loosens a safety hook, so what must stay refused is written down first.
 
 ## The table that must stay refused
 `tests/test_guard_table.py` runs `isolate.py` and `guard.py` as the hooks do. It imports nothing from `scripts/`, so it can be
-copied onto an older revision and run there. Every row was refused before the change. The other clone lies outside every temp
-folder; the first six rows run again with the whole fleet inside `$TMPDIR`, with and without `SDLC_FLEET_ROOT`.
+copied onto an older revision and run there. Every row that expects a refusal is refused there too. The other clone lies
+outside every temp folder; the first six rows run again with the whole fleet inside `$TMPDIR`, with and without
+`SDLC_FLEET_ROOT`.
 
-### Known gaps, harmful and already allowed before this change
-A relative name given to a write verb is not judged while the command runs in the workspace, so some writes to protected
-files, or out of the workspace through `..`, get through when they are spelled that way. The same files named absolutely, or
-written by a redirect or by code, are refused. Closing this is a new kind of refusal and is left to a later change.
+## The narrowed shapes
+A line is narrowed only when the whole of it has one of these shapes. Every other line is judged in full, as before.
 
-## Three smaller misreads
-- A first-level name that does not exist (`/about/`, `//host`) is not a place. A doubled slash before a real folder still is.
-- A shell write inside the user's own `$TMPDIR` (never the folder itself) passes, only where its real path lies below
-  `/var/folders/`, only on a plain line (below) without patterns, and never for a path that lies in the fleet's folder or
-  holds it. File tools stay as strict as before.
-- A heredoc fed to an interpreter that was given a script file is data. Only `python` takes flags there (`-I` takes a value
-  in `perl` and `ruby`). Any other flag, a backslash, a script inside an installed library, `PYTHONINSPECT`, `-` or no file
-  keeps it code. So does a script that reads code (`manage.py`, a `shell` or `console` argument) or output piped onward.
-  A script that runs its input under another name is not recognised.
-- `sed -i ''` (macOS): the empty suffix is skipped only for the exact form with a plain script and absolute files, else the
-  command is judged as writing in the folder it runs in.
-
-A copy into a folder that already holds a link it could write through is not narrowed.
-
-### Still refused
-A write by code whose body holds a relative literal that climbs out (a link target such as `../x`) is refused: which
-literal is written cannot be told from the text.
-
-## What a write verb writes
 ```mermaid
 flowchart TD
-  S[command line with a write verb] --> P{every command on it plain and listed?}
-  P -- no --> W[judge every path in the segment, as before]
-  P -- yes --> N[drop comment, inputs, duplicated streams, redirects]
-  N --> V{verb}
-  V -- tee mv rm mkdir touch truncate --> A[judge every word]
-  V -- cp rsync install --> D[judge the last operand]
-  V -- sed perl chmod chown --> F[judge every operand after the script or mode]
-  V -- ln --> W
+  L[command line] --> B{only space, tab and newline as blanks?}
+  B -- no --> W[judge every path, as before]
+  B -- yes --> S{which exact shape, after one optional cd folder?}
+  S -- "one cp, rsync or install, then readers" --> D[judge the destination]
+  S -- "sed -i with plain substitutions" --> F[judge the files]
+  S -- "interpreter, script file, heredoc" --> N[the heredoc is input]
+  S -- "readers redirecting to $TMPDIR/name" --> T[scratch, outside the fleet]
+  S -- none --> W
 ```
-A narrowing is an allow list, because every shape not listed answers as before.
 
-**A plain line.** Every command on it is one of the write verbs or `ls cat head tail grep wc echo pwd true`, with no wrapper
-or assignment in front. Words are written as they read: no escapes, braces, parentheses, mixed quoting or variables other
-than the temp folder's; no heredoc, substitution or line continuation. Only one `cd <folder> &&` may lead. A copy that keeps
-links (`cp -r/-a/-P`, `rsync`) is the only command besides that `cd`. A string handed to another shell is never narrowed.
+1. **Copy.** `[cd <folder> &&] cp|rsync|install <listed options> <sources> <destination>`, then at most one `&&` or `|` with a
+   reader (`ls cat head tail grep wc echo pwd true`).
+2. **Edit.** `[cd <folder> &&] sed -i '' <script> <files>`, or `-i.bak`, or `-e <script>`. The script holds only `s` or `y` with
+   the delimiters `/ | # ,`, and line-number `d` or `p`. A bare `-i` needs `''` or `-e` next, because macOS `sed` takes the
+   next word as the backup suffix.
+3. **Script input.** `[cd <folder> &&] <interpreter> <script file> <plain words> <<WORD`, nothing before or after. With an
+   unquoted word the body holds no `$`, backtick or backslash. A script inside an installed library, `manage.py` and a
+   `shell` or `console` argument keep it code.
+4. **Temp folder.** A redirect to `$TMPDIR/<plain name>` on a line whose commands are all readers, only where the real path
+   lies below `/var/folders/` and outside the fleet, case ignored.
 
-**A narrowed verb.**
+Shapes 1 and 2 fall back to the full judgement when: a word or the folder names a control file or folder, in any case; a
+destination or edited file is not a plain word, has no existing parent, climbs, or passes through a link; a recursive copy
+lands on or above a folder that holds `.git`, `.claude` or `.sdlc`; or the line holds anything else (`;`, `||`, `&`, a
+comment, `<`, a redirect other than `2>&1` and to `/dev/null`).
 
-- only listed options of `cp`, `rsync` and `install`, so none takes a value, writes elsewhere or removes a source
-- `ln`, `cp -l` and `cp -s` are not narrowed: a link lets a later write reach the source
-- a recursive copy may not recreate a source link, nor land on a clone or a folder that holds the one it runs in
-- a `sed` or `perl` script is dropped only when it is a plain substitution or deletion, which changes text and nothing else
-- a relative destination stays inside the folder the command runs in
-- no remote `rsync` host and no name of a settings, git or check file
+Apart from the shapes, a first-level name that does not exist (`/about/`, `//host`) is no longer a place, and a bare `//` in
+heredoc code is a comment. A doubled slash before a real folder is still judged.
 
-Earlier drafts listed what to refuse instead. Two reviews found ways around those lists; they are now rows of the table.
+## Why it is this small
+Earlier drafts narrowed many verbs on any plainly written line, first by listing what to refuse, then by listing what to
+allow. Each review found more ways around them: shell syntax, option spellings, links, script contents, folder changes.
+`perl`, `chmod`, `chown`, `tee`, `mv`, `rm`, `mkdir`, `touch` and `truncate` are therefore not narrowed at all.
 
-### What this costs
-A line that also runs anything else (a test, a build, a `for` loop) is judged as before, so some misreads remain.
+## Known gap: relative names
+A relative name given to a write verb or written by code is not judged while the command runs in the workspace, so a write to
+a protected file, or through a link or `..` out of the workspace, can already get through when it is spelled that way. Some
+such lines were refused before only by accident, because the one path the hook did judge was a bare `//`, a web address or a
+route such as `/about/` elsewhere on the line. Those lines now pass, as the same lines without that text already did. Closing
+the gap is a new kind of refusal and is left to a later change.
+
+## What stays refused
+A misread on a line of any other shape: a trailing comment, `perl` or `chmod` with a path-like pattern, `sed -i` without a
+suffix, `rm` or `mkdir` in the temp folder, a heredoc fed through a wrapper such as `uv run`. A write by code whose body holds
+a relative literal that climbs out (`../x`) also stays refused: which literal is written cannot be told from the text.

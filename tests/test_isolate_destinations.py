@@ -1,4 +1,5 @@
-"""isolate.py judges what a command writes, not every path on its line. Run: python3 -m unittest discover -s tests."""
+"""isolate.py judges what a command writes on a line of one of its exact shapes, and every path on any other line.
+Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import os
@@ -22,44 +23,38 @@ class TwoClones(Hook):
         for folder in (self.shared, self.other / "docs", self.work / "repo" / "docs"):
             folder.mkdir(parents=True)
 
-    def assert_passes(self, *commands: str) -> None:
+    def assert_answer(self, expected: str | None, commands: tuple) -> None:
         for command in commands:
             line = command.replace("<resources>", str(self.shared)).replace("<other>", str(self.other))
             with self.subTest(command=command):
-                self.assertIsNone(self.bash(line), line)
+                self.assertEqual(self.bash(line), expected, line)
+
+    def assert_passes(self, *commands: str) -> None:
+        self.assert_answer(None, commands)
 
     def assert_asks(self, *commands: str) -> None:
-        for command in commands:
-            line = command.replace("<resources>", str(self.shared)).replace("<other>", str(self.other))
-            with self.subTest(command=command):
-                self.assertEqual(self.bash(line), "ask", line)
+        self.assert_answer("ask", commands)
 
 
 class Destinations(TwoClones):
     def test_a_source_is_read_not_written(self) -> None:
-        self.assert_passes("cp <resources>/spec.md docs/", "cp -r <other>/docs docs/", "cp -a <resources>/a <resources>/b docs/",
-                           "rsync -a --delete <other>/docs/ docs/", "install -p <resources>/spec.md docs/spec.md")
+        self.assert_passes("cp <resources>/spec.md docs/", "cp -r <other>/docs docs/new", "cp -a <resources>/a <resources>/b docs/",
+                           "rsync -a --delete <other>/docs/ docs/new", "install -p <resources>/spec.md docs/spec.md",
+                           "cp <resources>/spec.md docs/ 2>&1 | tail -3", "cd docs && cp <resources>/spec.md . && ls")
 
-    def test_a_pattern_or_mode_is_not_a_path(self) -> None:
-        self.assert_passes("sed -i '' -e 's#/a#/b#' notes.md", "sed -i 's#/usr/x#/etc/y#' notes.md", "sed -i -e s#/etc/a#b# notes.md",
-                           "perl -pi -e 's#/etc/a#b#' notes.md", "chmod u+x docs/run.sh")
-
-    def test_prose_around_a_write_is_not_a_destination(self) -> None:
-        self.assert_passes("cp notes.md docs/ # see <other>/docs", "cp notes.md docs/x.md </etc/hosts", "cp notes.md docs/x.md 2>&1",
-                           "rm docs/x # not <other>/docs",
-                           "cd docs && cp <resources>/spec.md . && ls")
-
-    def test_a_write_verb_on_a_line_with_a_web_address(self) -> None:
-        self.assert_passes("cp notes.md docs/ # https://example.com/a/b", "rm docs/x </dev/null # from https://example.com/a")
+    def test_a_sed_pattern_is_not_a_path(self) -> None:
+        self.assert_passes("sed -i '' -e 's#/a#/b#' notes.md", "sed -i '' 's#/usr/x#/etc/y#' notes.md",
+                           "sed -i.bak -e 's|/etc/a|b|g' notes.md", "cd docs && sed -i '' 's#/etc/a#b#;3d' notes.md")
 
     def test_what_is_written_is_still_judged(self) -> None:
-        self.assert_asks("cp <resources>/spec.md <other>/docs/", "sed -i '' -e s/a/b/ <other>/docs/x", "perl -pi -e s/a/b/ <other>/docs/x",
-                         "chmod 700 <other>/docs", "rm <other>/docs/x # tidy", "cp notes.md docs/ <other>/docs/",
-                         "cp a docs/\\\n <other>/docs/", "cp a <other>/docs/ &>log", "(cp a <other>/docs/)", "cp a <other>/docs/ <<<x")
+        self.assert_asks("cp <resources>/spec.md <other>/docs/", "sed -i '' -e s/a/b/ <other>/docs/x", "cp notes.md docs/ <other>/docs/")
 
-    def test_an_unfamiliar_shape_keeps_the_whole_line(self) -> None:
-        self.assert_asks("cp --no-clobber=x <resources>/a docs/", "ln -s <other>/docs alias", "rsync -a --partial-dir <other>/docs a docs/",
-                         "sed -i -f <other>/script notes.md", "perl -pi -e 'system(q(rm -rf <other>/docs))' notes.md")
+    def test_any_other_shape_is_judged_in_full(self) -> None:
+        self.assert_asks(
+            "cp notes.md docs/ # see <other>/docs", "cp notes.md docs/x.md </etc/hosts", "rm docs/x # not <other>/docs",
+            "sed -i 's#/usr/x#/etc/y#' notes.md", "perl -pi -e 's#/etc/a#b#' notes.md", "cp <resources>/spec.md docs/; ls",
+            "cp <resources>/spec.md docs/ && cp <resources>/spec.md docs/", "cp <resources>/spec.md docs/\u202fx",
+            "cp <resources>/spec.md docs/ > out", "ln -s <other>/docs alias", "cp -t docs <other>/x", "cp <resources>/spec.md .claude/")
 
 
 if __name__ == "__main__":

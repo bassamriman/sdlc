@@ -163,33 +163,33 @@ class Misreads(Hook):
     def test_a_heredoc_fed_to_a_script_is_data(self) -> None:
         for command in ("python3 /p/scripts/state.py context set progress - <<'EOF'\nrm -rf /etc/x\nEOF",
                         "python3 \"/p q/scripts/bus.py\" send orchestrator <<'EOF'\nopen('/etc/x','w') > /etc/y\nEOF",
-                        "uv run python -u tools/gen.py <<EOF\necho x > /etc/x\nEOF", "node build.mjs <<'EOF'\nrm /etc/x\nEOF"):
+                        "cd . && python3 tools/gen.py <<EOF\necho x > /etc/x\nEOF", "node build.mjs <<'EOF'\nrm /etc/x\nEOF"):
             self.assertIsNone(self.bash(command), command)
 
-    def test_a_heredoc_an_interpreter_runs_stays_code(self) -> None:
+    def test_a_heredoc_on_any_other_line_stays_code(self) -> None:
         body = "<<'EOF'\nopen('/etc/x','w').write('1')\nEOF"
-        for head in ("python3 -", "python3", "python3 -u", "python3 -W ignore", "python3 -i x.py", "python3 -m code",
-                     "PYTHONINSPECT=1 python3 x.py", "python3 -c 'exec(input())' x.py", "node -r ./x.js"):
+        for head in ("python3 -", "python3", "python3 -u x.py", "python3 -m code", "PYTHONINSPECT=1 python3 x.py", "uv run python x.py",
+                     "python3 manage.py", "python3 x.py shell", "ls && python3 x.py", "python3 x.py > out"):
             self.assertEqual(self.bash(f"{head} {body}"), "ask", head)
 
-    def test_an_empty_backup_suffix_is_not_the_script(self) -> None:
-        self.assertIsNone(self.bash(f"cd /etc && sed -i '' s/a/b/ {self.work}/repo/notes.md"))
-
-    def test_a_substitution_in_an_unquoted_data_heredoc_still_runs(self) -> None:
-        self.assertEqual(self.bash("python3 x.py <<EOF\n$(rm /etc/x)\nEOF"), "ask")
+    def test_more_around_the_heredoc_stays_code(self) -> None:
+        for command in ("python3 x.py <<'EOF' | python3\nopen('/etc/x','w')\nEOF", "python3 x.py <<'EOF'\nopen('/etc/x','w')\nEOF\nls",
+                        "python3 x.py <<EOF\n$(rm /etc/x)\nEOF"):
+            self.assertEqual(self.bash(command), "ask", command)
 
 
 @unittest.skipUnless(os.path.realpath(tempfile.gettempdir()).startswith("/private/var/folders/"), "the temp folder is not the user's own")
 class OwnTempFolder(Hook):
-    """The user's $TMPDIR is scratch space, except where it holds the fleet; this test's fleet lies inside it."""
+    """A reader may redirect to a name in the user's $TMPDIR, except where it holds the fleet; this test's fleet lies inside it."""
 
-    def test_a_shell_write_there_passes(self) -> None:
-        for command in ("echo hi > $TMPDIR/x", "mkdir -p ${TMPDIR}/build", f"rm -rf {tempfile.gettempdir()}/scratch"):
+    def test_a_redirect_there_passes(self) -> None:
+        for command in ("echo hi > $TMPDIR/x", 'cat notes.md >> "$TMPDIR/x"', "ls | grep a > $TMPDIR/x 2>&1"):
             self.assertIsNone(self.bash(command), command)
 
     def test_the_fleet_inside_it_is_not_excused(self) -> None:
-        for command in (f"echo x > {self.home}/peer", f"rm -rf {self.home}", "echo x > $TMPDIR/../x", f"rm -rf {tempfile.gettempdir()}", "rm -rf $TMPDIR/*",
-                        f"TMPDIR={self.home}; echo x > $TMPDIR/peer", "unset TMPDIR && rm -rf $TMPDIR/x", "read TMPDIR; rm -rf $TMPDIR/x"):
+        for command in (f"echo x > {self.home}/peer", "echo x > $TMPDIR/../x", f"echo x > $TMPDIR/{self.home.name}",
+                        f"echo x > $TMPDIR/{self.home.name.upper()}", f"TMPDIR={self.home}; echo x > $TMPDIR/peer",
+                        "rm -rf $TMPDIR/x", "python3 x.py > $TMPDIR/x"):
             self.assertEqual(self.bash(command), "ask", command)
 
     def test_a_fleet_root_elsewhere_in_it_is_kept_too(self) -> None:

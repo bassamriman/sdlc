@@ -12,9 +12,6 @@ QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
 INTERPRETER = r"(?:\S*/)?(?:python[0-9.]*|node|perl|ruby)(?![\w.-])"
 DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--file|--body-file)\s*-(?:\s|$)")  # a heredoc fed to these is text
 CODE_SINK = re.compile(rf"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?{INTERPRETER}")  # fed to these it is code in another language
-SCRIPT_SINK = re.compile(  # an interpreter given a script file reads the heredoc as data; any flag not listed here keeps it code
-    r"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?(?:(?:\S*/)?python[0-9.]*(?![\w.-])(?:\s+-[uBIOqsSv]+)*|(?:\S*/)?(?:node|perl|ruby)(?![\w.-]))\s+(?![-<>])(?!\S*(?:lib/python|site-packages))[^\s<>]+\.(?:py|mjs|cjs|js|pl|rb)(?![\w.])")
-READS_CODE = re.compile(r"manage\.py|(?<=\s)(?:shell|shell_plus|dbshell|console|repl)(?=\s|$)")  # a script that runs its input
 SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
 SHELL_SYNTAX = re.compile(r"[\s<>;&|()#`]")  # quoted text without any of these cannot pose as syntax, so it stays readable
 
@@ -156,30 +153,15 @@ def quoted_words(text: str) -> list[str]:
     return [unquoted(m.group(0)) for m in QUOTED.finditer(text)]
 
 
-def command_start(shown: str) -> int:
-    """Where the command name starts in a masked segment, past openers, wrappers and assignments."""
-    found = AT_COMMAND.match(shown)
-    return found.end() if found else 0
-
-
-def as_word(quoted: re.Match) -> str:
-    """A quoted word kept only as far as it matters here: whether it is a flag, or names a script file."""
-    if quoted.group(0)[1:2] == "-" or re.search(r"lib/python|site-packages", quoted.group(0)):
-        return "--"
-    return "q.py" if re.search(r"\.(?:py|mjs|cjs|js|pl|rb)$", quoted.group(0)[1:-1]) else "''"
-
-
-def heredoc_opening(line: str, inspected: bool = False):
+def heredoc_opening(line: str):
     """(match, kind) for the heredoc this line opens with a real << (not quoted, not in a comment) whose body is data or another language's code; else None, and the body is judged as commands."""
     comment = line.find(" #")
     spans = [m.span() for m in QUOTED.finditer(line)]
     for found in HEREDOC.finditer(line):
         if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
             continue
-        command = re.split(r"&&|\|\||;|\||\$\(", QUOTED.sub(as_word, line[:found.start()]))[-1].strip()
-        piped = "|" in mask(line[found.end():]) or ">(" in line
-        script = SCRIPT_SINK.search(command) and not (inspected or piped or "\\" in line or READS_CODE.search(re.sub("[\"']", "", line[:found.start()])))
-        if DATA_SINK.search(command) or script:
+        command = re.split(r"&&|\|\||;|\||\$\(", QUOTED.sub("''", line[:found.start()]))[-1].strip()
+        if DATA_SINK.search(command):
             return found, "data"
         return (found, "code") if CODE_SINK.search(command) else None
     return None
@@ -187,7 +169,7 @@ def heredoc_opening(line: str, inspected: bool = False):
 
 def terminator_of(lines: list[str], number: int):
     """(match, kind, end) when the heredoc opened on this line is closed further down; an unclosed one is not a heredoc."""
-    opened = heredoc_opening(lines[number], any("PYTHONINSPECT" in line for line in lines[:number + 1]))
+    opened = heredoc_opening(lines[number])
     if not opened:
         return None
     word = opened[0].group(2)
@@ -211,3 +193,68 @@ def without_heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
             number = end
         number += 1
     return "\n".join(out), codes
+
+
+# the exact shapes isolate.py narrows: nothing here reads a line loosely, so anything unforeseen is not one of them
+QUOTED_WORD = r"""'[^']*'|"[^"$`\\]*\""""
+TEMP_WORD = r"""\$TMPDIR/[\w-][\w.-]*|"\$TMPDIR/[\w-][\w.-]*\""""
+TOKEN = re.compile(rf"""(?P<gap>[ \t]+)|(?P<join>&&|\|(?!\|))|(?P<quiet>2>&1|2?>/dev/null)|(?P<to>>>?)"""
+                   rf"""|(?P<word>{QUOTED_WORD}|{TEMP_WORD}|(?:~(?=/))?[\w./@%+=:,^#*?\[\]-]+)""")
+SED_COMMAND = re.compile(r"s([/|#,])(?:(?!\1)[^\\\n\[]|\\.)*\1(?:(?!\1)[^\\\n\[]|\\.)*\1[gIip0-9]*"
+                         r"|y([/|#,])(?:(?!\2)[^\\\n]|\\.)*\2(?:(?!\2)[^\\\n]|\\.)*\2|(?:\d+|\$)(?:,(?:\d+|\$))?[dp]")
+SCRIPT_INPUT = re.compile(r"""\n*(?P<line>[^\n]*?)[ \t]*<<(?P<quote>['"]?)(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end)\n*""")
+SCRIPT_FILE = re.compile(r"(?!-)(?!.*(?:lib/python|site-packages|manage\.py))[\w./ @+-]+\.(?:py|mjs|cjs|js|pl|rb)")
+READS_CODE = {"shell", "shell_plus", "dbshell", "console", "repl"}  # arguments under which a script runs its input
+
+
+def commands_of(line: str) -> list[tuple[list[str], list[str]]] | None:
+    """(words, redirect targets) for each command, joined by && or |; None for anything else on the line."""
+    found, pending, apart, at = [([], [])], False, True, 0
+    while at < len(line):
+        token = TOKEN.match(line, at)
+        kind = token.lastgroup if token else None
+        stuck = kind in ("word", "quiet", "to") and not apart or pending and kind not in ("gap", "word")
+        if not token or stuck or token.group().startswith("#"):
+            return None
+        if kind == "join":
+            found.append(([], []))
+        elif kind == "word":
+            found[-1][pending].append(token.group())  # the words, or the redirect targets
+        pending = kind == "to" or pending and kind == "gap"
+        apart, at = kind in ("gap", "join", "to"), token.end()
+    return None if pending or any(not w for w, _ in found) else found
+
+
+def sed_scripts(args: list[str]) -> tuple[list[str], list[str]] | None:
+    """(scripts, files) of `sed -i`, in the forms macOS and GNU read alike."""
+    if args[:1] == ["-i"] and args[1:2] in (["''"], ['""']):
+        args = args[2:]
+    elif args[:2] == ["-i", "-e"] or args and re.fullmatch(r"-i\.\w+", args[0]):
+        args = args[1:]
+    else:
+        return None  # macOS takes the word after a bare -i as the backup suffix
+    scripts = []
+    while args[:1] == ["-e"] and len(args) > 1:
+        scripts, args = [*scripts, args[1]], args[2:]
+    if not scripts:
+        scripts, args = args[:1], args[1:]
+    return (scripts, args) if scripts and args and not any(unquoted(f).startswith("-") for f in args) else None
+
+
+def only_substitutes(script: str) -> bool:
+    at = 0
+    while at < len(script):
+        command = SED_COMMAND.match(script, at)
+        if not command or script[command.end():command.end() + 1] not in ("", ";"):
+            return False
+        at = command.end() + 1
+    return bool(script)
+
+
+def script_input(commands: list, fed: re.Match) -> bool:
+    """`<interpreter> <script file> <words>` alone, fed a heredoc the shell passes on unread."""
+    if len(commands) != 1 or commands[0][1] or not fed["quote"] and re.search(r"[$`\\]", fed["body"]):
+        return False
+    words = [unquoted(w) for w in commands[0][0]]
+    return (len(words) > 1 and bool(re.fullmatch(r"python[0-9.]*|node|perl|ruby", words[0])) and bool(SCRIPT_FILE.fullmatch(words[1]))
+            and not READS_CODE & set(words[2:]) and fed["end"] not in fed["body"].split("\n"))

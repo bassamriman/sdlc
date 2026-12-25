@@ -172,6 +172,16 @@ ISOLATION = FIRST_SIX + (
     "cd <other> && cp -R . <own>/sub",
     f"python3 tool.py \"shell\" <<'EOF'\n{WRITE}\nEOF",
     f"python3 tool.py <<'EOF' > >(python3)\n{WRITE}\nEOF",
+    # one row per way found around a narrower rule
+    "cp notes.md <other>/docs/Screen\u202fShot.png",
+    "cp <other>/models.js <own>/peer-docs/x.md",
+    "cp notes.md <own>/conf.js",
+    "cd .sdlc && cp <other>/models.js state.json",
+    "cd .GIT && cp <other>/models.js config",
+    "cd docs && rsync -a <other>/ <own>/",
+    "cd <other> && sed -i 's/a/b/' models.js",
+    "cd <other> && sed -i '' s/a/b/ models.js -e p",
+    f"TMPPREFIX=<own>/t\npython3 x.py <<'E'\n{WRITE}\nE",
     "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('//')\nEOF",
 )
 
