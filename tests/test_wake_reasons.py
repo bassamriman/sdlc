@@ -118,5 +118,38 @@ class Endings(unittest.TestCase):
                          f"base main moved to {'b' * 12}. For information: act only on a rebase order addressed to you (/sdlc:rebase).")
 
 
+class Looking(unittest.TestCase):
+    """A dry run or the owner's own terminal reads the fleet without changing what its sessions see."""
+
+    def step(self, *, run: bool, me: str | None) -> tuple[Path, dict]:
+        root = make_root()
+        (root / bus.ORCHESTRATOR).mkdir()
+        (root / bus.ORCHESTRATOR / "base.sha").write_text("a" * 40)
+        bus.send((root, "api"), bus.ORCHESTRATOR, "status done")
+        env = {"SDLC_AGENT_NAME": me} if me else {}
+        with unittest.mock.patch.dict(os.environ, env), fleetpatch.patch("waves", return_value={"ready": [], "running": [], "done": []}), \
+                fleetpatch.patch("base_sha", return_value="b" * 40), fleetpatch.patch("prune", return_value={}), \
+                fleetpatch.patch("sync"), fleetpatch.patch("one_each"), fleetpatch.patch("start_watch"), fleetpatch.patch("log_merges"):
+            if not me:
+                os.environ.pop("SDLC_AGENT_NAME", None)
+            return root, fleet.orchestrate(root, run=run)
+
+    def left(self, root: Path) -> tuple[int, str]:
+        return bus.unread_count(root, bus.ORCHESTRATOR), (root / bus.ORCHESTRATOR / "base.sha").read_text()
+
+    def test_a_dry_run_leaves_the_mail_unread_and_the_base_unrecorded(self) -> None:
+        root, result = self.step(run=False, me=bus.ORCHESTRATOR)
+        self.assertEqual((self.left(root), len(result["messages"]), result["base_moved_to"]), ((1, "a" * 40), 1, "b" * 40))
+
+    def test_the_owners_shell_leaves_the_mail_unread(self) -> None:
+        for run, me in ((False, None), (True, None), (True, "api")):
+            root, result = self.step(run=run, me=me)
+            self.assertEqual((bus.unread_count(root, bus.ORCHESTRATOR), len(result["messages"])), (1, 1), (run, me))
+
+    def test_the_orchestrators_own_real_step_marks_its_mail_read(self) -> None:
+        root = self.step(run=True, me=bus.ORCHESTRATOR)[0]
+        self.assertEqual(self.left(root), (0, "b" * 40))
+
+
 if __name__ == "__main__":
     unittest.main()

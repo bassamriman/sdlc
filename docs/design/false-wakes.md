@@ -12,3 +12,8 @@ posted is not posted again.
 "Then continue your brief and /sdlc:save."; any other ends "Save only if your status changed." The wake `bus.py` sends
 is always for a message, so it carries the second ending. The base-moved broadcast is information and orders nothing;
 `order_rebase` still orders the one agent whose open PR lacks the base. The orchestrator's wake is one command.
+
+## Item 3: looking changes nothing
+`orchestrate` marks the orchestrator's mail read only for a real step (`--run`, not the watcher's `read=False`) whose
+`SDLC_AGENT_NAME` is `orchestrator`, which the launcher sets; every other caller lists it with `bus.pending`. `base.sha`
+is written only on a real step, so a dry run still reports the move and the next real step still broadcasts it.

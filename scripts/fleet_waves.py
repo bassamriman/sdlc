@@ -133,9 +133,11 @@ def base_moved(root: Path, fleet: dict, *, run: bool) -> str | None:
     before = marker.read_text().strip() if marker.exists() else None
     if now is None or now == before:
         return None
+    if not run:
+        return now  # recording it here would leave the next real step no move to broadcast
     marker.parent.mkdir(exist_ok=True)
     marker.write_text(now)
-    if before is not None and run:
+    if before is not None:
         bus.send((root, bus.ORCHESTRATOR), "all", f"base {fleet.get('base', 'main')} moved to {now[:12]}. "
                  "For information: act only on a rebase order addressed to you (/sdlc:rebase).", quiet=True)
     return now
@@ -169,7 +171,8 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
-    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if read else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
+    mine = run and read and os.environ.get("SDLC_AGENT_NAME") == bus.ORCHESTRATOR  # only its session sees what it marks read
+    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
