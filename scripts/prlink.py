@@ -21,7 +21,7 @@ def main() -> int:
     if created and created.group("verb") != "merge":
         found = PR_URL.search(json.dumps(event.get("tool_response", "")))
         if found:
-            st.main(["state.py", "set", "pr_url", found.group(0)])
+            refused = st.main(["state.py", "set", "pr_url", found.group(0)])
             ring: list = []
             notify.notify(f"pr opened {found.group(0)}", ring)
             try:
@@ -29,7 +29,7 @@ def main() -> int:
             except Exception:  # telemetry never breaks the PR record
                 pass
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                                     "additionalContext": "\n".join([f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending.", *ring])}}))
+                                                     "additionalContext": "\n".join([f"sdlc: PR {found.group(0)} was not recorded; /sdlc:save it before ending." if refused else f"sdlc: recorded PR {found.group(0)}; /sdlc:save before ending.", *ring])}}))
     return 0
 
 
