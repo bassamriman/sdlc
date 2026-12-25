@@ -509,20 +509,37 @@ def script_left_out(command: str, args: list[str], operands: list[str]) -> list[
 
 def arriving(source: str, folder: str, excluded: set) -> list[str]:
     """The names a copy of this folder's contents brings."""
-    names = [n for n in os.listdir(source) if n not in excluded and not (f"{n}/" in excluded and os.path.isdir(os.path.join(source, n)))]
+    from fnmatch import fnmatchcase
+
+    def skipped(name: str) -> bool:
+        folder = os.path.isdir(os.path.join(source, name))
+        return any(fnmatchcase(f"{name}/" if folder and p.endswith("/") else name, p) for p in excluded)
+
+    names = [n for n in os.listdir(source) if not skipped(n)]
     if len(names) <= MANY:
         return names
     return [names[0], *(n for n in names[1:] if n.lower() in CONTROL_NAMES or os.path.islink(os.path.join(folder, n))
                         or os.path.isdir(os.path.join(source, n)))]
 
 
+def brings_back(flag: str, value: str) -> bool:
+    """An rsync rule that can keep what a later exclude names: an include, or a filter not plainly an exclude."""
+    if flag.startswith("--include"):
+        return True
+    return bool(flag == "--filter" or re.match(r"-[a-zA-Z]*f", flag)) and not value.startswith(("- ", ":- "))
+
+
 def left_behind(args: list[str]) -> set:
-    """The names rsync surely skips: excluded by their plain name, on a line with no rule that could bring them back."""
-    if any(a.startswith(("--include", "--filter", "-f")) for a in args):
-        return set()
-    named = [w.partition("=")[2] for w in args if w.startswith("--exclude=")]
-    named += [args[i + 1] for i, w in enumerate(args[:-1]) if w == "--exclude"]
-    return {n.removeprefix("/") for n in named if "/" not in n.removeprefix("/").removesuffix("/")}
+    """The name patterns rsync surely skips: its first matching rule wins, so only excludes ahead of any rule that brings back."""
+    named = []
+    for at, arg in enumerate(args):
+        flag, joined, value = arg.partition("=")
+        value = value if joined else "".join(args[at + 1 : at + 2])
+        if flag == "--exclude":
+            named.append(value.removeprefix("/"))
+        elif brings_back(flag, value):
+            break
+    return {n for n in named if "/" not in n.removesuffix("/")}
 
 
 def replaces(source: str, landed: str, here: str) -> bool:

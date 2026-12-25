@@ -77,5 +77,6 @@ the old median.
   judged as the whole disk.
 - A line may read the review hook with `ls`, `head`, `tail`, `wc`, `grep`, `cat` and `sed -n N,Mp`, piped into the same and
   `cut`, also after a quoted heredoc into a `.md` or `.txt` file that is no record.
-- An `rsync` exclude is believed only for a plain name on a line with no include or filter rule.
 - The force test reads every push twice, as written and with continued lines joined, so a join cannot hide one.
+- A push as written runs to its first newline that no backslash continues.
+- An `rsync` exclude, name or pattern, counts only ahead of every rule that could bring a file back.

@@ -566,7 +566,7 @@ def command_lines(command: str) -> list[str]:
 def pushes(command: str) -> list[str]:
     """The arguments of every push, read twice: each as written, up to its newline, and line by line with continued lines joined.
     A join can hide a push behind a comment, and a line cut can hide an argument; neither hides it from both readings."""
-    written = [found.group("rest").split("\n", 1)[0] for found in PUSH.finditer(command)]
+    written = [re.split(r"(?<!\\)\n", found.group("rest"))[0].replace("\\\n", "") for found in PUSH.finditer(command)]
     return written + [found.group("rest") for line in command_lines(command) for found in PUSH.finditer(line)]
 
 

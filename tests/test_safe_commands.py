@@ -183,6 +183,7 @@ KEEP_REVIEWED2 = rows(
 DELETES = rows(
     "refused", "guard", "orchestrator",
     "git push origin feature && git push origin --delete old", "git push origin feature && git push origin :old",
+    "# note \\\ngit push origin \\\n  --delete old", "# note \\\ngit push origin \\\n  :old",
 )
 KEEP_DELETES = rows(
     "passes", "guard", "orchestrator",
@@ -266,6 +267,7 @@ class Arrivals(Hooks):
             "refused", "isolate", "agent",
             "cp -R src/.claude .", "cp -r src/.claude src/.sdlc .", "rm -rf .[a-z]*/*", "rm -rf <own>/../*",
             "rsync -a --include='.git/***' --exclude='*' src/ .", "rsync -a --include=.git --exclude=.git src/ .",
+            "rsync -a --filter='+ .git' --exclude=.git src/ .", "rsync -af '+ .git' --exclude=.git src/ .",
             "rsync -a --exclude=.git/ src/ .", "rsync -a --exclude=settings.json/ src/.claude/ sub/.claude/", f"cp set/{{settings.json,{words}}} docs/",
             f"rm -rf {{.git,{words}}} x",
         ))
@@ -273,7 +275,9 @@ class Arrivals(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(rows(
             "passes", "isolate", "agent",
-            "rm -f many/*", "rm -rf many/* .aaa/*", "rsync -a --exclude=.git/ src/ docs/", "rsync -a --exclude=/.git src/ docs/", "cp many/* docs/", "rsync -a --exclude .git src/ docs/", "cp -R src/.claude docs/",
+            "rm -f many/*", "rm -rf many/* .aaa/*", "rsync -a --exclude=.git/ src/ docs/", "rsync -a --exclude=/.git src/ docs/",
+            "rsync -a --exclude='.git*' src/ docs/", "rsync -a --filter=':- .gitignore' --exclude=.git src/ docs/",
+            "rsync -a --exclude=.git --include='*.md' src/ docs/", "cp many/* docs/", "rsync -a --exclude .git src/ docs/", "cp -R src/.claude docs/",
         ))
 
 
