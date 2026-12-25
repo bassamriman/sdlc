@@ -3,8 +3,6 @@ name: diagram
 description: Generate design diagrams from code or a plan - entity-relationship, sequence, flow or state - as Mermaid, and optionally publish a private artifact page. Use when a design needs a picture, for flows with several actors, or when asked for an entity or sequence diagram.
 argument-hint: "[er|sequence|flow|state|modules] [subject or path] [--keep] [--show]"
 allowed-tools: Read, Grep, Glob, Write, Bash(python3:*), Bash(open:*)
-model: sonnet
-effort: low
 ---
 1. Read the code or plan for `$ARGUMENTS`; draw only what the code shows. Mark inferred parts with a `%% inferred` comment.
 2. **No type given: draw every kind the subject has, in one file.** Entities (`er`) when models or a schema are involved; a `sequence` of the main request flow, with its failure paths, whenever there is an endpoint, job or call path; `state` when a status or lifecycle exists. Never stop at one kind when the subject has several. Types: `er` for models and relations, `sequence` for request flows with their failure and retry paths, `flow` for control flow, `state` for lifecycles, `modules` for the current module map: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/archdiff.py" --repo <path> [--depth N] --print` (depth 0 is one node per file, for flat packages), then annotate layers and boundaries.

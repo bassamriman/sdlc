@@ -4,8 +4,6 @@ description: "/sdlc:fleet init <fleet.json> | status | run | launch <agent> - mu
 argument-hint: "<init <fleet.json> | status | run | launch <agent>>"
 disable-model-invocation: true
 allowed-tools: Read, Write, Bash(python3:*), Bash(git:*), Bash(claude:*), Bash(cd:*)
-model: sonnet
-effort: low
 ---
 Script: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py"`. Definition format and an example: `${CLAUDE_PLUGIN_ROOT}/skills/fleet/references/fleet.md`.
 

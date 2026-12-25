@@ -3,8 +3,6 @@ name: review
 description: Fan-out review of a diff - independent reviewer agents per lens (standards, architecture, p99, database, tests and operability, security, and for front-end diffs web performance, layout stability, SEO and accessibility), local lenses sliced by directory on big diffs, every finding adversarially refuted before anything is fixed; collapses to one fast reviewer while a timebox runs. Use from wrap, before a PR, or when a diff is too big for one read.
 argument-hint: "[range or files] [--lenses standards,arch,p99,db,tests,security,webperf,cls,seo,a11y] [--broad] [--no-refute] [--no-sweep] [--full]"
 allowed-tools: Read, Grep, Glob, Bash(git:*), Bash(python3:*), Agent
-model: opus
-effort: medium
 ---
 Range: `$ARGUMENTS` if given, else `git diff <base_sha from .sdlc/state.json>`, else `git diff HEAD`. Lenses default to three layers: code (standards, tests), system (arch, p99, db, security; db only when the diff touches models, migrations, queries or transactions) and delivered experience (webperf, cls, seo, a11y), on only when `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/frontend.py"` lists files or cannot compare the base; `--lenses` narrows.
 
