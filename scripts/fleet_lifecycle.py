@@ -15,7 +15,7 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, remove_workspace, save_branch
+from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_unheld, remove_workspace, save_branch
 from fleet_sessions import alive, listed_sessions, listing_or_none, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
@@ -59,7 +59,10 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
     merge), or each file the branch changed is byte-identical on the base (squash merge). Anything unproven is not landed."""
     if not git_out(repo, "rev-parse", "--verify", "-q", base):
         return False
-    if not any(line.startswith("+") for line in git_out(repo, "cherry", base, branch).splitlines()):
+    answered, cherry, _ = git_try(repo, "cherry", base, branch)
+    if not answered:
+        return False
+    if not any(line.startswith("+") for line in cherry.splitlines()):
         return True
     point = git_out(repo, "merge-base", base, branch)
     listed = git_out(repo, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", point, branch) if point else ""
@@ -67,28 +70,41 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
     return bool(files) and subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "diff", "--quiet", base, branch, "--", *files]).returncode == 0
 
 
-def unpushed(repo: Path, base: str | None = None) -> list[str]:
-    """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
-    branches whose work already landed on origin/<base> through a squash or rebase merge. A git that cannot answer counts as work."""
+def at_risk(repo: Path, base: str | None) -> tuple[list[str], list[str], list[str]]:
+    """(why git could not answer, stashes, uncommitted files and commits on no remote branch). After one question goes
+    unanswered no more are asked: the answer is already "keep"."""
     unknown: list[str] = []
 
     def ask(*args: str) -> list[str]:
+        if unknown:
+            return []
         answered, out, error = git_try(repo, *args)
         if not answered:
             unknown.append(f"git could not answer in {repo}: {error}")
         return out.splitlines() if answered else []
 
-    lost = ask("status", "--porcelain")
+    top = ask("rev-parse", "--show-toplevel")
+    if top and not os.path.samefile(top[0], repo):  # a folder that lost its .git is answered by the repository around it
+        unknown.append(f"git could not answer in {repo}: it answers for {top[0]}")
+    lost, stashes = ask("status", "--porcelain"), []
     if is_worktree(repo):  # the store's other branches are other agents' work, and they stay in the store either way
         branches = ["HEAD"]
     else:
         branches = ask("for-each-ref", "--format=%(refname:short)", "refs/heads")
-        lost += ask("stash", "list")  # it goes with a full clone; a worktree's stash is the store's and outlives the folder
+        stashes = ask("stash", "list")  # it goes with a full clone; a worktree's stash is the store's and outlives the folder
     for branch in branches:
         commits = ask("log", "--oneline", branch, "--not", "--remotes")
         if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
             lost += commits
-    return list(dict.fromkeys(unknown + lost))
+    return unknown, stashes, lost
+
+
+def unpushed(repo: Path, base: str | None = None) -> list[str]:
+    """Local commits or changes that would be lost with the clone: uncommitted files, stashes and commits on no remote branch,
+    minus branches whose work already landed on origin/<base> through a squash or rebase merge. A git that cannot answer
+    counts as work."""
+    unknown, stashes, lost = at_risk(repo, base)
+    return list(dict.fromkeys([*unknown, *stashes, *lost]))
 
 
 def retire_plan(root: Path, agent: dict, args: list[str], listing: list[dict] | None = None) -> dict:
@@ -158,14 +174,15 @@ def retire(root: Path, args: list[str]) -> int:
     return 0
 
 
-def backup_work(repo: Path, name: str, also: str | None = None) -> str | None:
-    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep.
-    NotSaved when that cannot be confirmed. Stashes are not work here: a reset keeps the clone, and they stay in it."""
-    lost = [line for line in unpushed(repo) if not line.startswith("stash@{")]
+def backup_work(repo: Path, name: str, also: str) -> str | None:
+    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep. NotSaved
+    when that cannot be confirmed, or the agent branch `also` holds more. Stashes stay in the clone a reset keeps."""
+    unknown, _, lost = at_risk(repo, None)
+    if unknown:
+        raise NotSaved(unknown[0])
     if not lost:
+        refuse_unheld(repo, also, "HEAD")
         return None
-    if lost[0].startswith("git could not answer"):
-        raise NotSaved(lost[0])
     branch = f"backup/{name}-{time.strftime('%Y%m%d-%H%M%S')}"
     save_branch(repo, branch, f"backup of {name} before fleet reset", also)
     return branch

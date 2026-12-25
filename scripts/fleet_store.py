@@ -124,7 +124,10 @@ def remove_workspace(repo: Path) -> None:
         store = Path(common).parent
         done = run_git(store, "worktree", "remove", "--force", str(repo))  # no time limit: a cut removal leaves half a tree
         if done.returncode != 0:
-            raise NotRemoved(f"git refused to remove the worktree: {(done.stderr.strip().splitlines() or ['no reason'])[0]}")
+            why = f"git refused to remove the worktree: {(done.stderr.strip().splitlines() or ['no reason'])[0]}"
+            if run_git(repo, "rev-parse", "--git-dir").returncode != 0:
+                why += "; it is partly removed and no longer registered, so look at it and remove it by hand"
+            raise NotRemoved(why)
         run_git(store, "worktree", "prune")
         return
     if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief
@@ -135,10 +138,21 @@ class NotSaved(Exception):
     """A workspace's work could not be put on a backup branch; the message says why."""
 
 
-def save_branch(repo: Path, branch: str, message: str, also: str | None) -> None:
+def refuse_unheld(repo: Path, branch: str, holder: str) -> None:
+    """NotSaved when `branch` exists and has commits that neither `holder` nor a remote holds, or git cannot say."""
+    if run_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode != 0:
+        return
+    answered, commits, error = git_try(repo, "log", "--oneline", f"refs/heads/{branch}", "--not", holder, "--remotes")
+    if not answered:
+        raise NotSaved(error)
+    if commits:
+        raise NotSaved(f"{branch} has commits the backup would not hold")
+
+
+def save_branch(repo: Path, branch: str, message: str, also: str) -> None:
     """Put HEAD and the working tree (but .sdlc) on a new local branch, then point HEAD at it. It is built with a throwaway
-    index, so a failure leaves HEAD, index and branches as they were. NotSaved also when the branch `also` has commits that
-    neither the new branch nor a remote holds."""
+    index, so a failure leaves HEAD, the index and the existing branches as they were. NotSaved also when the branch `also`
+    has commits that neither the new branch nor a remote holds."""
 
     def ask(*args: str, index: str | None = None) -> str:
         env = {**os.environ, "GIT_INDEX_FILE": index} if index else None
@@ -147,7 +161,10 @@ def save_branch(repo: Path, branch: str, message: str, also: str | None) -> None
             raise NotSaved((done.stderr.strip().splitlines() or [f"git {args[0]} failed"])[0])
         return done.stdout.strip()
 
+    if Path(ask("rev-parse", "--path-format=absolute", "--git-path", "index.lock")).exists():
+        raise NotSaved("index.lock exists: another git process, or one that was stopped, holds the index")
     head = ask("rev-parse", "--verify", "HEAD")
+    was_on = run_git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip()
     with tempfile.TemporaryDirectory() as scratch:
         index, mine = f"{scratch}/index", Path(ask("rev-parse", "--path-format=absolute", "--git-path", "index"))
         if mine.is_file():
@@ -159,11 +176,13 @@ def save_branch(repo: Path, branch: str, message: str, also: str | None) -> None
     parents = ["-p", head, *(["-p", merging] if merging else [])]
     same = tree == ask("rev-parse", f"{head}^{{tree}}") and not merging
     commit = head if same else ask("commit-tree", tree, *parents, "-m", message)
-    if also and run_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{also}").returncode == 0 \
-            and ask("log", "--oneline", f"refs/heads/{also}", "--not", commit, "--remotes"):
-        raise NotSaved(f"{also} has commits the backup would not hold")
+    refuse_unheld(repo, also, commit)
     ask("update-ref", f"refs/heads/{branch}", commit, "")
     if ask("rev-parse", "--verify", f"refs/heads/{branch}") != commit:
         raise NotSaved(f"{branch} does not hold the backup")
     ask("symbolic-ref", "HEAD", f"refs/heads/{branch}")
-    ask("reset", "-q")
+    try:
+        ask("reset", "-q")
+    except NotSaved:
+        run_git(repo, *(["symbolic-ref", "HEAD", was_on] if was_on else ["update-ref", "--no-deref", "HEAD", head]))
+        raise

@@ -20,6 +20,8 @@ from test_store_reap import (
 )
 from test_store_worktree import Hermetic, clone_of, git, make_fleet
 
+import fleet_store
+
 
 def lose_store(root: Path) -> None:
     """Every worktree's .git file now points at a store that no longer exists."""
@@ -116,6 +118,14 @@ class NeverFallsBackToDeleting(Hermetic):
         with fleetpatch.patch("unpushed", return_value=[]):  # the store went after the work was checked
             self.assertIn("its store cannot be found", self.reaped_with(root)["kept"][0]["why"])
 
+    def test_a_kept_folder_is_kept_again_on_the_next_pass_with_an_ignored_symlink(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        (clone_of(root, "a") / ".env").symlink_to("src.py")
+        lock(root, "a")
+        for _ in range(2):
+            self.assertIn("git refused", self.reaped_with(root)["kept"][0]["why"])
+
     def test_retire_keeps_the_folder_says_why_and_does_not_mark_the_agent_retired(self) -> None:
         root = make_fleet(names=("a",))
         save_done(clone_of(root, "a"))
@@ -133,6 +143,57 @@ def unlisted():
     """`claude agents` gives no answer, and the real `claude` is never run."""
     with fleetpatch.patch("listing_or_none", return_value=None), fleetpatch.patch("listed_sessions", return_value=[]):
         yield
+
+
+class GitAnswersForAnotherFolder(Hermetic):
+    def test_a_folder_that_lost_its_git_inside_another_repository_is_kept(self) -> None:
+        root = make_fleet(names=("a",), workspace="clone")
+        a = clone_of(root, "a")
+        git(root, "init", "-q")
+        (root / ".git" / "info" / "exclude").write_text("*\n")  # the enclosing repository has nothing to say about the folder
+        shutil.rmtree(a / ".git")
+        self.assertIn("git could not answer", " ".join(fleet.unpushed(a, "main")))
+        self.assertEqual(retire_delete(root)["clone"], "kept")
+        self.assertTrue(a.exists())
+
+    def test_a_workspace_reached_through_a_link_is_still_itself(self) -> None:
+        root = make_fleet(names=("a",))
+        link = root.parent / "linked"
+        link.symlink_to(clone_of(root, "a"))
+        self.assertEqual(fleet.unpushed(link, "main"), [])
+
+
+class OneGitCommandDoesNotAnswer(Hermetic):
+    def test_each_command_unpushed_asks_is_unknown_when_it_alone_fails(self) -> None:
+        root = make_fleet(names=("a",), workspace="clone")
+        real = fleet_store.git_try
+        for command in ("status", "for-each-ref", "stash", "log"):
+            def fails(repo: Path, *args: str, command: str = command) -> tuple[bool, str, str]:
+                return (False, "", "boom") if args[0] == command else real(repo, *args)
+
+            with self.subTest(command), fleetpatch.patch("git_try", side_effect=fails):
+                self.assertIn("boom", fleet.unpushed(clone_of(root, "a"), "main")[0])
+
+    def test_a_cherry_that_fails_does_not_read_as_landed(self) -> None:
+        root = make_fleet(names=("a",), workspace="clone")
+        a, real = clone_of(root, "a"), fleet_store.git_try
+        (a / "w.py").write_text("w")
+        git(a, "add", "-A")
+        git(a, "commit", "-qm", "unpushed")
+
+        def fails(repo: Path, *args: str) -> tuple[bool, str, str]:
+            return (False, "", "boom") if args[0] == "cherry" else real(repo, *args)
+
+        with fleetpatch.patch("git_try", side_effect=fails):
+            self.assertFalse(fleet.landed_on(a, "feat-a", "origin/main"))
+            self.assertIn("unpushed", " ".join(fleet.unpushed(a, "main")))
+
+    def test_a_git_that_hangs_or_is_missing_keeps_the_folder(self) -> None:
+        root = make_fleet(names=("a",))
+        a = clone_of(root, "a")
+        for error in (subprocess.TimeoutExpired("git", 60), OSError("no git")):
+            with unittest.mock.patch.object(fleet_store.subprocess, "run", side_effect=error):
+                self.assertIn("git could not answer", fleet.unpushed(a, "main")[0])
 
 
 class ListingDoesNotAnswer(Hermetic):
@@ -167,8 +228,8 @@ class RetireDeleteClone(Hermetic):
         root, out = make_fleet(names=("a",)), io.StringIO()
         save_done(clone_of(root, "a"))
         with fleetpatch.patch("listing_or_none", return_value=listing), fleetpatch.patch("listed_sessions", return_value=listing or []), \
-                fleetpatch.patch("session_id", return_value="0" * 36), fleetpatch.patch("stop_and_wait", return_value=stopped), \
-                contextlib.redirect_stdout(out):
+                fleetpatch.patch("session_id", return_value="0" * 36), \
+                fleetpatch.patch("stop_and_wait", return_value=stopped) as self.stop, contextlib.redirect_stdout(out):
             code = fleet.retire(root, ["a", "--delete-clone", "--run", *flags])
         return root, code, out.getvalue()
 
@@ -177,6 +238,15 @@ class RetireDeleteClone(Hermetic):
             root, code, out = self.retire(*flags, listing=None)
             self.assertEqual((code, fleet.retired(root), clone_of(root, "a").exists()), (2, set(), True), flags)
             self.assertIn("could not be listed", out)
+            self.stop.assert_not_called()
+
+    def test_a_plain_retire_still_retires_when_the_process_does_not_stop(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        with fleetpatch.patch("listed_sessions", return_value=[]), fleetpatch.patch("session_id", return_value="0" * 36), \
+                fleetpatch.patch("stop_and_wait", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fleet.retire(root, ["a", "--run"]), 0)
+        self.assertEqual(fleet.retired(root), {"a"})
 
     def test_a_process_that_did_not_stop_keeps_the_folder(self) -> None:
         root, code, out = self.retire(listing=[], stopped=False)
@@ -189,7 +259,14 @@ class RetireDeleteClone(Hermetic):
 
 
 class ResetSavesFirst(Hermetic):
-    def reset(self, root: Path) -> tuple[list[str], str | None]:
+    def setUp(self) -> None:
+        super().setUp()
+        who = {f"GIT_{role}_{part}": "t@t" for role in ("AUTHOR", "COMMITTER") for part in ("NAME", "EMAIL")}
+        patched = unittest.mock.patch.dict(os.environ, who)  # the backup is a real commit, whatever this machine configures
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def reset(self, root: Path, *, stopped: bool = True, broken: str = "") -> tuple[list[str], str | None]:
         """reset agent `a`, which has a session; returns the order of stop, backup and remove, and why it was refused."""
         events, real, fleet_spec = [], subprocess.run, fleet.load_fleet(root)
 
@@ -197,13 +274,15 @@ class ResetSavesFirst(Hermetic):
             if command[0] == "claude":
                 events.append("remove" if command[1] == "rm" else command[1])
                 return subprocess.CompletedProcess(command, 0, "", "")
+            if broken and command[3:] == broken.split():
+                return subprocess.CompletedProcess(command, 128, "", "fatal: broken")
             if "update-ref" in command:
                 events.append("backup")
             return real(command, *args, **kwargs)
 
         with fleetpatch.patch("listing_or_none", return_value=[]), fleetpatch.patch("listed_sessions", return_value=[]), \
                 fleetpatch.patch("session_id", return_value="0" * 36), \
-                fleetpatch.patch("stop_and_wait", side_effect=lambda *a: events.append("stop") or True), \
+                fleetpatch.patch("stop_and_wait", side_effect=lambda *a: events.append("stop") or stopped), \
                 unittest.mock.patch.object(subprocess, "run", side_effect=run):
             try:
                 fleet.reset_run(root, fleet_spec["agents"][0], fleet_spec)
@@ -230,6 +309,7 @@ class ResetSavesFirst(Hermetic):
         events, why = self.reset(root)
         self.assertEqual(events, ["stop"])
         self.assertIn("nothing was reset", str(why))
+        self.assertRegex(str(why), "(?i)permission|unable|insufficient")  # git's own error, not a later refusal
         self.assertEqual((git(a, "status", "--porcelain"), git(a, "branch", "--show-current")), before)
         self.assertTrue((a / ".sdlc" / "context.md").is_file())
 
@@ -250,7 +330,7 @@ class ResetSavesFirst(Hermetic):
         tip = git(a, "rev-parse", "feat-a")
         events, why = self.reset(root)
         self.assertEqual((events, git(a, "rev-parse", "feat-a")), (["stop"], tip))
-        self.assertIn("nothing was reset", str(why))
+        self.assertIn("feat-a has commits the backup would not hold", str(why))
 
     def test_a_workspace_whose_store_is_gone_is_left_alone(self) -> None:
         root, a = self.working()
@@ -259,6 +339,53 @@ class ResetSavesFirst(Hermetic):
         self.assertEqual(events, ["stop"])
         self.assertIn("git could not answer", str(why))
         self.assertTrue((a / ".sdlc" / "context.md").is_file() and (a / "new.py").is_file())
+
+    def test_a_session_that_does_not_stop_resets_nothing(self) -> None:
+        root, a = self.working()
+        events, why = self.reset(root, stopped=False)
+        self.assertEqual(events, ["stop"])
+        self.assertIn("did not stop", str(why))
+        self.assertTrue((a / ".sdlc" / "context.md").is_file() and (a / "new.py").is_file())
+
+    def test_a_locked_index_leaves_head_on_the_agent_branch(self) -> None:
+        root, a = self.working()
+        lock_file = Path(git(a, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"))
+        lock_file.write_text("")
+        events, why = self.reset(root)
+        self.assertEqual((events, git(a, "branch", "--show-current")), (["stop"], "feat-a"))
+        self.assertIn("nothing was reset", str(why))
+        self.assertTrue((a / "new.py").is_file() and (a / ".sdlc" / "context.md").is_file())
+
+    def test_a_failure_after_head_moved_puts_head_back(self) -> None:
+        root, a = self.working()
+        events, why = self.reset(root, broken="reset -q")
+        self.assertEqual((events, git(a, "branch", "--show-current")), (["stop", "backup"], "feat-a"))
+        self.assertIn("nothing was reset", str(why))
+
+    def test_commits_on_the_agent_branch_refuse_even_with_nothing_to_back_up(self) -> None:
+        root = make_fleet(names=("a",))
+        a = clone_of(root, "a")
+        save_done(a)
+        git(a, "commit", "-q", "--allow-empty", "-m", "only on feat-a")
+        git(a, "switch", "-q", "--detach", "HEAD~1")
+        tip = git(a, "rev-parse", "feat-a")
+        events, why = self.reset(root)
+        self.assertEqual((events, git(a, "rev-parse", "feat-a")), (["stop"], tip))
+        self.assertIn("feat-a has commits", str(why))
+
+    def test_the_backup_of_a_merge_in_progress_keeps_both_parents(self) -> None:
+        root, a = self.working()
+        git(a, "stash", "-u")
+        git(a, "switch", "-q", "-c", "side")
+        (a / "side.py").write_text("s")
+        git(a, "add", "side.py")
+        git(a, "commit", "-qm", "side work")
+        git(a, "switch", "-q", "feat-a")
+        git(a, "merge", "-q", "--no-ff", "--no-commit", "side")
+        merged = git(a, "rev-parse", "side")
+        self.assertEqual(self.reset(root)[1], None)
+        backup = git(a, "branch", "--list", "backup/a-*", "--format=%(refname:short)")
+        self.assertEqual(git(a, "rev-parse", f"{backup}^2"), merged)
 
     def test_an_agent_with_nothing_to_keep_resets_as_before(self) -> None:
         root = make_fleet(names=("a",))

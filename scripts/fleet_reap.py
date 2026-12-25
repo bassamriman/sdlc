@@ -98,7 +98,7 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
         if act:
             try:
                 remove(root, agent)
-            except NotRemoved as e:
+            except (NotRemoved, OSError, shutil.Error) as e:  # one workspace that cannot go must not end the pass
                 kept.append({"agent": agent["name"], "why": str(e)})
                 continue
             log_freed(root, agent["name"], size, "worktree")

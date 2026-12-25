@@ -6,7 +6,9 @@ Rule: a deletion may become less likely, never more likely. Unknown means keep, 
 
 `fleet_store.git_try` returns whether git succeeded, its output and the first line of its error (60 s limit; a timeout or
 OSError is a failure). `unpushed` asks `status`, `for-each-ref` and `log` through it; a failure adds
-`git could not answer in <repo>: <error>` first in the list, so every caller that keeps work on a non-empty list keeps it.
+`git could not answer in <repo>: <error>` first in the list, so every caller that keeps work on a non-empty list keeps it,
+and no further question is asked. An answer for another folder is no answer: when `rev-parse --show-toplevel` is not the folder
+itself (a lost `.git` inside another repository), the folder is kept. `cherry` goes through it too: a failed one must not read as "landed".
 `landed_on` keeps `git_out`: its `rev-parse --verify -q`, `merge-base` and `diff --quiet` exit non-zero in normal use.
 
 ## Stashes
@@ -48,7 +50,8 @@ like a duplicate. A failed listing is empty and prunes nothing.
 
 `reset` stops the session, backs the work up, and only then runs `claude rm` and clears `.sdlc`. `save_branch` builds the
 backup commit with a throwaway index and checks the new branch, and that the agent branch has nothing the backup lacks; any
-failure says `nothing was reset` with git's error and leaves files, HEAD, index, branches and session as they were.
+failure says `nothing was reset` with git's error and leaves files, HEAD, index, existing branches and session as they were.
+A held `index.lock` is refused before anything is written, and the agent branch is checked even with nothing to back up.
 Stashes are not backed up: the clone stays, and so do they.
 
 ```mermaid
@@ -67,3 +70,31 @@ sequenceDiagram
         R->>R: remove .sdlc
     end
 ```
+
+## Every deletion, what it asks, and what a missing answer does
+
+| Deletes | Where | Asks first | No answer |
+|---|---|---|---|
+| done agent's worktree folder | `fleet_reap.remove` | session listing, saved `done`, not busy or waiting, no unread, PR merged, `unpushed`, `cleanup` gate | listing, merge or git: kept and said |
+| shared installs and caches | `fleet_reap.drop_shared` | every agent done (all), or no lockfile asks for it (unused), `cleanup` gate | listing: kept |
+| clone folder, and the agent folder if only the brief is left | `retire --delete-clone` | listing, saved `done`, unread, busy (unless `--force`), `unpushed`, the process stopped | listing: exit 2; git or stop: kept |
+| ignored rebuildable folders of a retired clone | `retire`, `prune` | `git ls-files`: nothing tracked or unignored inside | git: kept. Sessions are not asked |
+| session, `.sdlc`, the agent branch's position | `reset` | listing, one live copy, the process stopped, a confirmed backup | each: nothing is reset |
+| old clone after conversion | `migrate` | listing, stopped, no hooks, submodules, stash or `unpushed` | listing or git: not converted |
+| half-made worktree of a failed conversion | `migrate` | made by this run; the old clone is put back | not applicable |
+| stray copies and finished sessions | `prune` (`claude rm`) | listing, the real session listed, idle; finished also saved `done` and no unread | listing: nothing pruned |
+| job record of a retitled session | `rename` (`claude rm`) | listing, not busy, the process stopped | listing: nothing removed |
+| a fork made by a resume | `fleet_sessions.resume_with` | its id from the resume's own output | no id: nothing removed |
+| leftovers of a failed `worktree add` | `fleet_store.clone` | the folder did not exist before | not applicable |
+| the new store's default branch | `fleet_store.ensure_store` | store just cloned | not applicable |
+| replaced or unused dependency installs | `fleet_deps` | a complete new copy; `deps` skips busy agents | **listing: nobody reads as busy (not covered)** |
+| merged local and remote branch | `/sdlc:pr done` | PR state `MERGED`, `branch_delete` gate | not merged or unknown: stop |
+| nothing | `sweep` | lists only; `unpushed` | git: not listed |
+
+Known and deferred to a later round:
+- `deps --run` takes the busy agents from `listed_sessions()` (`fleet.py`), so a failed listing reads nobody as busy.
+- `retire --delete-clone` run by the agent on itself removes the folder before its own session has stopped.
+
+Also seen, not changed:
+- `retire --delete-clone --force` asks `unpushed` before it stops a busy session, not again after.
+- `reset` does not read the exit codes of `fetch` and `switch` before it clears `.sdlc`; the work is on the backup by then.

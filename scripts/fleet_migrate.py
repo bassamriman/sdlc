@@ -84,6 +84,8 @@ def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
         if source.is_dir() and not source.is_symlink():
             shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
         else:
+            if source.is_symlink() and target.is_symlink():
+                target.unlink()  # a kept workspace is archived again on the next pass
             shutil.copy2(source, target, follow_symlinks=False)
 
 
