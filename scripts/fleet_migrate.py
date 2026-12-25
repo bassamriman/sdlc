@@ -72,6 +72,19 @@ def take_excludes(store: Path, repo: Path) -> None:
     theirs.write_text("\n".join(have + added) + "\n")
 
 
+def clear_links(old: Path, new: Path, rel: Path) -> None:
+    """Archiving again writes here, never through a link an earlier pass left: unlink each link at, above or under new/rel
+    that the copy would write to."""
+    for part in [*reversed(list(rel.parents)[:-1]), rel]:
+        if (new / part).is_symlink():
+            (new / part).unlink()
+    if (old / rel).is_dir() and not (old / rel).is_symlink():
+        for link in [p for p in (new / rel).rglob("*") if p.is_symlink()]:
+            source = old / link.relative_to(new)
+            if source.exists() or source.is_symlink():
+                link.unlink()
+
+
 def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
     """Ignored files a checkout cannot bring back (env files, saved state), skipping what is rebuilt."""
     listed = run_git(old, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout.split("\0")
@@ -80,12 +93,9 @@ def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
         source, target = old / rel, new / rel
         if set(Path(rel).parts) & set(skip) or not source.exists() and not source.is_symlink():
             continue
+        clear_links(old, new, Path(rel))
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            target.unlink()  # archived again: write here, never through an earlier pass's link
         if source.is_dir() and not source.is_symlink():
-            for link in [p for p in target.rglob("*") if p.is_symlink() and (source / p.relative_to(target)).is_symlink()]:
-                link.unlink()  # copytree cannot write over a link from an earlier pass
             shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
         else:
             shutil.copy2(source, target, follow_symlinks=False)

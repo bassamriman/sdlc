@@ -71,6 +71,12 @@ sequenceDiagram
     end
 ```
 
+## Archiving again
+
+A kept workspace is archived again on the next pass. `clear_links` first unlinks every link in the archive that the copy
+would write to (the path itself, a parent, or an entry below it), so nothing outside the archive is written through an
+earlier pass's link. A pass that cannot archive keeps the workspace and says why.
+
 ## Every deletion, what it asks, and what a missing answer does
 
 | Deletes | Where | Asks first | No answer |

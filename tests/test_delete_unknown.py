@@ -225,6 +225,28 @@ class ArchivingAgain(Hermetic):
         self.assertFalse((archive / ".env").is_symlink())
 
 
+class ArchivingOverNestedLinks(Hermetic):
+    def test_a_link_that_became_a_file_folder_or_parent_is_never_written_through(self) -> None:
+        root = make_fleet(names=("a",))
+        a, archive, outside = clone_of(root, "a"), root.parent / "archive", root.parent / "outside"
+        (a / ".env" / "folder").mkdir(parents=True)
+        (a / ".env" / "folder" / "new").write_text("n")
+        (a / ".env" / "file").write_text("now a file")
+        outside.mkdir()
+        (outside / "file").write_text("untouched")
+        (archive / ".env").mkdir(parents=True)
+        (archive / ".env" / "file").symlink_to(outside / "file")
+        (archive / ".env" / "folder").symlink_to(outside)
+        fleet_migrate.carry(a, archive, skip=set())
+        self.assertEqual(((outside / "file").read_text(), (outside / "new").exists()), ("untouched", False))
+        self.assertEqual((archive / ".env" / "folder" / "new").read_text(), "n")
+
+        shutil.rmtree(archive / ".env")
+        (archive / ".env").symlink_to(outside)
+        fleet_migrate.clear_links(a, archive, Path(".env/file"))  # a linked parent is cleared too
+        self.assertFalse((archive / ".env").is_symlink())
+
+
 class ListingDoesNotAnswer(Hermetic):
     def test_the_reaper_removes_nothing_not_even_shared_installs(self) -> None:
         root = make_fleet(names=("a",))
