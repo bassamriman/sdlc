@@ -22,6 +22,7 @@ import state as st
 LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "cls", "total-blocking-time": "tbt_ms"}
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
 TIMEOUT_S = 300
+NOT_STARTED = (126, 127)  # the shell could not execute the command
 OUTPUT_LIMIT = 2_000_000  # of a step's output, kept in memory and in its log
 KEPT_LAST, KEPT_CHARS = 3, 300  # of the cut middle, each pattern keeps its first matching line and its last three
 CUT = "bytes cut here"  # what a clipped output says of itself
@@ -269,7 +270,7 @@ def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
     if stack.get("budgets") and CUT in out.stdout:  # a row may be among what was cut
         failures.append(f"the output was over {OUTPUT_LIMIT} bytes and was cut, so no budget can be judged: print less")
     if ran is not None:
-        ran["perf"] = "fail" if failures else "pass"
+        ran["perf"] = "missing" if out.returncode in NOT_STARTED else "fail" if failures else "pass"
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
     if failures:
         print("\n".join((out.stdout + out.stderr).strip().splitlines()[-12:] + failures))

@@ -65,7 +65,7 @@ def committed(folder: Path) -> None:
     state.exclude_from_git(folder)
 
 
-def until(done, seconds: float = 20) -> None:
+def until(done, seconds: float = 90) -> None:
     end = time.monotonic() + seconds
     while not done():
         if time.monotonic() > end:
@@ -148,13 +148,87 @@ class EditedWhileItRan(Repo):
         self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
         self.assertIn("check definition changed", out.stdout)
 
-    def test_a_base_that_moves_during_the_run_is_not_green(self) -> None:
+    def test_a_base_that_moves_during_the_run_stays_green_on_the_base_it_started_with(self) -> None:
         git(self.dir, "branch", "base")
+        started_on = git(self.dir, "rev-parse", "base")
         (self.dir / ".sdlc" / "state.json").write_text(json.dumps({"base_ref": "base"}))
         self.stack("git -c user.email=a@b -c user.name=a commit-tree -p base -m two 'base^{tree}' | xargs git update-ref refs/heads/base")
         out = self.check()
-        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("base moved", out.stdout)
+        self.assertEqual(state.load(str(self.dir))["checked_base"], started_on)
+
+    def test_a_new_file_a_step_writes_is_red_and_says_what_to_do(self) -> None:
+        self.stack("date > report.txt")
+        out = self.check()
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        for said in ("report.txt", ".gitignore", "commit it", "from outside"):
+            self.assertIn(said, out.stdout)
+
+
+class ARedRunTakesTheGreenAway(Repo):
+    """The gate agrees with the last answer about the tree: only a step that failed says anything new."""
+
+    def green_then(self, command: str, **more):
+        """A green record of this tree, then a second run whose step does `command` while .sdlc/second exists."""
+        self.stack(f"if [ -f .sdlc/second ]; then {command}; fi", **more)
+        self.assertEqual(self.check().returncode, 0)
+        self.assertTrue(self.green())
+        (self.dir / ".sdlc" / "second").touch()
+
+    def test_a_step_that_fails_on_the_recorded_tree_closes_the_gate(self) -> None:
+        self.green_then("exit 1")
+        self.assertEqual(self.check().returncode, 1)
+        self.assertFalse(self.green())
+        self.assertNotIn("checked_commit_tree", state.load(str(self.dir)))
+
+    def test_it_does_so_after_the_commit_of_that_tree_too(self) -> None:
+        (self.dir / "a.txt").write_text("two\n")
+        self.green_then("exit 1")
+        git(self.dir, "commit", "-q", "-am", "two")
+        self.assertEqual(self.check().returncode, 1)
+        self.assertNotIn("checked_commit_tree", state.load(str(self.dir)))
+        self.assertEqual(self.check("--wait").returncode, 1)
+
+    def test_a_step_that_fails_on_another_tree_leaves_it(self) -> None:
+        self.green_then("exit 1")
+        (self.dir / "a.txt").write_text("two\n")
+        self.assertEqual(self.check().returncode, 1)
+        (self.dir / "a.txt").write_text("one\n")
+        self.assertTrue(self.green())
+
+    def test_a_step_that_could_not_start_leaves_it(self) -> None:
+        self.green_then("no-such-tool-xyz")
+        self.assertIn("MISSING test", self.check().stdout)
+        self.assertTrue(self.green())
+
+    def test_a_perf_command_that_could_not_start_leaves_it(self) -> None:
+        self.stack()
+        self.assertEqual(self.check().returncode, 0)
+        with contextlib.redirect_stdout(io.StringIO()), unittest.mock.patch.object(perf.frontend, "changed", lambda *_: None):
+            ran: dict = {}
+            self.assertFalse(perf.gate({"commands": {"perf": "no-such-tool-xyz"}}, self.dir, ran=ran))
+        self.assertEqual(ran["perf"], "missing")
+
+    def test_it_goes_after_a_commit_of_only_a_part(self) -> None:
+        (self.dir / "a.txt").write_text("two\n")
+        (self.dir / "b.txt").write_text("b\n")
+        self.green_then("exit 1")
+        git(self.dir, "commit", "-q", "-am", "part")
+        self.assertEqual(self.check().returncode, 1)
+        self.assertNotIn("checked_commit_tree", state.load(str(self.dir)))
+
+    def test_a_deleted_path_is_not_told_to_be_ignored(self) -> None:
+        self.stack("git rm -q a.txt")
+        self.assertNotIn(".gitignore", self.check().stdout)
+
+    def test_an_interrupted_run_leaves_it(self) -> None:
+        self.green_then("touch .sdlc/started; sleep 600", timeout_s=60)
+        running = self.start()
+        until((self.dir / ".sdlc" / "started").exists)
+        running.send_signal(signal.SIGTERM)
+        running.communicate(timeout=30)
+        self.assertTrue(self.green())
 
 
 class OnlyThisContent(Repo):

@@ -23,7 +23,6 @@ import state as st
 
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
-NOT_STARTED = (126, 127)  # the shell could not execute the command
 TIMEOUT_S = 1800  # a step's limit when the definition has no timeout_s
 LIGHT = ("lint", "format")  # steps quick enough to run beside another check
 WAIT_REPEAT_S = 60
@@ -68,7 +67,7 @@ def measure(command: str, cwd, pattern: str | None = None, timeout: float = TIME
         return "fail", f"{tail}\n{why}".lstrip(), None
     if out.returncode == 0:
         return "pass", tail, None
-    if out.returncode in NOT_STARTED:
+    if out.returncode in perf.NOT_STARTED:
         return "missing", tail, None
     count = None if NOT_RUN.search(text) else findings(text, pattern)  # findings quote source, so with a count the text does not say what started
     return ("missing" if count is None and MISSING_TOOL.search(text[-600:]) else "fail"), tail, count
@@ -124,8 +123,8 @@ def moved(before: tuple, root) -> list[str]:
     why = []
     if isinstance(current, str) or st.fingerprint(current) != definition:
         why.append(f"the check definition changed ({st.definition_file(root).name})")
-    if st.base_tip(st.load(str(root)), str(root)) != base:
-        why.append("the base moved")
+    if st.base_tip(st.load(str(root)), str(root)) != base:  # another worktree's merge or fetch moves it: the merge gate asks
+        print("note: the base moved while the check ran; the record names the base it started with")
     if after != tree:
         names = st.differing(str(root), tree, after)
         shown = names[:NAMED]
@@ -135,10 +134,14 @@ def moved(before: tuple, root) -> list[str]:
         why.append(f"the tree changed while the check ran: {said}{more}")
         if tracked - {""}:
             why.append("A step that writes a tracked file (a snapshot, a formatter): keep what it wrote, run the check again, commit it with your change.")
+        if any(name not in tracked and after[1].get(name, "gone") != "gone" for name in shown):
+            why.append("A new file that git neither tracks nor ignores: add it to .gitignore, or commit it when it belongs to the project.")
+        why.append("It may also have been an edit from outside the check: then run the check again.")
     return why
 
 
-def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 0.0, unmoved: Callable[[], list[str]] | None = None) -> dict | None:
+def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 0.0, unmoved: Callable[[], list[str]] | None = None,
+               failed: Callable[[], None] | None = None) -> dict | None:
     """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran. Given
     `perf_ran`, the perf gate follows a green sequence and its verdict goes there. The run leaves one row, red or not."""
     verdicts: dict = {}
@@ -156,6 +159,8 @@ def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 
             print("NOT GREEN, nothing was recorded: " + "\n".join(changed))
             passed = False
         green = passed  # only now: an interrupted gate leaves a red row
+        if failed and "fail" in (*verdicts.values(), *(perf_ran or {}).values()):  # a step ran and said no; MISSING says nothing
+            failed()
     finally:
         events.check(str(root), {"definition": definition_hash(stack), "steps": {**verdicts, **(perf_ran or {})}, "green": green,
                                  "tested": tested(verdicts), "seconds": seconds, "waited": round(waited, 2),
@@ -479,7 +484,13 @@ def gate(root, stack: dict, ran: dict) -> int:
             committed.append(st.commit_tree(str(root)))  # only a passing run pays for it, and the compare covers it
             return moved(before, root)
 
-        verdicts = run_checks(stack, root, perf_ran, waited, unmoved)
+        def failed() -> None:
+            try:
+                st.forget_green(before[0], str(root))
+            except st.RecordError as exc:
+                print(f"the earlier green record of this tree was not removed, run the check again: {exc}")
+
+        verdicts = run_checks(stack, root, perf_ran, waited, unmoved, failed)
     if verdicts is not None:
         try:
             st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed[-1]))

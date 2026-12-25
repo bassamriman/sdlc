@@ -8,6 +8,7 @@ flowchart LR
   steps --> after["after the last: tree, definition, base tip"]
   after -->|same| record[record what was taken before]
   after -->|differs| red["NOT GREEN, name what changed, record nothing"]
+  steps -->|a step fails| gone["a green record of this tree is removed"]
 ```
 
 - The tree is HEAD's tree id plus every path that differs from it (both names of a rename), each as a link target, or exec
@@ -15,7 +16,13 @@ flowchart LR
   another commit, and another content on a clean tree does not.
 - When git cannot say what the tree is, nothing is judged by it: the check is not green and the commit gate refuses.
 - What a step writes and git ignores is not part of the tree. A step that rewrites a tracked file turns its run red; the
-  next run writes the same bytes and is green.
+  next run writes the same bytes and is green. A new file that git neither tracks nor ignores turns it red too, and the
+  message says to ignore or commit it.
+- A base that moves during the run does not turn it red: in a fleet every merge and fetch moves it. The record names the
+  base the steps started with, and the merge gate asks for a new check.
+- A run in which a step fails removes a green record of that tree, so the gate agrees with the last answer. A run that
+  was interrupted, could not start a step or got no slot removes nothing. The tree meant is the one the run started on:
+  an edit from outside that makes a step fail costs one new check.
 - The commit gate asks before HEAD moves, so it usually finds HEAD's commit and tree noted by the last check and starts
   one git process, as before. Measured: 0.6 ms more at the median. Two cases cost more: each changed or untracked nested
   repository takes one more `git status` (before, its content was not looked at), and a hash taken after HEAD moved since

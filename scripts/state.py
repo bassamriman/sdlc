@@ -491,6 +491,20 @@ def mark_checked(cwd: str | None = None, *, definition: str, steps: dict, seen: 
     update(lambda s: {**s, **attested}, cwd)
 
 
+def forget_green(taken: tuple[str, dict[str, str]], cwd: str | None = None) -> None:
+    """A step failed on this tree: a green record of it, as checked or as what committing all of it gives, no longer stands."""
+    if "checked_hash" not in load(cwd):
+        return  # nothing recorded: a red run pays for no commit tree
+    name, committed = hash_of(taken), commit_tree(cwd)
+
+    def without(state: dict) -> dict:
+        if state.get("checked_hash") != name and (not committed or state.get("checked_commit_tree") != committed):
+            return state
+        return {key: value for key, value in state.items() if key not in RECORDS or not key.startswith("checked_")}
+
+    update(without, cwd)
+
+
 def base_tip(state: dict, cwd: str | None = None) -> str | None:
     """The commit the recorded base ref points at now, so a check is bound to the base it ran against."""
     ref = state.get("base_ref")
