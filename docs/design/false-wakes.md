@@ -30,3 +30,19 @@ flowchart LR
   O -->|yes| L[stalls.log and desktop]
   O -->|no| T[stalls.log and desktop] --> B[orchestrator inbox]
 ```
+
+## Item 5: a step nobody watches respects the cleanup gate
+`orchestrate` runs `prune` for real only on a real step with `gates.cleanup` at `auto`, as `reap` already does; otherwise
+`prune` gets `run=False` and the step reports `would_prune`. `fleet.py prune --done --run`, typed by a person, is unchanged.
+
+## Pitfalls
+| Hazard | Where | State |
+|---|---|---|
+| dependency prompt to an agent with no dependency | `scripts/fleet_waves.py` `wake_reasons` | fixed, verified |
+| a wake with nothing to do asks for a save | `scripts/fleet_delivery.py` `ending` | fixed, verified |
+| looking marks mail read or records the base | `scripts/fleet_waves.py` `orchestrate`, `base_moved` | fixed, verified |
+| owner notices dropped as own messages | `scripts/fleet_watch.py` `tell_owner` | fixed, verified |
+| sessions removed against the gate | `scripts/fleet_waves.py` `orchestrate` | fixed, verified |
+| other wake texts still ask for a save (`ring`, `fanout`, `order_rebase`, manual wake) | `scripts/fleet_wakes.py`, `fleet_waves.py`, `fleet_manual.py` | deferred: outside the listed places |
+| `one_each` stops an idle duplicate session whatever the gate | `scripts/fleet_single.py` | deferred: outside these items |
+| measured effect (prompts, notices delivered) | running fleets | not checked: needs watchers on the new code |

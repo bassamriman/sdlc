@@ -167,7 +167,8 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
         log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
-    pruned = prune(root, finished=False, run=run)  # stray copies only: finished sessions stay listed until `prune --done`
+    gated = run and gates.parse(gates.encode(fleet))["cleanup"] == "auto"  # nobody watches a step: unless auto, it only reports
+    pruned = prune(root, finished=False, run=gated)  # stray copies only: finished sessions stay listed until `prune --done`
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}

@@ -47,6 +47,14 @@ class MergeDependencies(unittest.TestCase):
     def test_a_blocked_agent_without_merge_dependencies_gets_no_reason(self) -> None:
         self.assertEqual(self.reasons(two_agents(web_needs_api=False)), [])
 
+    def test_ten_steps_of_a_fleet_without_dependencies_send_no_dependency_prompt(self) -> None:
+        root = two_agents(web_needs_api=False)
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now", return_value=False) as woke:
+            for _ in range(10):
+                fleet.wake_waiting(root, fleet.waves(root), run=True)
+        said = [r["text"] for r in bus.all_messages(root)] + [c.args[2] for c in woke.call_args_list]
+        self.assertEqual([t for t in said if "dependencies landed" in t or "may land" in t], [])
+
     def test_a_landed_dependency_gives_one_reason_that_is_posted_once(self) -> None:
         root = two_agents(web_needs_api=True)
         found = self.reasons(root)
@@ -209,6 +217,27 @@ class OwnerNotices(unittest.TestCase):
         self.assertNotIn("to auto", said)
         self.assertIn("Only the owner can grant trust", said)
         self.assertIn("fleet.py trust --run", said)
+
+
+class Pruning(unittest.TestCase):
+    """A step nobody watches removes a session only when the cleanup gate says it may."""
+
+    def step(self, gates: dict) -> tuple[list, dict]:
+        root = make_root(gates)
+        with fleetpatch.patch("waves", return_value={"ready": [], "running": [], "done": []}), fleetpatch.patch("base_sha", return_value=None), \
+                fleetpatch.patch("prune_victims", return_value=["aaaaaaaa"]), fleetpatch.patch("sync"), fleetpatch.patch("one_each"), \
+                fleetpatch.patch("start_watch"), fleetpatch.patch("log_merges"), \
+                unittest.mock.patch.object(fleet.subprocess, "run", return_value=unittest.mock.Mock(returncode=0, stdout="", stderr="")) as ran:
+            result = fleet.orchestrate(root, run=True)
+        return [c.args[0] for c in ran.call_args_list if list(c.args[0][:2]) in (["claude", "stop"], ["claude", "rm"])], result
+
+    def test_an_ask_gate_stops_nothing_and_reports_what_it_would_remove(self) -> None:
+        ran, result = self.step({"cleanup": "ask"})
+        self.assertEqual((ran, result.get("would_prune")), ([], ["aaaaaaaa"]))
+
+    def test_an_auto_gate_removes_the_stray_session(self) -> None:
+        ran, result = self.step({"cleanup": "auto"})
+        self.assertEqual((ran, result.get("pruned")), ([["claude", "stop", "aaaaaaaa"], ["claude", "rm", "aaaaaaaa"]], ["aaaaaaaa"]))
 
 
 if __name__ == "__main__":
