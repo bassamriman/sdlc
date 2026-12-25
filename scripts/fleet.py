@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
-each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status | waves |
-launch <agent|orchestrator> [--run] | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | standing [status|once|run|plist] | sync."""
+each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status [--owner] | waves |
+launch <agent|orchestrator> [--run] | relaunch <agent> [--run] | reset <agent> [--run] | rename <agent|orchestrator> [--run] |
+retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | land <PR url> | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json
@@ -48,6 +49,7 @@ from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
 from fleet_migrate import migrate  # noqa: F401
 from fleet_reap import occupied, reap, sweep  # noqa: F401
+from fleet_land import land
 from fleet_view import (  # noqa: F401
     agent_row, agents_table, ide, session_label, snapshot, status_report, view, wait_for_change,
 )
@@ -93,7 +95,40 @@ STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
            "migrate": lambda root, args, run: migrate(root, run=run), "deps": lambda root, args, run: sync_deps(root, run=run, busy=busy_agents(root))}
 
 
+VERBS = frozenset({"init", "status", "waves", "launch", "relaunch", "reset", "rename", "retire", "watch", "ide", "up", "fanout",
+                   "fanout-wake", "wake", "pause", "resume", "agents", "view", "trust", "prune", "orchestrate", "du", "cleanup", "sweep",
+                   "migrate", "deps", "land", "standing", "sync"})
+
+
+def relaunch_verb(root: Path, args: list[str]) -> int:
+    named = [a for a in args if a != "--run"]
+    if len(named) != 1 or (named != ["orchestrator"] and not known_agent(root, named)):
+        print("usage: fleet.py relaunch <agent> [--run]")
+        return 2
+    if "--run" not in args:
+        print(f"would launch {named[0]} again, as `fleet.py launch {named[0]} --run` does; add --run")
+        return 0
+    return relaunch(root, named[0])
+
+
+def owner_status(root: Path) -> int:
+    try:
+        import fleet_status  # the owner's page is another module's; imported only here, so its absence stops nothing else
+    except ModuleNotFoundError as missing:
+        if missing.name != "fleet_status":
+            raise
+        print("status --owner needs scripts/fleet_status.py, which this plugin does not have yet", file=sys.stderr)
+        return 2
+    fleet_status.write(root)
+    print((root / "orchestrator" / "status.md").read_text(), end="")
+    return 0
+
+
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:
+    if cmd == "status" and "--owner" in args:
+        return owner_status(root)
+    if cmd == "relaunch":
+        return relaunch_verb(root, args)
     if cmd == "standing":
         return fleet_standing.cli(root, args)
     if cmd == "watch":
@@ -124,6 +159,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
         return launch(root, args)
     if cmd == "wake":
         return wake(root, args)
+    if cmd == "land":
+        return land(root, args)
     print(json.dumps(report(root, cmd, args), indent=2))
     return 0
 
@@ -149,8 +186,17 @@ def epic_name(args: list[str]) -> str | None:
     return next((a for a in args if not a.startswith("--")), None)
 
 
+def usage(cmd: str) -> int:
+    """Every verb, on standard error for a word that is none of them."""
+    out = sys.stdout if cmd in ("-h", "--help") else sys.stderr
+    print(f"usage: fleet.py {(__doc__ or '').split('CLI:', 1)[-1].strip()}", file=out)
+    return 0 if out is sys.stdout else 2
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
+    if cmd not in VERBS:
+        return usage(cmd)
     if cmd == "init":
         if not args or args[0] in ("-h", "--help") or args[0].startswith("--"):
             print("usage: fleet.py init <fleet.json> [--root <dir>]")
