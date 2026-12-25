@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import subprocess
 import sys
 import unittest
 import unittest.mock
@@ -227,6 +228,148 @@ class Merged(unittest.TestCase):
         ledger(root, 1)
         with unittest.mock.patch.dict(sys.modules, {"merges": None}):
             self.assertEqual(merged(root), "the list of merges is not available yet")
+
+
+def agents(root: Path, *names: str) -> None:
+    spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
+    spec["agents"] = [{"name": n, "repo": f"git@github.com:o/{n}.git", "branch": "f"} for n in names]
+    (root / ".sdlc" / "fleet.json").write_text(json.dumps(spec))
+
+
+def who(root: Path) -> str:
+    return section(build(root), "Who does what")
+
+
+class Agents(unittest.TestCase):
+    def test_saved_status_link_and_the_time_it_was_saved(self) -> None:
+        root = make_root()
+        saved(root, "pr-open", at=1_700_000_000)
+        (clone_dir(root) / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/api/pull/7"}))
+        text = who(root)
+        self.assertIn(f"api: saved pr-open · https://github.com/o/api/pull/7 · saved {stamp(1_700_000_000)}", text)
+
+    def test_a_listed_merge_shows_as_merged(self) -> None:
+        root = make_root()
+        saved(root, "pr-open")
+        (clone_dir(root) / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/api/pull/1"}))
+        ledger(root, 1)
+        self.assertIn("api: merged · https://github.com/o/api/pull/1", who(root))
+
+    def test_done_agents_share_one_line_and_the_unsaved_say_unknown(self) -> None:
+        root = make_root()
+        agents(root, "api", "web", "docs")
+        saved(root, "done")
+        saved(root, "done", name="web")
+        self.assertEqual(who(root).splitlines(), ["- docs: saved in-progress · no PR · saved unknown", "- done: api, web"])
+
+    def test_a_cleaned_away_agent_is_done(self) -> None:
+        root = make_root()
+        put(root, "reaped.json", {"api": {"pr": None}})
+        self.assertEqual(who(root), "- done: api")
+
+    def test_a_free_text_status_and_a_link_that_is_not_one_are_not_quoted(self) -> None:
+        root = make_root()
+        saved(root, "waiting for marker-text")
+        (clone_dir(root) / "state.json").write_text(json.dumps({"pr_url": "marker-url"}))
+        text = who(root)
+        self.assertNotIn("marker", text)
+        self.assertIn("api: saved unknown · no PR", text)
+
+    def test_one_unreadable_agent_leaves_the_others(self) -> None:
+        root = make_root()
+        agents(root, "api", "web")
+        (clone_dir(root) / "state.json").write_text("{broken")
+        text = who(root)
+        self.assertIn("api: could not be read", text)
+        self.assertIn("web: saved in-progress", text)
+
+
+def health(root: Path, *, free_gb: float = 1000, drifted: str | None = None) -> str:
+    with unittest.mock.patch("fleet_disk.free_bytes", return_value=int(free_gb * 1024 ** 3)), unittest.mock.patch("drift.line", return_value=drifted):
+        return section(build(root), "Health")
+
+
+def watching(root: Path) -> None:
+    put(root, "watch.pid", str(os.getpid()))
+
+
+class Health(unittest.TestCase):
+    def test_all_well(self) -> None:
+        root = make_root()
+        watching(root)
+        self.assertEqual(health(root), "No problem seen.")
+
+    def test_a_dead_watcher(self) -> None:
+        root = make_root()
+        put(root, "watch.pid", "999999999")
+        self.assertIn("the watcher is not running: fleet.py up --run", health(root))
+
+    def test_a_plugin_behind_its_origin(self) -> None:
+        root = make_root()
+        watching(root)
+        self.assertIn("sdlc plugin is 2 commits behind", health(root, drifted="sdlc plugin is 2 commits behind its origin: pull"))
+
+    def test_little_disk_is_said_without_using_up_the_watchers_alarm(self) -> None:
+        root = make_root()
+        watching(root)
+        spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
+        (root / ".sdlc" / "fleet.json").write_text(json.dumps({**spec, "limits": {"free_gb": 10}}))
+        self.assertIn("disk", health(root, free_gb=14))
+        self.assertEqual(health(root, free_gb=16), "No problem seen.")
+        self.assertFalse((root / ORCH / "disk.warned").exists())
+
+
+def fleet_of_twenty() -> Path:
+    root = make_root()
+    names = [f"agent-{n:02d}" for n in range(20)]
+    agents(root, *names)
+    for name in names:
+        saved(root, "blocked:push", name=name)
+    put(root, "watch.pid", "999999999")
+    put(root, "launch.refused", "launch refused: no room")
+    ledger(root, 30)
+    return root
+
+
+class Safety(unittest.TestCase):
+    def test_no_network_command_and_one_session_listing(self) -> None:
+        root = fleet_of_twenty()
+        saved(root, "pr-open", name="agent-00")
+        (clone_dir(root, "agent-00") / "state.json").write_text(json.dumps({"pr_url": "https://github.com/o/a/pull/1"}))
+        ran = subprocess.run
+
+        def local_only(command, *args, **kwargs):
+            words = command.split() if isinstance(command, str) else [str(c) for c in command]
+            if Path(words[0]).name != "git" or {"fetch", "pull", "push", "ls-remote", "clone"} & set(words):
+                raise AssertionError(f"not a local command: {words[:3]}")
+            return ran(command, *args, **kwargs)
+
+        refuse = AssertionError("a socket was opened")
+        with unittest.mock.patch.object(subprocess, "run", side_effect=local_only), unittest.mock.patch("socket.socket.connect", side_effect=refuse), \
+                unittest.mock.patch.object(fleet_status, "listing_or_none", return_value=[]) as listing:
+            self.assertTrue(fleet_status.write(root))
+        self.assertEqual(listing.call_count, 1)
+        self.assertNotIn("could not", (root / ORCH / "status.md").read_text())
+
+    def test_no_message_is_marked_read(self) -> None:
+        root = make_root()
+        bus.send((root, "api"), ORCH, "one")
+        bus.send((root, ORCH), "api", "two")
+        before = bus.unread_count(root, ORCH), bus.unread_count(root, "api")
+        build(root)
+        self.assertEqual((bus.unread_count(root, ORCH), bus.unread_count(root, "api")), before)
+
+    def test_twenty_agents_fit_in_sixty_lines(self) -> None:
+        page = build(fleet_of_twenty())
+        self.assertLessEqual(len(page.splitlines()), 60, page)
+
+    def test_no_message_and_no_saved_context_text_reaches_the_page(self) -> None:
+        root = make_root()
+        bus.send((root, "api"), ORCH, "MARKER in a message")
+        (clone_dir(root) / "context.md").write_text("**Status**: MARKER\n**PR**: MARKER\n**Next**: MARKER\n## Decisions\nMARKER\n")
+        build(root, [row(root, name="sdlc/epic/api", waitingFor="MARKER", title="MARKER")])
+        written = (root / ORCH / "status.md").read_text() + (root / ORCH / "status.json").read_text()
+        self.assertNotIn("marker", written.lower())  # a saved status is read lower-cased
 
 
 if __name__ == "__main__":

@@ -26,6 +26,28 @@ Oldest first, one command or question per line, at most twelve.
 - A row's `state` is known from documentation only: any other value adds no line and removes none.
 - A failed listing says `sessions could not be listed`; an unreadable source says so and the others stay.
 
+## Who does what
+The **saved** status, read from disk (`fleet_state.agent_saved`), with the link the pull request hook saved for that
+agent and the time the agent last saved. Asking GitHub what is true now would be a network call, so
+`fleet_core.read_status` is not used; a link that `merges.recent` lists reads `merged`. Done agents share one line.
+
+## Health
+Only what is true now: a watcher in `watch.pid` that is not alive; a plugin checkout behind its origin
+(`drift.line`, local refs, no fetch); free disk under 1.5 times the launch floor (`fleet_disk.free_bytes` and `limit`,
+never `warning`, which uses up the watcher's alarm).
+
+## Cost and safety
+One write makes no network, `gh`, login or model call, lists sessions once and reads no bus message. The page shows
+names, states, counts, times and links: a status outside the known words reads `unknown`, a link that is not a pull
+request URL is dropped, and the reason inside a stall key is never shown. It fits 60 lines for 20 agents.
+
+| Pitfall | Where | State |
+|---|---|---|
+| free-text saved status quoted on the page | `fleet_status.py:shown_status` | fixed, verified |
+| `read_status` calling `gh` on every write | `fleet_status.py:agent_lines` | fixed, verified |
+| one unreadable agent or source hiding the rest | `fleet_status.py:agent_lines`, `waiting_lines` | fixed, verified |
+| a session's `state` meaning something else than documented | `fleet_status.py:session_items` | deferred: untested on a real machine |
+
 ## Merged in the last 24 hours
 From `merges.recent` (the ledger on disk), ten lines then `and N more`. With no ledger the section says the list is
 not available, so that it never reads as "nothing merged".
