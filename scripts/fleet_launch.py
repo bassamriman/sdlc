@@ -15,7 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from fleet_single import BUSY, record_started, refuse_second, step
+from fleet_single import BUSY, record_started, refuse_second, start, step
 from fleet_deps import provide_all
 from fleet_disk import refusal
 from fleet_core import _load, agent_env, checked, deps, held, load_fleet, reaped_file, read_status, refuse_held, repo_dir, shared_dir
@@ -273,7 +273,7 @@ def start_one(root: Path, name: str, command: str) -> int:
         if running := refuse_second(root, name):
             print(running)
             return 4
-        code = subprocess.run(command, shell=True).returncode
+        code = start(root, name, command)
         if code == 0:
             record_started(root, name)
         return code

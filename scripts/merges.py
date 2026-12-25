@@ -69,7 +69,7 @@ def sources(root: Path) -> list[Source]:
             slug = SLUG.search(git(repo, "config", "--get", f"remote.{remote_of(repo)}.url") or "")
             same = slug.group(1).lower() if slug else key
             if same in found:
-                found[same].agents.update(branches)
+                found[same] = found[same]._replace(agents={**branches, **found[same].agents})
             else:
                 found[same] = Source(key, repo, fleet.get("base", "main"), fleet["name"], branches)
     return list(found.values())
@@ -191,7 +191,7 @@ def visit(book: dict, source: Source) -> None:
             note(book, first_look, pr)
         book["tips"][source.key] = tip
         book["named"][source.key] = True
-    elif noted and fetched(source):
+    elif noted and tip != noted and fetched(source):
         from_git(book, source, f"{noted}..{tip}")
 
 

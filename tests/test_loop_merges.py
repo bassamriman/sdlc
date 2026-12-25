@@ -196,6 +196,17 @@ class OneRepositoryTwiceTests(Fleet):
         self.assertEqual((self.sweep(), len(self.rows())), (0, 1))
 
 
+class UnnamedLedgerTests(Fleet):
+    def test_an_unmoved_tip_whose_gh_fails_fetches_nothing(self) -> None:
+        self.sweep([])
+        book = self.ledger()
+        del book["named"]
+        merges.ledger(self.root).write_text(json.dumps(book))
+        with unittest.mock.patch.object(merges, "fetched") as fetch:
+            self.sweep(None)
+        fetch.assert_not_called()
+
+
 class SweepEdgeTests(Fleet):
     def test_a_pr_from_another_host_is_skipped_and_the_rest_are_written(self) -> None:
         self.sweep([{**pr(1), "url": "https://git.example.test/o/r/pull/1"}, pr(2)])

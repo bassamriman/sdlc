@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import json
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from fleet_sessions import listed_sessions, session_state
 STEP_WAIT = 30  # seconds a step, a start or a wake waits for another one before it gives up
 LAUNCH_GRACE = 300  # seconds a started session may take to be listed
 BUSY = "another step is running in this fleet"
+LAUNCH_LIMIT = 120
 HELD_LIMIT = 60  # seconds for one command run while the lock is held
 OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
 holding: set = set()  # fleets whose lock this process holds: a step calls the functions that take it
@@ -54,17 +57,45 @@ def step(root: Path, wait: float | None = None):
             holding.discard(root)
 
 
-
-
 def held_step(root: Path) -> dict:
     return {"epic": load_fleet(root)["name"], "step_held": f"{BUSY}; nothing was started and nobody was woken", "launched_now": [], "woken": [],
             "messages": bus.pending(root, bus.ORCHESTRATOR), "next": "end your turn; the running step does the work"}
 
 
-def bounded(command: list) -> None:
-    """A command run while the lock is held: it gets a time limit, and one that hits it is given up."""
-    with contextlib.suppress(subprocess.TimeoutExpired):
+def start(root: Path, name: str, command: str) -> int:
+    """Run a launch and return its exit code. One that timed out may have started its session: it is counted as started."""
+    try:
+        return subprocess.run(command, shell=True, check=False, timeout=LAUNCH_LIMIT).returncode
+    except subprocess.TimeoutExpired:
+        record_started(root, name)
+        print(f"{name}: the launch did not answer in {LAUNCH_LIMIT} s; it may have started", file=sys.stderr)
+        return 1
+
+
+def bounded(command: list) -> bool:
+    """A command run while the lock is held: it gets a time limit. False when it hit it and was given up."""
+    try:
         subprocess.run(command, capture_output=True, check=False, timeout=HELD_LIMIT)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def alone(refused: str):
+    """For a fleet.py verb that stops a session and starts it later: with --run, the lock is held from before the first stop
+    to the last start, and a held lock refuses with nothing changed."""
+    def wrap(verb):
+        @functools.wraps(verb)
+        def run(root: Path, args: list[str]) -> int:
+            if "--run" not in args:
+                return verb(root, args)
+            with step(root) as mine:
+                if mine:
+                    return verb(root, args)
+            print(f"{BUSY}; {refused}")
+            return 5
+        return run
+    return wrap
 
 
 def locked(handle) -> bool:
@@ -94,8 +125,15 @@ def just_started(root: Path, name: str, listing: list[dict]) -> bool:
     """Started by this fleet a moment ago and not in the list yet: it counts as live, for a bounded time."""
     at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
     wanted = fleet_sessions.session_name(root, name)
+    since = (at - LAUNCH_LIMIT - 30) * 1000  # rows of sessions long ended stay listed; a row's start is in milliseconds
     return (time.time() - at < LAUNCH_GRACE and name in _load(launched_file(root), [])  # reset takes it off that list
-            and not any(r.get("name") == wanted for r in listing))
+            and not any(r.get("name") == wanted and (r.get("startedAt") or 0) >= since for r in listing))
+
+
+def unlisted(root: Path, name: str) -> bool:
+    """Just started and not listed yet: nothing may resume an earlier session of this agent meanwhile."""
+    stamped = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
+    return time.time() - stamped < LAUNCH_GRACE and just_started(root, name, listed_sessions())
 
 
 def record_running(root: Path, name: str) -> None:

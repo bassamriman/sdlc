@@ -81,7 +81,8 @@ def merged_lines(page: Page) -> list[str]:
 
 
 LONGEST_REASON = 100
-MARKUP = re.compile(r"https?://\S+|[`<>\[\]()|]")
+MARKUP = re.compile(r"[`<>\[\]()|]")
+LINK = re.compile(r"\S*(?:\w:/+|www\.)\S*", re.IGNORECASE)  # applied after MARKUP, which could otherwise piece one together
 WHOM = r"(?:\b(?:wait(?:s|ing)? (?:on|for)|needs?|ask(?:ed|ing)?|blocked (?:on|by)|pending|until)\b[^.;]{0,30}?\b(%s)\b|\b(%s)\b[^.;]{0,20}?\b(?:must|has to|needs to|to decide|to approve)\b)"
 
 
@@ -89,9 +90,10 @@ def saved_reason(context: Path) -> str:
     """The first line of why an agent saved itself blocked: the rest of its status line, a Reason line, else its first open
     question; "" when it saved none."""
     lines = context.read_text(errors="replace").splitlines() if context.exists() else []
-    for pattern in (r"\*\*Status\*\*:\s*blocked\b[\s:,(\u2013\u2014-]*(.+)", r"\*\*(?:Reason|Blocked)\*\*:\s*(.+)"):
-        if found := next(filter(None, (re.match(pattern, line, re.IGNORECASE) for line in lines)), None):
-            return found.group(1).strip()
+    for pattern in (r"\*\*Status\*\*:\s*blocked\b[\s:,(\u2013\u2014-]*(?![\s:,(\u2013\u2014-])(.*)", r"\*\*(?:Reason|Blocked)\*\*:(.*)"):
+        said = (found.group(1).strip() for line in lines if (found := re.match(pattern, line, re.IGNORECASE)))
+        if reason := next((r for r in said if r and r not in gates.ACTIONS), ""):  # "blocked:push" names a gate, not a reason
+            return reason
     asked = iter(lines)
     if any(line.startswith("## Open questions") for line in asked):
         first = next((line for line in asked if line.strip()), "")
@@ -103,7 +105,7 @@ def saved_reason(context: Path) -> str:
 def waits_on(page: Page, name: str, reason: str) -> str | None:
     """Whom the saved text says it waits on; None when it does not say."""
     others = [a["name"] for a in page.fleet["agents"] if a["name"] != name]
-    agent = "|".join(rf"agent {re.escape(o)}" for o in others)
+    agent = "|".join(rf"agent {re.escape(o)}(?![\w-]|\.\w)" for o in others)  # web is not web-ui
     for who, words in (("the owner", "owner|human"), ("the orchestrator", "orchestrator"), (None, agent)):
         if words and (found := re.search(WHOM % (words, words), reason, re.IGNORECASE)):
             return who or (found.group(1) or found.group(2))
@@ -112,7 +114,7 @@ def waits_on(page: Page, name: str, reason: str) -> str | None:
 
 def blocked_note(page: Page, agent: dict) -> str:
     reason = saved_reason(repo_dir(page.root, agent) / ".sdlc" / "context.md")
-    said = " ".join(MARKUP.sub("", "".join(c for c in reason if c.isprintable())).split())
+    said = " ".join(LINK.sub("", MARKUP.sub("", "".join(c for c in reason if c.isprintable()))).split())
     if not said:
         return " · reason not saved"
     whom = waits_on(page, agent["name"], said)

@@ -281,6 +281,24 @@ class BlockedReason(unittest.TestCase):
         self.assertIn("saved blocked", line)
 
 
+    def test_a_link_split_by_markup_is_still_removed(self) -> None:
+        for link in ("ht`tps://evil.example/x", "h(ttps://evil.example/x", "https:/<>/evil.example/x", "www.evil.example/x", "ssh://evil.example"):
+            self.assertNotIn("evil", self.line(f"**Status**: blocked - see {link} now\n"), link)
+
+    def test_a_status_line_with_no_reason_falls_through_to_the_reason_line(self) -> None:
+        for status in ("blocked ", "blocked:", "blocked: push", "blocked - "):
+            line = self.line(f"**Status**: {status}\n**Reason**: the key is missing\n")
+            self.assertNotIn("reason: push", line, status)
+            if status != "blocked: push":
+                self.assertIn("reason: the key is missing", line, status)
+
+    def test_an_agent_whose_name_starts_another_is_not_mistaken_for_it(self) -> None:
+        root = make_root()
+        agents(root, "api", "web", "web-ui")
+        saved(root, "blocked: blocked on agent web-ui.")
+        self.assertIn("(waits on agent web-ui)", who(root))
+
+
 class Agents(unittest.TestCase):
     def test_saved_status_link_and_the_time_it_was_saved(self) -> None:
         root = make_root()

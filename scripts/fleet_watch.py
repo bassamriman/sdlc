@@ -132,8 +132,9 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     retry_owed(root)
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody
-    if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
-        stepped = watch_step(root) if now != last else {}
+    released = bool(fleet_wakes.held_back(root).get("launch")) and not fleet_wakes.gated(root, "launch")
+    if changed or owed or released or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
+        stepped = watch_step(root) if now != last or released else {}
         if stepped.get("step_held"):
             return last, True, False  # the change is looked at again: the running step may have read the fleet before it
         if now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0] and not bus.waking(root, bus.ORCHESTRATOR):  # a merge no message tells of

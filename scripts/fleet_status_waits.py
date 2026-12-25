@@ -13,7 +13,14 @@ import fleet_disk
 import fleet_wakes
 import gates
 import trust
-from fleet_core import _load, launched_file, parked, repo_dir, sessions_file
+from fleet_core import (
+    _load,
+    launched_file,
+    parked,
+    reaped_file,
+    repo_dir,
+    sessions_file,
+)
 from fleet_refusals import refusal_file
 from fleet_sessions import alive, listing_or_none, quiet_seconds, session_name
 from fleet_single import just_started, live_rows
@@ -88,7 +95,7 @@ def quiet_since(look: Look, row: dict) -> float | None:
 def not_started(look: Look, name: str) -> bool:
     """Still waiting for a session to do its first work: never launched, or launched and nothing saved yet."""
     agent = look.awake.get(name)
-    return bool(agent) and (name not in _load(launched_file(look.root), []) or not (repo_dir(look.root, agent) / ".sdlc" / "context.md").exists())
+    return bool(agent) and name not in _load(reaped_file(look.root), {}) and (name not in _load(launched_file(look.root), []) or not (repo_dir(look.root, agent) / ".sdlc" / "context.md").exists())
 
 
 def untrusted_items(look: Look) -> list[Item]:

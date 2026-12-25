@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir
-from fleet_single import BUSY, log_for_owner, step
+from fleet_single import BUSY, log_for_owner, step, unlisted
 from fleet_state import agent_saved, is_cleaned
 
 
@@ -44,7 +44,7 @@ def lock(root: Path, name: str):
             yield False
             return
         with agent_lock(root, name) as mine:
-            yield mine
+            yield mine and not unlisted(root, name)
 
 
 @contextlib.contextmanager

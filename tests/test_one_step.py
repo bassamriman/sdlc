@@ -21,6 +21,8 @@ import bus
 import fleet_single
 import fleet_status
 import fleet_status_waits
+import fleet_wakes
+import fleet_waves
 import fleetpatch
 from test_one_session import OLD, World, row
 # isort: on
@@ -80,6 +82,16 @@ def held_elsewhere(root: Path):
         proc.stdout.close()
 
 
+def end(steps: list, children: Path) -> None:
+    """Stop what the two-process test started, also when it failed early."""
+    for proc in steps:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    for pid in children.read_text().split() if children.exists() else []:
+        subprocess.run(["kill", pid], check=False, capture_output=True)
+
+
 class OneStep(unittest.TestCase):
     def test_two_processes_stepping_at_once_start_one_session(self) -> None:
         root = make_root()
@@ -91,8 +103,8 @@ class OneStep(unittest.TestCase):
         env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "STUB_STATE": str(state), "STUB_PID": str(os.getpid())}
         argv = [sys.executable, "-c", STEP, str(root), str(HERE.parent / "scripts"), str(HERE)]
         both = [subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        self.addCleanup(end, both, Path(f"{state}.child"))
         said = [p.communicate(timeout=90) for p in both]
-        self.addCleanup(lambda: [subprocess.run(["kill", pid], check=False, capture_output=True) for pid in Path(f"{state}.child").read_text().split()])
         self.assertEqual([p.returncode for p in both], [0, 0], said)
         self.assertEqual(Path(f"{state}.starts").read_text().split(), ["start"], said)
         with fleet_single.step(root, wait=0) as mine:  # the session that stays running holds nothing
@@ -161,7 +173,46 @@ class JustStarted(unittest.TestCase):
     def test_one_that_is_listed_and_gone_may_be_started_again(self) -> None:
         root = make_root()
         fleet_single.record_started(root, "api")
-        self.assertIsNone(self.refusal(root, [{**row(), "pid": None}], 5))
+        self.assertIsNone(self.refusal(root, [{**row(started=int(time.time() * 1000)), "pid": None}], 5))
+
+    def test_the_dead_row_of_an_earlier_session_does_not_end_the_wait(self) -> None:
+        root = make_root()
+        fleet_single.record_started(root, "api")
+        self.assertIn("may not be listed yet", self.refusal(root, [{**row(), "pid": None}], 5))
+
+    def test_no_wake_resumes_an_earlier_session_while_the_new_one_is_not_listed(self) -> None:
+        world = World(make_root(), [STOPPED])
+        fleet_single.record_started(world.root, "api")
+        with world.on():
+            self.assertFalse(fleet.wake_now(world.root, "api", "go"))
+        self.assertEqual(world.starts(), 0)
+
+    def test_each_start_is_recorded_before_the_next_one_runs(self) -> None:
+        root = make_root()
+        configure(root, agents=[{"name": n, "repo": f"git@github.com:o/{n}.git", "branch": "f"} for n in ("api", "web")])
+
+        def command(where, agent, spec):
+            if agent["name"] == "web":
+                raise RuntimeError("stop here")
+            return "claude --bg x"
+
+        with World(root, []).on(), fleetpatch.patch("launch_command", side_effect=command), self.assertRaises(RuntimeError):
+            fleet.launch_new(root, ["api", "web"], run=True)
+        self.assertEqual(fleet._load(fleet.launched_file(root), []), ["api"])
+
+    def test_a_hung_start_by_hand_or_by_up_is_given_up_and_counted_as_started(self) -> None:
+        def hang(command, *args, **kwargs):
+            if "claude --bg" in str(command):
+                self.assertTrue(kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired("claude", 1)
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+
+        for start in (lambda r: fleet.launch(r, ["api", "--run"]), lambda r: fleet.up(r, run=True)):
+            world = World(make_root(), [])
+            world.run = hang
+            with world.on(), fleetpatch.patch("start_watch"), fleetpatch.patch("sync"):
+                start(world.root)
+            self.assertTrue(fleet._load(fleet.launched_file(world.root), []))
 
     def test_a_reset_agent_is_not_held_by_its_old_start(self) -> None:
         root = make_root()
@@ -184,7 +235,6 @@ class JustStarted(unittest.TestCase):
             world.listing = []
             second = fleet.up(world.root, run=True)
         self.assertEqual((world.starts(), second["orchestrator"]), (1, "refused"))
-
 
 
 STOPPED = {**row(), "pid": None, "status": "idle"}
@@ -300,6 +350,60 @@ class Gates(unittest.TestCase):
         self.assertEqual(wake.call_count, 2)
 
 
+class AfterReview(unittest.TestCase):
+    def tick(self, root: Path) -> unittest.mock.MagicMock:
+        with fleetpatch.patch("listed_sessions", return_value=[]), fleetpatch.patch("retry_owed"), fleetpatch.patch("watch_step", return_value={}) as stepped, \
+                fleetpatch.patch("wake_now", return_value=False), fleetpatch.patch("watch_signature", return_value="same|a=x|unread=0"):
+            fleet.watch_tick(root, "same|a=x|unread=0", False)
+        return stepped
+
+    def test_a_held_launch_runs_once_the_gate_is_auto_again(self) -> None:
+        root = fleet_root(launch="ask")
+        fleet_wakes.hold_back(root, "launch", ["api"])
+        self.assertEqual(self.tick(root).call_count, 0)
+        set_gates(root)
+        self.assertEqual(self.tick(root).call_count, 1)
+
+    def test_a_failed_listing_holds_and_alarms_nothing_new(self) -> None:
+        root = fleet_root(wake="ask")
+        bus.send((root, "api"), bus.ORCHESTRATOR, "x")
+        fleet._store(fleet.sessions_file(root), {"orchestrator": OLD})
+        world = World(root, None)
+        with world.on(), fleetpatch.patch("log_for_owner") as alarm:
+            fleet.wake_waiting(root, fleet.waves(root), run=True)
+        self.assertEqual((alarm.call_count, fleet_wakes.held_back(root).get("wake", {})), (0, {}))
+
+    def test_a_gate_set_while_a_step_runs_stops_the_wakes_still_to_come(self) -> None:
+        root = fleet_root()
+        working(root)
+        bus.send((root, bus.ORCHESTRATOR), "api", "hello")
+        with World(root, [STOPPED]).on(), fleetpatch.patch("wake_now") as wake:
+            fleet_waves.answer(root, "api", "stopped", ["x"], "go", run=True, waiting=None)
+            set_gates(root, wake="ask")
+            fleet_waves.answer(root, "api", "stopped", ["x"], "go", run=True, waiting=None)
+        self.assertEqual(wake.call_count, 1)
+
+    def test_a_cleaned_away_agent_keeps_no_launch_note(self) -> None:
+        root = fleet_root()
+        fleet._store(fleet.launched_file(root), ["api"])
+        fleet._store(root / "orchestrator" / "reaped.json", {"api": {"pr": None}})
+        (root / "orchestrator" / "launch.refused").write_text("launch refused: no room")
+        self.assertEqual(page(root, []), "Nothing.")
+
+    def test_a_reset_whose_switch_hangs_stops_before_the_relaunch(self) -> None:
+        root = fleet_root()
+        clone_dir(root)
+
+        def run(command, *args, **kwargs):
+            if "switch" in command:
+                raise subprocess.TimeoutExpired("git", 1)
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+
+        with World(root, []).on(), unittest.mock.patch.object(fleet.subprocess, "run", side_effect=run), \
+                fleetpatch.patch("backup_work", return_value=None), self.assertRaises(SystemExit):
+            fleet.reset(root, ["api", "--run"])
+
+
 class StillTrue(unittest.TestCase):
     def notes(self, root: Path) -> None:
         (root / "orchestrator" / "untrusted.json").write_text(json.dumps([str((root / "api" / "api").resolve())]))
@@ -329,6 +433,18 @@ class Holding(unittest.TestCase):
         with held_elsewhere(root), World(root, []).on(), fleetpatch.patch("reset_run") as reset:
             self.assertNotEqual(fleet.reset(root, ["api", "--run"]), 0)
         reset.assert_not_called()
+
+    def test_a_held_lock_refuses_a_rename_with_nothing_stopped(self) -> None:
+        root = fleet_root()
+        configure(root, step_wait_seconds=0.2)
+        retitled = {**row(status="idle"), "name": "something else"}
+        fleet._store(fleet.sessions_file(root), {"api": OLD})
+        world = World(root, [retitled])
+        with held_elsewhere(root), world.on(), fleetpatch.patch("stop_and_wait") as stopped:
+            self.assertNotEqual(fleet.rename(root, ["api", "--run"]), 0)
+        stopped.assert_not_called()
+        self.assertEqual(world.ran, [])
+        self.assertIn("nothing was renamed", world.out.getvalue())
 
     def test_a_launched_agent_that_is_gone_is_started_again_by_a_later_step(self) -> None:
         root = fleet_root()

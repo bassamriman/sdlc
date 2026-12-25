@@ -17,17 +17,14 @@ from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
 from fleet_core import _load, _store, active, launched_file, load_fleet, parked, repo_dir, waves
-from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, turn  # noqa: F401
+from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, start, turn  # noqa: F401
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
-from fleet_sessions import WAKEABLE, session_state, wake_now
+from fleet_sessions import WAKEABLE, listing_or_none, session_state, wake_now
 
 
 LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
-
-
-LAUNCH_LIMIT = 120
 
 
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
@@ -59,21 +56,11 @@ def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
             print(f"{name} {untrusted}", file=sys.stderr)
         elif run and (running := refuse_second(root, name)):
             print(running, file=sys.stderr)
-        elif run and start(root, name, command):
+        elif run and not fleet_wakes.gated(root, "launch") and start(root, name, command) == 0:
+            record_started(root, name)  # now: a step that dies later must not leave a session nobody knows of
             ran.append(name)
     _store(path, sorted(set(_load(path, [])) | set(ran)))  # written even when empty; a running session was recorded above
-    for name in ran:
-        record_started(root, name)
     return ran if run else started
-
-
-def start(root: Path, name: str, command: str) -> bool:
-    """Run a launch. One that timed out may have started its session: it gets the launch grace, and is not reported."""
-    try:
-        return subprocess.run(command, shell=True, check=False, timeout=LAUNCH_LIMIT).returncode == 0
-    except subprocess.TimeoutExpired:
-        record_started(root, name)
-        return False
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -99,7 +86,7 @@ def answer(root: Path, name: str, state: str, reasons: list, text: str, *, run: 
     if not reasons or state not in WAKEABLE:
         return False
     if waiting is None:
-        return wake_now(root, name, text, keys_of(reasons)) if run else True
+        return not fleet_wakes.gated(root, "wake") and wake_now(root, name, text, keys_of(reasons)) if run else True
     if state == "stopped" or overdue(root, name):
         waiting[name] = keys_of(reasons)
     return False
@@ -127,7 +114,7 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
         state = session_state(root, bus.ORCHESTRATOR)
         if state == "stopped" or (state == "idle" and overdue(root, bus.ORCHESTRATOR)):
             waiting[bus.ORCHESTRATOR] = [key]
-    if run:
+    if run and (waiting is None or listing_or_none() is not None):  # an unreadable list says nothing about who waits
         fleet_wakes.hold_wakes(root, waiting or {})
     return woken, stalled
 
@@ -173,6 +160,8 @@ def log_merges(root: Path, done: list[str]) -> None:
 
 def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     """One orchestration step, one at a time: a second one waits, and then says it was held."""
+    if run:
+        log_merges(root, [])  # outside the lock: it may wait on GitHub, starts nothing, and has its own lock; before any prune
     with turn(root, run) as mine:
         return one_step(root, run=run, read=read) if mine else held_step(root)
 
@@ -190,8 +179,6 @@ def one_step(root: Path, *, run: bool, read: bool) -> dict:
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
-    if run:
-        log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
     may_prune = run and gates.current_of(load_fleet(root))["cleanup"] == "auto"  # read now: a gate change applies at once
@@ -280,7 +267,7 @@ def bring_up(root: Path, *, run: bool) -> dict:
         command = orchestrator_command(root, load_fleet(root))
         if run and (running := refuse_second(root, bus.ORCHESTRATOR)):
             return {"orchestrator": "refused", "reason": running}
-        if run and subprocess.run(command, shell=True, check=False).returncode == 0:
+        if run and start(root, bus.ORCHESTRATOR, command) == 0:
             record_started(root, bus.ORCHESTRATOR)
         return {"orchestrator": "launched" if run else "absent", "command": command}
     text = "Fleet: run fleet.py orchestrate --run, continue /sdlc:orchestrate."
