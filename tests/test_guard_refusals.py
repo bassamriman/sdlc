@@ -74,5 +74,102 @@ class RecordGuard(unittest.TestCase):
                 self.assertEqual(self.answer(command), "refused")
 
 
+
+FLEET = {"SDLC_AGENT_NAME": "api"}
+RECORDED = "git commit -m 'x\n\nAssumptions:\n- none\nDesign: docs/design/x.md\nPitfalls:\n- none'"
+
+
+class Repo(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.data = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.addCleanup(shutil.rmtree, self.data, True)
+        self.git("init", "-q")
+        self.commit("one")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", *args], cwd=self.dir, check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message: str) -> None:
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+
+    def run_script(self, script: str, stdin: dict | None = None, **env: str):
+        return subprocess.run([sys.executable, str(SCRIPTS / script)], cwd=self.dir, text=True, capture_output=True, check=False,
+                              input=json.dumps(stdin) if stdin else None, env={**HERMETIC, "SDLC_DATA_DIR": self.data, **env})
+
+    def guard(self, command: str, **env: str):
+        return self.run_script("guard.py", {"cwd": str(self.dir), "tool_input": {"command": command}}, **env)
+
+
+class RefusedCommit(Repo):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.dir / ".sdlc").mkdir()
+        (self.dir / ".sdlc" / "stack.json").write_text(json.dumps({"commands": {"test": "true"}, "check": ["test"]}))
+        (self.dir / "x.py").write_text("x = 1\n")
+        self.run_script("check.py")
+
+    def refused(self, command: str, **env: str) -> str:
+        out = self.guard(command, **env)
+        self.assertEqual(out.returncode, 2, out.stderr)
+        return out.stderr
+
+    def test_a_missing_design_file_does_not_say_the_tree_changed(self) -> None:
+        said = self.refused(RECORDED)
+        self.assertIn("docs/design/", said)
+        self.assertNotIn("tree changed", said)
+
+    def test_a_missing_record_and_a_stale_tree_are_both_named_record_first(self) -> None:
+        (self.dir / "x.py").write_text("x = 2\n")
+        said = self.refused("git commit -m x")
+        self.assertLess(said.index("commit lacks"), said.index("tree changed"))
+
+    def test_a_missing_diagram_is_named_with_the_record(self) -> None:
+        said = self.refused("git commit -m x", SDLC_GATES="diagram=require")
+        self.assertIn("commit lacks Assumptions:", said)
+        self.assertIn("architecture diagram", said)
+        self.assertNotIn("tree changed", said)
+
+    def test_a_fleet_session_is_not_told_to_turn_the_gate_off(self) -> None:
+        (self.dir / ".sdlc" / "stack.json").write_text("not json")
+        said = self.refused(RECORDED, **FLEET)
+        self.assertIn("could not run", said)
+        self.assertNotIn("SDLC_GATE=off", said)
+        self.assertIn("SDLC_GATE=off", self.refused(RECORDED))
+
+
+class RefusedReview(Repo):
+    def reason(self, command: str = "gh pr create") -> str:
+        out = self.guard(command, SDLC_GATES="review=require")
+        self.assertIn('"deny"', out.stdout, out.stderr)
+        return json.loads(out.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def review(self) -> None:
+        self.run_script("reviewrec.py", {"cwd": str(self.dir), "agent_type": "sdlc:reviewer"})
+
+    def test_another_branch_in_head(self) -> None:
+        self.review()
+        self.assertIn("another branch in --head", self.reason("gh pr create --head other"))
+
+    def test_a_command_that_moves_head_is_quoted(self) -> None:
+        self.review()
+        self.assertIn("`git pull`", self.reason("git pull && gh pr create"))
+        self.assertIn("`cd /`", self.reason("cd / && gh pr create"))
+
+    def test_no_review_recorded(self) -> None:
+        self.assertIn("no review is recorded", self.reason())
+
+    def test_the_review_covered_another_commit(self) -> None:
+        self.review()
+        covered = self.git("rev-parse", "HEAD")[:7]
+        self.commit("two")
+        self.assertIn(f"the review covered {covered} and HEAD is {self.git('rev-parse', 'HEAD')[:7]}", self.reason())
+
+    def test_uncommitted_changes_since_the_review(self) -> None:
+        self.review()
+        (self.dir / "late.py").write_text("x = 1\n")
+        self.assertIn("uncommitted changes since the review", self.reason())
+
 if __name__ == "__main__":
     unittest.main()

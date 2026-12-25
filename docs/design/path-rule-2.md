@@ -41,3 +41,31 @@ command that runs programs.
 ## Still refused
 Anything off the shapes: a message with other commands around it, a `python3` called through a wrapper, code with a loop or a
 function of its own, a `$(cat <<'EOF')` message that holds a `)`.
+
+## A refusal names its cause
+Only the text changes: each case that was refused still is, with the same exit code.
+
+```mermaid
+flowchart TD
+  C[git commit] --> R[missing record sections or design file]
+  R --> A[missing diagram]
+  A --> T[tree not the one the last green check saw]
+  T --> M{any problem?}
+  M -- yes --> D[one message, in this order, exit 2]
+  M -- no --> P[passes]
+```
+
+The tree line is printed only when the tree was compared and differs. A commit that lacked only its design file used to be told
+to run the check again.
+
+```mermaid
+flowchart TD
+  G[gh pr create, review required] --> H{another branch in --head?} -- yes --> H1[say so]
+  H -- no --> V{a command that moves HEAD?} -- yes --> V1[quote it]
+  V -- no --> N{a review recorded?} -- no --> N1[none recorded]
+  N -- yes --> S{for this HEAD?} -- no --> S1[review covered sha, HEAD is sha]
+  S -- yes --> U{tree as reviewed?} -- no --> U1[uncommitted changes since]
+  U -- yes --> P[passes]
+```
+
+A fleet session cannot set a variable its hooks see, so no message there tells it to set `SDLC_GATE=off`.

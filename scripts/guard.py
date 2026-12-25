@@ -115,21 +115,28 @@ def record_missing(command: str, cwd: str | None) -> list[str]:
     return missing
 
 
-def commit_blocked(command: str, cwd: str | None) -> bool:
+STALE_TREE = "sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit."
+NO_DIAGRAM = "sdlc: this epic requires an architecture diagram of the diff in every commit. Run archdiff.py, git add docs/arch/, then commit."
+FLEET_SESSION = ("SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_FLEET_ROOT")
+
+
+def bypass(how: str) -> str:
+    """A fleet session cannot set a variable of its own hooks, so it is not told to."""
+    return "" if any(os.environ.get(name) for name in FLEET_SESSION) else how
+
+
+def commit_problems(command: str, cwd: str | None) -> list[str]:
+    """Every reason to refuse this commit, in the order in which to fix them: the check runs over what the others add."""
     if not COMMIT.search(command) or gates.current()["commit"] == "off":
-        return False
+        return []
     missing = record_missing(command, cwd)
-    if missing:
-        print(f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}", file=sys.stderr)
-        return True
-    if diagram_missing(cwd):
-        print("sdlc: this epic requires an architecture diagram of the diff in every commit. Run archdiff.py, git add docs/arch/, then commit.", file=sys.stderr)
-        return True
+    found = [f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}"] if missing else []
+    found += [NO_DIAGRAM] if diagram_missing(cwd) else []
     try:
-        return not gate_open(cwd)
+        found += [] if gate_open(cwd) else [STALE_TREE]
     except Exception as exc:  # fail closed: an unreadable repo must not let a commit through
-        print(f"sdlc: commit gate could not run ({exc}); fix the repo or set SDLC_GATE=off", file=sys.stderr)
-        return True
+        found.append(f"sdlc: commit gate could not run ({exc}); fix the repo{bypass(' or set SDLC_GATE=off')}")
+    return found
 
 
 KEYS = "|".join(st.RECORDS)
@@ -373,16 +380,37 @@ def without_own_cd(command: str, cwd: str | None) -> str:
     return command[:found[0].start()] + " true " + command[found[0].end():]
 
 
-def review_missing(command: str, cwd: str | None) -> bool:
+def moving_command(command: str, cwd: str | None) -> str | None:
+    """The command on this line that moves HEAD or leaves the repository, as written."""
+    searched = PROSE.sub(r"\1''", without_own_cd(command, cwd))
+    found = MOVES_HEAD.search(searched)
+    return re.split(r"[;&|)\n]", searched[found.start():].lstrip(";&|( \t\n"), maxsplit=1)[0].strip() if found else None
+
+
+def unreviewed(cwd: str | None) -> str | None:
+    """Why the review record does not vouch for what is checked out now."""
+    state, head = st.load(cwd), st.head_sha(cwd)
+    reviewed = state.get("reviewed_head")
+    if not reviewed or not head:
+        return "no review is recorded: run /sdlc:review, then open the PR"
+    if reviewed != head:
+        return f"the review covered {reviewed[:7]} and HEAD is {head[:7]}: run /sdlc:review over the new commits, then open the PR"
+    if state.get("reviewed_tree") != st.tree_hash(cwd):
+        return "there are uncommitted changes since the review: commit or drop them, then run /sdlc:review"
+    return None
+
+
+def review_refusal(command: str, cwd: str | None) -> str | None:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
     pr = PR_ACTION.search(command)
     if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
-        return False
-    if other_head(command[pr.end():], cwd) or MOVES_HEAD.search(PROSE.sub(r"\1''", without_own_cd(command, cwd))):
-        return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
-    state, head = st.load(cwd), st.head_sha(cwd)
-    reviewed = state.get("reviewed_head")
-    return not reviewed or not head or reviewed != head or state.get("reviewed_tree") != st.tree_hash(cwd)
+        return None
+    if other_head(command[pr.end():], cwd):
+        return "gh is given another branch in --head (or arguments that cannot be read): open the PR from the reviewed branch, checked out"
+    moved = moving_command(command, cwd)
+    if moved:
+        return f"`{moved}` can move HEAD or leave the repository on the same line: run gh pr create on its own, from the reviewed branch"
+    return unreviewed(cwd)
 
 
 def behind_base(command: str, cwd: str | None) -> bool:
@@ -462,8 +490,9 @@ def _main() -> int:
     command = event.get("tool_input", {}).get("command", "")
     if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
         return 0
-    if commit_blocked(command, event.get("cwd")):
-        print("sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit.", file=sys.stderr)
+    problems = commit_problems(command, event.get("cwd"))
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
@@ -473,8 +502,9 @@ def _main() -> int:
     if os.environ.get("SDLC_AGENT_NAME") and writes_definition(command):
         decide("deny", "sdlc: sdlc.check.json and .sdlc/stack.json define the check and agents do not write them: a change goes through a PR a human merges (stack.json: /sdlc:init writes it)")
         return 0
-    if review_missing(command, event.get("cwd")):
-        decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
+    unvouched = review_refusal(command, event.get("cwd"))
+    if unvouched:
+        decide("deny", f"sdlc: this epic requires a review of the current HEAD before a PR: {unvouched}")
         return 0
     if behind_base(command, event.get("cwd")):
         decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
@@ -490,7 +520,7 @@ def main() -> int:
     try:
         return _main()
     except Exception as exc:  # a crash must block, not rely on the host's onFailure
-        print(f"sdlc: guard could not run ({exc}); set SDLC_GATE=off to bypass", file=sys.stderr)
+        print(f"sdlc: guard could not run ({exc}){bypass('; set SDLC_GATE=off to bypass')}", file=sys.stderr)
         return 2
 
 
