@@ -48,7 +48,7 @@ sequenceDiagram
   alt same commit, or no answer
     W->>W: keep running
   else new commit
-    W->>G: ancestor of @{upstream}? status clean? (30 s each)
+    W->>G: ancestor of origin/HEAD? status clean? (30 s each)
     W->>C: import fleet (60 s), only after those
     alt any answer is no, or none comes
       W->>W: keep running, one watch.log line per commit, ask again after the next tick
@@ -60,8 +60,9 @@ sequenceDiagram
 
 ### What may be restarted into
 The watcher runs outside every session's hooks, so it restarts only into a checkout that is clean (untracked files
-included) and whose commit is on, or behind, its upstream branch. No upstream means no self-reload. (Added to the brief by
-the orchestrator after review.) Still open: whoever can write the plugin's `.git` can fake the tracking ref, and files git
+included) and whose commit is on, or behind, the remote's default branch (`refs/remotes/origin/HEAD`). A missing ref means
+no self-reload, and `watch.log` says so. The tracked upstream is not enough: it is any branch someone pushed. (Added to
+the brief by the orchestrator after review.) Still open: whoever can write the plugin's `.git` can fake the tracking ref, and files git
 ignores are not looked at; the hooks already load from that folder.
 
 A new process takes `last` and `owed` from `orchestrator/watch.json` when it is under ten minutes old. If git did not answer

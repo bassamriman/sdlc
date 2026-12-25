@@ -195,8 +195,11 @@ def plugin_commit() -> str | None:
 def checkout_refusal(commit: str) -> str | None:
     """Why the watcher, which runs outside every session's hooks, must not run this checkout; None when it may. Each
     question that gets no answer refuses."""
-    if plugin_git("merge-base", "--is-ancestor", commit, "@{upstream}") is None:
-        return "it is not on its upstream branch"
+    default = "refs/remotes/origin/HEAD"  # not @{upstream}: that is any branch someone pushed
+    if plugin_git("rev-parse", "--verify", "-q", default) is None:
+        return f"{default} is missing (git remote set-head origin --auto sets it)"
+    if plugin_git("merge-base", "--is-ancestor", commit, default) is None:
+        return "it is not on the remote's default branch"
     if plugin_git("status", "--porcelain", "--untracked-files=normal") != "":
         return "the checkout has uncommitted or untracked files"
     return None

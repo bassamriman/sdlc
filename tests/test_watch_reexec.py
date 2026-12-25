@@ -136,7 +136,7 @@ def git(folder: Path, *args: str) -> None:
 
 
 class CheckoutGuard(unittest.TestCase):
-    """New code is restarted into only from a clean checkout whose commit is on its upstream branch."""
+    """New code is restarted into only from a clean checkout whose commit is on the remote's default branch."""
 
     def setUp(self) -> None:
         top = Path(tempfile.mkdtemp())
@@ -148,6 +148,7 @@ class CheckoutGuard(unittest.TestCase):
         git(self.plugin, "add", ".")
         git(self.plugin, "commit", "-qm", "one")
         git(self.plugin, "push", "-q", "-u", "origin", "HEAD")
+        git(self.plugin, "remote", "set-head", "origin", "--auto")
         patcher = unittest.mock.patch.object(fleet_watch, "SCRIPTS", self.plugin / "scripts")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -158,7 +159,7 @@ class CheckoutGuard(unittest.TestCase):
     def test_a_clean_published_commit_is_accepted(self) -> None:
         self.assertEqual(self.refused(), "")
 
-    def test_a_commit_behind_the_upstream_branch_is_accepted(self) -> None:
+    def test_a_commit_behind_the_default_branch_is_accepted(self) -> None:
         git(self.plugin, "commit", "-qm", "two", "--allow-empty")
         git(self.plugin, "push", "-q")
         git(self.plugin, "reset", "-q", "--hard", "HEAD~1")
@@ -173,13 +174,19 @@ class CheckoutGuard(unittest.TestCase):
         (self.plugin / "scripts" / "b.py").write_text("B = 1\n")
         self.assertIn("uncommitted", self.refused())
 
-    def test_no_upstream_is_refused(self) -> None:
-        git(self.plugin, "branch", "--unset-upstream")
-        self.assertIn("upstream", self.refused())
-
-    def test_a_local_commit_ahead_of_upstream_is_refused(self) -> None:
+    def test_a_pushed_feature_branch_is_refused(self) -> None:
+        git(self.plugin, "checkout", "-q", "-b", "feature")
         git(self.plugin, "commit", "-qm", "two", "--allow-empty")
-        self.assertIn("upstream", self.refused())
+        git(self.plugin, "push", "-q", "-u", "origin", "feature")
+        self.assertIn("default branch", self.refused())
+
+    def test_a_missing_default_branch_ref_is_refused(self) -> None:
+        git(self.plugin, "remote", "set-head", "origin", "--delete")
+        self.assertIn("refs/remotes/origin/HEAD is missing", self.refused())
+
+    def test_a_local_commit_ahead_of_the_default_branch_is_refused(self) -> None:
+        git(self.plugin, "commit", "-qm", "two", "--allow-empty")
+        self.assertIn("default branch", self.refused())
 
     def test_git_that_does_not_answer_refuses(self) -> None:
         commit = str(fleet_watch.plugin_commit())
