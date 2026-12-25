@@ -76,6 +76,20 @@ stateDiagram-v2
   revoked --> green: the new run passes
 ```
 
+## Verbs (`fleet.main`)
+```mermaid
+flowchart TD
+  A[fleet.py verb] --> K{a known verb?}
+  K -->|no| E[verb list on stderr, exit 2]
+  K -->|status --owner| O{fleet_status importable?}
+  O -->|no| M[say so, exit 2]
+  O -->|yes| P[write, print orchestrator/status.md]
+  K -->|relaunch agent| R{--run?}
+  R -->|no| W[say what it would do]
+  R -->|yes| L[fleet_lifecycle.relaunch]
+  K -->|other| D[dispatch]
+```
+
 ## Decisions
 - A repository is one of the fleet's when an agent's `repo`, or the origin of its `path`, is `github.com/<owner>/<repo>`; the fetch
   uses the store remote with that address.
