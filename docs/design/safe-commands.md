@@ -22,3 +22,26 @@ flowchart LR
 - A line reads the review hook only when each of its commands reads. A newline separates commands, a heredoc gives up its body
   and keeps the rest of its opening line, and what an unquoted delimiter leaves running is judged too.
 - The Python shape follows a `cd` only into an existing folder written with `./` or as an absolute path.
+
+## Git, and where a write lands
+```mermaid
+flowchart TD
+  L[command line] --> S{changes a stash that worktrees share?}
+  S -- yes --> D[deny: commit on your own branch]
+  S -- no --> F{find that deletes or runs commands, outside or on a control folder?}
+  F -- yes --> R[refuse]
+  F -- no --> N{one of the exact narrowed shapes?}
+  N -- yes --> M[judge the files the shape names]
+  N -- no --> W[follow links for each redirect and write verb]
+  W --> P{protected file, or outside the workspace?}
+  P -- yes --> R
+  P -- no --> M
+```
+- A git command that writes is judged on every repository it names (`-C`, `--git-dir`, `--work-tree`, a `cd`), on a new
+  worktree's path and on a config file outside the repository. Its reading forms stay free.
+- A write verb's files are judged where they land, so a bare name, a pattern, a `..` in the middle and a link count. A link
+  that is only removed or moved counts as itself.
+- Protected: anything in `.git`, Claude's settings and the records; a removal also covers the control folders themselves and
+  anything that holds the repository the command runs in.
+
+Still not judged: files named only through a variable nobody set, through `xargs`, or by another program's own options.

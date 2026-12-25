@@ -20,6 +20,7 @@ OPENERS = r"[({]\s*|\w+\s*\(\)\s*\{\s*|case\s+\S+\s+in\s+|[^\s()\"']*\)\s*"  # s
 AT_COMMAND = re.compile(  # where the command name starts
     rf"\s*(?:(?:{OPENERS}))*(?:(?:(?:\S*/)?(?:{WRAPPERS})(?![\w/.-])(?:\s+(?:-[ugkns]\s+\S+|-\S+|\d\S*|/\S+(?=\s+\S*git\b)))*|\w+=\S*)\s+)*")
 SEPARATOR = re.compile(r"&&|\|\||;|(?<!>)\||\n|(?<![<>&\\])&(?![>&])|\s-exec(?:dir)?\s")
+SIMPLE_END = re.compile(r"&&|\|\||;|(?<!>)\||\n|(?<![<>&\\])&(?![>&])")  # like SEPARATOR, but find's -exec stays in its command
 SHELL_CODE = re.compile(  # what follows is run by another shell
     r"[\"']?(?:\S*/)?(?:(?:ba|z|da)?sh[\"']?(?:\s+(?:-[oO]\s+\w+|-[\w-]+))*?\s+-\w*c\b|eval\b|ssh\b|(?:su|script)\b[^\n]*?\s-\w*c\b"
     r"|watch\b(?:\s+(?:-n\s+\S+|-\S+))*)")
@@ -154,10 +155,10 @@ def mask(command: str) -> str:
     return "".join(out)
 
 
-def segments(command: str) -> list[tuple[str, str]]:
+def segments(command: str, separators: re.Pattern = SEPARATOR) -> list[tuple[str, str]]:
     """(original, masked) for every simple command in the line."""
     masked, start, found = mask(command), 0, []
-    for separator in SEPARATOR.finditer(masked):
+    for separator in separators.finditer(masked):
         found.append((command[start:separator.start()], masked[start:separator.start()]))
         start = separator.end()
     found.append((command[start:], masked[start:]))

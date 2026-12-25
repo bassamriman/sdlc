@@ -192,7 +192,6 @@ class Landing(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP2)
 
-    @unittest.expectedFailure
     def test_git_and_where_a_write_lands(self) -> None:
         self.assert_table(SLICE2)
 
@@ -207,7 +206,6 @@ class SharedRepository(Hooks):
     def test_reading_the_stash_passes(self) -> None:
         self.assert_table(KEEP_STASH)
 
-    @unittest.expectedFailure
     def test_changing_the_shared_stash(self) -> None:
         self.assert_table(STASH)
 
