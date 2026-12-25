@@ -139,7 +139,7 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
             bus.send((root, OUTSIDE), bus.ORCHESTRATOR, "Fleet: a merge or a status changed outside the sessions; run fleet.py orchestrate --run.")
             unread = bus.unread_count(root, bus.ORCHESTRATOR)
         key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
-        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
+        woke = not fleet_wakes.gated(root, "wake") and wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
         if stepped.get("epic_done"):
             return now, False, True
         owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read

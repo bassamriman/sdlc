@@ -15,10 +15,12 @@ from pathlib import Path
 
 # isort: off
 import test_0hermetic  # noqa: F401  (a lone run of this module must not reach the real claude CLI)
-from test_fleet_slices import fleet, make_root  # first: it puts scripts/ on the path
+from test_fleet_slices import clone_dir, fleet, make_root  # first: it puts scripts/ on the path
 
 import bus
 import fleet_single
+import fleet_status
+import fleet_status_waits
 import fleetpatch
 from test_one_session import OLD, World, row
 # isort: on
@@ -182,6 +184,146 @@ class JustStarted(unittest.TestCase):
             world.listing = []
             second = fleet.up(world.root, run=True)
         self.assertEqual((world.starts(), second["orchestrator"]), (1, "refused"))
+
+
+
+STOPPED = {**row(), "pid": None, "status": "idle"}
+
+
+def fleet_root(**gates) -> Path:
+    root = make_root(gates or None)
+    (root / "orchestrator").mkdir()
+    return root
+
+
+def working(root: Path) -> None:
+    (clone_dir(root) / "context.md").write_text("**Status**: in-progress\n")
+
+
+def page(root: Path, listing: list) -> str:
+    with unittest.mock.patch.object(fleet_status_waits, "listing_or_none", return_value=listing):
+        assert fleet_status.write(root)
+    return (root / "orchestrator" / "status.md").read_text().split("## Waits on you\n")[1].split("\n## ")[0].strip()
+
+
+def set_gates(root: Path, **gates) -> None:
+    configure(root, gates=gates)
+
+
+class Gates(unittest.TestCase):
+    def step(self, root: Path, listing: list) -> tuple:
+        world = World(root, listing)
+        with world.on(), fleetpatch.patch("start_watch"), fleetpatch.patch("sync"):
+            return fleet.orchestrate(root, run=True, read=False), world
+
+    def waiting(self, root: Path, listing: list, times: int = 1) -> tuple:
+        with World(root, listing).on(), fleetpatch.patch("wake_now", return_value=True) as wake, fleetpatch.patch("log_for_owner") as alarm:
+            for _ in range(times):
+                woken = fleet.wake_waiting(root, fleet.waves(root), run=True)[0]
+        return woken, wake, alarm
+
+    def test_launch_ask_starts_nobody_and_the_page_gives_the_command(self) -> None:
+        root = fleet_root(launch="ask")
+        result, world = self.step(root, [])
+        self.assertEqual((world.starts(), result["launched_now"], result["held_back"]), (0, [], ["fleet.py launch api --run"]))
+        self.assertIn("`fleet.py launch api --run`", page(root, []))
+        set_gates(root)
+        self.assertEqual(page(root, []), "Nothing.")
+        self.assertEqual(self.step(root, [])[0]["launched_now"], ["api"])
+
+    def test_a_held_launch_leaves_the_page_once_it_was_started(self) -> None:
+        root = fleet_root(launch="ask")
+        self.step(root, [])
+        fleet_single.record_started(root, "api")
+        self.assertEqual(page(root, []), "Nothing.")
+
+    def test_wake_ask_wakes_nobody_and_still_delivers_the_message(self) -> None:
+        root = fleet_root(wake="ask")
+        working(root)
+        bus.send((root, bus.ORCHESTRATOR), "api", "hello")
+        woken, wake, alarm = self.waiting(root, [STOPPED])
+        self.assertEqual((woken, wake.call_count, alarm.call_count), ([], 0, 0))
+        self.assertIn("hello", [m["text"] for m in bus.pending(root, "api")])
+        self.assertIn("`fleet.py wake api --run`", page(root, [STOPPED]))
+        self.assertEqual(page(root, [row()]), "Nothing.")  # someone woke it since
+        set_gates(root)
+        self.assertEqual(self.waiting(root, [STOPPED])[0], ["api"])
+
+    def test_the_orchestrators_held_wake_alarms_the_owner_once(self) -> None:
+        root = fleet_root(wake="ask")
+        working(root)
+        bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")
+        stopped = {**STOPPED, "name": "sdlc/epic/orchestrator"}
+        _, wake, alarm = self.waiting(root, [stopped, row()], times=3)
+        self.assertEqual((wake.call_count, alarm.call_count, bus.unread_count(root, bus.ORCHESTRATOR)), (0, 1, 1))
+        self.assertIn("fleet.py wake orchestrator --run", alarm.call_args.args[1])
+        self.assertIn("`fleet.py wake orchestrator --run`", page(root, [stopped, row()]))
+
+    def test_the_watcher_tick_wakes_no_orchestrator_under_ask(self) -> None:
+        root = fleet_root(wake="ask")
+        bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")
+        with fleetpatch.patch("listed_sessions", return_value=[]), fleetpatch.patch("retry_owed"), fleetpatch.patch("watch_step", return_value={}), \
+                fleetpatch.patch("wake_now") as wake, fleetpatch.patch("watch_signature", return_value="new|a=x|unread=1"):
+            fleet.watch_tick(root, "old|a=x|unread=0", False)
+        wake.assert_not_called()
+
+    def test_a_rebase_order_is_sent_and_nobody_woken(self) -> None:
+        root = fleet_root(wake="ask")
+        with fleetpatch.patch("wake_now") as wake:
+            self.assertEqual(fleet.order_rebase(root, [{"name": "api"}], "a" * 40, run=True), [])
+        wake.assert_not_called()
+        self.assertEqual(len(bus.pending(root, "api")), 1)
+
+    def test_the_fleets_own_detached_wakes_are_held_and_a_typed_one_is_not(self) -> None:
+        root = fleet_root(wake="ask")
+        working(root)
+        bus.send((root, bus.ORCHESTRATOR), "api", "hello")
+        with World(root, [STOPPED]).on(), fleetpatch.patch("wake_now", return_value=True) as wake, fleetpatch.patch("sync"), \
+                fleetpatch.patch("wake_command", return_value="claude --resume x"):
+            fleet.wake(root, ["api", "--once", "--run"])
+            self.assertEqual(fleet.wake_active(root, run=True)["woken"], [])
+            wake.assert_not_called()
+            fleet.wake(root, ["api", "--run"])
+            fleet.fanout(root, "news", run=True)
+        self.assertEqual(wake.call_count, 2)
+
+
+class StillTrue(unittest.TestCase):
+    def notes(self, root: Path) -> None:
+        (root / "orchestrator" / "untrusted.json").write_text(json.dumps([str((root / "api" / "api").resolve())]))
+        (root / "orchestrator" / "launch.refused").write_text("launch refused: no room")
+
+    def test_launch_notes_go_once_nobody_waits_to_launch(self) -> None:
+        root = fleet_root()
+        self.notes(root)
+        self.assertIn("untrusted folder", page(root, []))
+        working(root)
+        fleet_single.record_started(root, "api")
+        self.assertEqual(page(root, [row()]), "Nothing.")
+
+    def test_a_cap_refusal_goes_once_there_is_room(self) -> None:
+        root = fleet_root()
+        configure(root, limits={"free_gb": 0, "disk_gb": 100})
+        (root / "orchestrator" / "launch.refused").write_text(
+            "launch refused: the fleet uses 101 GB, its cap is limits.disk_gb=100; see what can be freed with fleet.py du, "
+            "fleet.py cleanup and fleet.py sweep, then launch again")
+        self.assertEqual(page(root, []), "Nothing.")
+
+
+class Holding(unittest.TestCase):
+    def test_reset_waits_for_a_step_and_stops_nothing(self) -> None:
+        root = fleet_root()
+        configure(root, step_wait_seconds=0.2)
+        with held_elsewhere(root), World(root, []).on(), fleetpatch.patch("reset_run") as reset:
+            self.assertNotEqual(fleet.reset(root, ["api", "--run"]), 0)
+        reset.assert_not_called()
+
+    def test_a_launched_agent_that_is_gone_is_started_again_by_a_later_step(self) -> None:
+        root = fleet_root()
+        clone_dir(root)
+        fleet._store(fleet.launched_file(root), ["api"])
+        with World(root, [row(name="orchestrator")]).on():
+            self.assertEqual(fleet.launch_new(root, ["api"], run=True), ["api"])
 
 
 if __name__ == "__main__":

@@ -10,11 +10,13 @@ from typing import NamedTuple
 
 import bus
 import fleet_disk
+import fleet_wakes
 import gates
 import trust
-from fleet_core import _load, parked, repo_dir, sessions_file
+from fleet_core import _load, launched_file, parked, repo_dir, sessions_file
 from fleet_refusals import refusal_file
-from fleet_sessions import listing_or_none, quiet_seconds, session_name
+from fleet_sessions import alive, listing_or_none, quiet_seconds, session_name
+from fleet_single import just_started, live_rows
 from fleet_state import agent_saved
 from fleet_store import store_dir
 
@@ -83,6 +85,12 @@ def quiet_since(look: Look, row: dict) -> float | None:
     return None if quiet is None else look.now - quiet
 
 
+def not_started(look: Look, name: str) -> bool:
+    """Still waiting for a session to do its first work: never launched, or launched and nothing saved yet."""
+    agent = look.awake.get(name)
+    return bool(agent) and (name not in _load(launched_file(look.root), []) or not (repo_dir(look.root, agent) / ".sdlc" / "context.md").exists())
+
+
 def untrusted_items(look: Look) -> list[Item]:
     path = look.root / bus.ORCHESTRATOR / "untrusted.json"
     asked = json.loads(path.read_text()) if path.exists() else []
@@ -95,6 +103,8 @@ def untrusted_items(look: Look) -> list[Item]:
     # no git here, which could hang the watcher: a worktree is looked up as its own folder or as its store
     names = [a["name"] for a in look.fleet["agents"]
              if {str(repo_dir(look.root, a).resolve()), str(store_dir(look.root, a).resolve())} & set(folders)]
+    if names and not (names := [n for n in names if not_started(look, n)]):
+        return []  # nobody is waiting to launch there any more
     who = ", ".join(names) or f"{len(folders)} folder(s)"
     fix = "run `fleet.py trust --run` in your own terminal" if trust.allowed(look.fleet) else "trust it by running `claude` in it"
     return [Item(f"untrusted:{who}", None, mtime(path), f"{who}: untrusted folder; {fix}")]
@@ -102,7 +112,7 @@ def untrusted_items(look: Look) -> list[Item]:
 
 def refused_items(look: Look) -> list[Item]:
     path = refusal_file(look.root)
-    if not path.exists():
+    if not path.exists() or not any(not_started(look, name) for name in look.awake):
         return []
     said = next(iter(path.read_text().splitlines()), "")
     floor = fleet_disk.limit(look.fleet, "free_gb", fleet_disk.FREE_GB)
@@ -110,7 +120,10 @@ def refused_items(look: Look) -> list[Item]:
         free = fleet_disk.free_bytes(look.root)
         if free is not None and free >= floor * fleet_disk.GB:
             return []  # there is room again; the next step removes the file
-    elif not CAP_REFUSAL.fullmatch(said):
+    elif CAP_REFUSAL.fullmatch(said):
+        if fleet_disk.refusal(look.root) is None:
+            return []
+    else:
         said = "launch refused; run `fleet.py du`"
     return [Item("launch-refused", None, mtime(path), said)]
 
@@ -127,6 +140,22 @@ def gate_items(look: Look) -> list[Item]:
         except Exception as error:  # noqa: BLE001 - one unreadable agent must not hide the others
             look.broken.append(unreadable(name, error))
             look.unsure.append(f"gate:{name}:")
+    return items
+
+
+def held_items(look: Look) -> list[Item]:
+    """What the fleet did not do by itself because the launch or wake gate is ask; each line only while that is still so."""
+    held, chosen = fleet_wakes.held_back(look.root), gates.current_of(look.fleet)
+    items = []
+    for name in held.get("launch", []) if chosen["launch"] != "auto" else []:
+        if not_started(look, name) and not live_rows(look.rows, look.root, name) and not just_started(look.root, name, look.rows):
+            items.append(Item(f"held:launch:{name}", name, None, f"{name}: not started, the launch gate is ask; `{fleet_wakes.command_of('launch', name)}`"))
+    for name, keys in (held.get("wake", {}) if chosen["wake"] != "auto" else {}).items():
+        row = row_for(look, name)
+        working = bool(row) and alive(row) and row.get("status") in ("busy", "waiting")
+        read = bool(keys) and all(k.startswith("unread:") for k in keys) and not fleet_wakes.unread_key(look.root, name)
+        if (name in look.awake or name == bus.ORCHESTRATOR) and not working and not read:
+            items.append(Item(f"held:wake:{name}", name, None, f"{name}: not woken, the wake gate is ask; `{fleet_wakes.command_of('wake', name)}`"))
     return items
 
 
@@ -172,7 +201,8 @@ def session_items(look: Look) -> list[Item]:
 
 
 SOURCES = (("untrusted folders", untrusted_items, ("untrusted:",)), ("the launch refusal", refused_items, ("launch-refused",)),
-           ("saved gates", gate_items, ("gate:",)), ("stalls", stall_items, ("stall:", "stuck:")), ("sessions", session_items, ("session:",)))
+           ("saved gates", gate_items, ("gate:",)),
+           ("held starts and wakes", held_items, ("held:",)), ("stalls", stall_items, ("stall:", "stuck:")), ("sessions", session_items, ("session:",)))
 
 
 def gather(look: Look) -> list[Item]:

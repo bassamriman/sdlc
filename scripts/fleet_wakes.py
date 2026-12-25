@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir
-from fleet_single import BUSY, step
+from fleet_single import BUSY, log_for_owner, step
 from fleet_state import agent_saved, is_cleaned
 
 
@@ -58,6 +58,52 @@ def agent_lock(root: Path, name: str):
             yield False
             return
         yield True
+
+
+def gated(root: Path, gate: str) -> bool:
+    """The gate is not auto as fleet.json says now: nothing the fleet does by itself may act under it. A file that cannot be
+    read raises, so nothing acts; with no file there is no fleet and no gate was set."""
+    try:
+        fleet = load_fleet(root)
+    except FileNotFoundError:
+        return False
+    return gates.current_of(fleet)[gate] != "auto"
+
+
+def held_back_file(root: Path) -> Path:
+    return root / bus.ORCHESTRATOR / "held_back.json"
+
+
+def held_back(root: Path) -> dict:
+    """What a gate kept the fleet from doing by itself: {"launch": [names], "wake": {name: reason keys}}."""
+    found = _load(held_back_file(root), {})
+    return found if isinstance(found, dict) else {}
+
+
+def hold_back(root: Path, verb: str, what) -> None:
+    before = held_back(root)
+    if before.get(verb, type(what)()) != what:
+        held_back_file(root).parent.mkdir(exist_ok=True)
+        _store(held_back_file(root), {**before, verb: what})
+
+
+def command_of(verb: str, name: str) -> str:
+    return f"fleet.py {verb} {name} --run"
+
+
+def held_commands(root: Path) -> list[str]:
+    held = held_back(root)
+    return [command_of(verb, name) for verb in ("launch", "wake") for name in held.get(verb, [])]
+
+
+def hold_wakes(root: Path, waiting: dict) -> None:
+    """The whole list of held wakes, as of now. The orchestrator's own stops the fleet, so the owner is alarmed once for it;
+    never on the orchestrator's bus, which would be one more message to wake it for."""
+    told = bus.ORCHESTRATOR in held_back(root).get("wake", {})
+    hold_back(root, "wake", waiting)
+    if bus.ORCHESTRATOR in waiting and not told:
+        log_for_owner(root, "the wake gate is ask and the orchestrator has something to act on, so the fleet waits for you: "
+                      f"{command_of('wake', bus.ORCHESTRATOR)}")
 
 
 def unread_key(root: Path, name: str) -> str | None:

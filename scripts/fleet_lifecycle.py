@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
 from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file, standing_names
-from fleet_single import reset_refusal
+from fleet_single import BUSY, bounded, reset_refusal, step
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
 from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_locked, refuse_unheld, remove_workspace, save_branch
@@ -206,10 +206,10 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     except NotSaved as e:
         raise SystemExit(f"{name}: its work could not be backed up, nothing was reset: {e}") from e
     if sid:  # only now: the work is on the backup branch
-        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+        bounded(["claude", "rm", sid[:8]])
     _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
-    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
+    bounded(["git", "-C", str(repo), "fetch", "-q", "origin"])
+    bounded(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"])
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
     fleet_wakes.forget(root, name)
     for path in (launched_file(root), retired_file(root)):
@@ -289,6 +289,10 @@ def reset(root: Path, args: list[str]) -> int:
         return 0
     if agent["name"] in held(root):
         return refuse_held(agent["name"])
-    kept = reset_run(root, agent, fleet)
-    print(json.dumps({"reset": agent["name"], "work_kept_on": kept}, indent=2))
-    return relaunch(root, agent["name"])
+    with step(root) as mine:  # no step may wake or start it between the stop and the relaunch
+        if not mine:
+            print(f"{BUSY}; nothing was reset")
+            return 5
+        kept = reset_run(root, agent, fleet)
+        print(json.dumps({"reset": agent["name"], "work_kept_on": kept}, indent=2))
+        return relaunch(root, agent["name"])

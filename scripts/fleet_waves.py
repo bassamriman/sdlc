@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from fleet_clean import prune
-from fleet_delivery import ending, post
+from fleet_delivery import ending, overdue, post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
@@ -44,6 +44,11 @@ def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
     lost = {n for n in ready if n in launched and n in by_name and is_lost(root, by_name[n])}
     started = [name for name in ready if (name not in launched or name in lost) and name not in skip]
     ran = []
+    if run:
+        asked = fleet_wakes.gated(root, "launch")  # read now: a gate change applies at once
+        fleet_wakes.hold_back(root, "launch", started if asked else [])
+        if asked:
+            return []
     if run and refused_launch(root, started):
         return []
     for name in started:
@@ -86,10 +91,23 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     return reasons
 
 
+def answer(root: Path, name: str, state: str, reasons: list, text: str, *, run: bool, waiting: dict | None) -> bool:
+    """Deliver the reasons and wake for them. `waiting` is a dict when the wake gate holds: what would have been woken
+    goes there instead. A live session that would not be restarted yet is not held back: the message reaches it."""
+    if run and state == "idle":
+        post(root, name, reasons)
+    if not reasons or state not in WAKEABLE:
+        return False
+    if waiting is None:
+        return wake_now(root, name, text, keys_of(reasons)) if run else True
+    if state == "stopped" or overdue(root, name):
+        waiting[name] = keys_of(reasons)
+    return False
+
+
 def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], list[str]]:
     """Wake idle agents with unread messages, a landed merge dependency, a landed branch, or a session that stopped mid-brief."""
-    woken, stalled = [], []
-    gone = parked(root)
+    woken, stalled, gone, waiting = [], [], parked(root), {} if run and fleet_wakes.gated(root, "wake") else None
     for entry in (e for e in current["running"] if e["name"] not in gone):
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
@@ -98,18 +116,19 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
                                   f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". " + ending(reasons)
-        if run and state == "idle":
-            post(root, name, reasons)
-        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if answer(root, name, state, reasons, text, run=run, waiting=waiting):
             woken.append(name)
     for name in (n for n in current.get("done", []) if n not in gone):
         reasons = fleet_wakes.done_reasons(root, name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + "."
-        state = session_state(root, name)
-        if run and state == "idle":
-            post(root, name, reasons)
-        if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
+        if answer(root, name, session_state(root, name), reasons, text, run=run, waiting=waiting):
             woken.append(name)
+    if waiting is not None and (key := fleet_wakes.unread_key(root, bus.ORCHESTRATOR)):
+        state = session_state(root, bus.ORCHESTRATOR)
+        if state == "stopped" or (state == "idle" and overdue(root, bus.ORCHESTRATOR)):
+            waiting[bus.ORCHESTRATOR] = [key]
+    if run:
+        fleet_wakes.hold_wakes(root, waiting or {})
     return woken, stalled
 
 
@@ -181,7 +200,7 @@ def one_step(root: Path, *, run: bool, read: bool) -> dict:
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
     mine = run and read and os.environ.get("SDLC_AGENT_NAME") == bus.ORCHESTRATOR  # only its session sees what it marks read
-    return {**current, **refused, "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, **refused, "held_back": fleet_wakes.held_commands(root) if run else [], "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
@@ -216,7 +235,7 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
             bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase (a pushed branch merges the base in: never rebase a pushed branch), /sdlc:check "
                                                          "(a merge is denied until a check ran against that base), push normally, /sdlc:save pr-open, then tell the orchestrator on the bus.")
             sent.write_text(tip)
-        if wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
+        if not fleet_wakes.gated(root, "wake") and wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
             marker.write_text(tip)
             ordered.append(entry["name"])
     return ordered

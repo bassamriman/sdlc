@@ -26,6 +26,7 @@ from fleet_sessions import listed_sessions, session_state
 STEP_WAIT = 30  # seconds a step, a start or a wake waits for another one before it gives up
 LAUNCH_GRACE = 300  # seconds a started session may take to be listed
 BUSY = "another step is running in this fleet"
+HELD_LIMIT = 60  # seconds for one command run while the lock is held
 OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
 holding: set = set()  # fleets whose lock this process holds: a step calls the functions that take it
 
@@ -58,6 +59,12 @@ def step(root: Path, wait: float | None = None):
 def held_step(root: Path) -> dict:
     return {"epic": load_fleet(root)["name"], "step_held": f"{BUSY}; nothing was started and nobody was woken", "launched_now": [], "woken": [],
             "messages": bus.pending(root, bus.ORCHESTRATOR), "next": "end your turn; the running step does the work"}
+
+
+def bounded(command: list) -> None:
+    """A command run while the lock is held: it gets a time limit, and one that hits it is given up."""
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        subprocess.run(command, capture_output=True, check=False, timeout=HELD_LIMIT)
 
 
 def locked(handle) -> bool:
