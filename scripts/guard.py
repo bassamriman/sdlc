@@ -539,7 +539,8 @@ def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     if acting and (acting == "trust" or gate[acting] == "ask"):
         return acting, f"sdlc: confirm fleet action ({acting} gate)"
     pushed = pushes(command)
-    if any(REMOTE_DELETE.search(rest) for rest in pushed) and gate["branch_delete"] == "ask":
+    first = PUSH.search(command)  # read to the next operator too: a $(...) may hold newlines before --delete
+    if any(REMOTE_DELETE.search(rest) for rest in [*pushed, *([first.group("rest")] if first else [])]) and gate["branch_delete"] == "ask":
         return "branch_delete", "sdlc: confirm remote branch delete"
     if pushed and gate["push"] == "ask":
         return "push", "sdlc: confirm push"

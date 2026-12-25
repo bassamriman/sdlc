@@ -80,3 +80,4 @@ the old median.
 - The force test reads every push twice, as written and with continued lines joined, so a join cannot hide one.
 - A push as written runs to its first newline that no backslash continues.
 - An `rsync` exclude, name or pattern, counts only ahead of every rule that could bring a file back.
+- A remote delete is also looked for in the first push up to its next operator, across newlines.

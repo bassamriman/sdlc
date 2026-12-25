@@ -368,6 +368,10 @@ class RemoteDelete(Hooks):
     def test_every_push_on_the_line(self) -> None:
         self.assert_table(DELETES)
 
+    def test_a_delete_after_a_substitution_is_still_asked(self) -> None:
+        self.assert_table(rows("refused", "guard", "outside",
+                               "git push $(\necho origin\n) --delete old", 'git push "$(\necho origin\n)" :old'))
+
 
 if __name__ == "__main__":
     unittest.main()
