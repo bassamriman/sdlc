@@ -22,6 +22,14 @@ Oldest first, one command or question per line, at most twelve.
 | ended turn | a listed row that is `idle` and `blocked`, not explained by the saved status | `claude attach <id>` |
 
 - One line per agent: a gate hides its stall, and either hides its ended turn.
+- The section lives in `scripts/fleet_status_waits.py`; the page module would otherwise pass the fleet's 300-line limit.
+- A source can outlive the fix, so it is checked against what else is on disk: a folder marked trusted since is
+  dropped, a free-space refusal is dropped once there is room, and a stall is dropped when the listing shows the
+  session in another state (with no listing it stays).
+- `launch.refused` is shown only when it is one of the plugin's own sentences: a session that can write the file must
+  not be able to put a command of its own on the page.
+- No subprocess is run to match an untrusted folder to an agent: a hung `git` would stop the watcher.
+- An unreadable agent is named and the others stay; while anything is unreadable, first-seen times are kept.
 - The sources carry no lasting time, so `status.json` keeps under `since` the earliest time each line was given.
 - A row's `state` is known from documentation only: any other value adds no line and removes none.
 - A failed listing says `sessions could not be listed`; an unreadable source says so and the others stay.
@@ -29,7 +37,8 @@ Oldest first, one command or question per line, at most twelve.
 ## Who does what
 The **saved** status, read from disk (`fleet_state.agent_saved`), with the link the pull request hook saved for that
 agent and the time the agent last saved. Asking GitHub what is true now would be a network call, so
-`fleet_core.read_status` is not used; a link that `merges.recent` lists reads `merged`. Done agents share one line.
+`fleet_core.read_status` is not used; when `merges.recent` lists the link, `PR merged` is added after the saved status
+and never replaces it, because a link saved for earlier work lingers. Done agents share one line.
 
 ## Health
 Only what is true now: a watcher in `watch.pid` that is not alive; a plugin checkout behind its origin
@@ -45,7 +54,12 @@ request URL is dropped, and the reason inside a stall key is never shown. It fit
 |---|---|---|
 | free-text saved status quoted on the page | `fleet_status.py:shown_status` | fixed, verified |
 | `read_status` calling `gh` on every write | `fleet_status.py:agent_lines` | fixed, verified |
-| one unreadable agent or source hiding the rest | `fleet_status.py:agent_lines`, `waiting_lines` | fixed, verified |
+| one unreadable agent or source hiding the rest | `fleet_status.py:agent_lines`, `fleet_status_waits.py:gather` | fixed, verified |
+| a command planted in `launch.refused` | `fleet_status_waits.py:refused_items` | fixed, verified |
+| a solved wait still listed | `fleet_status_waits.py:untrusted_items`, `refused_items`, `stall_items` | fixed, verified |
+| a repeat stall the watcher holds back for an hour is missing | `fleet_watch.py:stall_alarms` | deferred: the watcher is not this branch's file |
+| two writers at once can leave the older page until the next tick | `fleet_status.py:write` | deferred: heals within a minute |
+| `blocked:merge` still asks after the merge, until the agent saves | `fleet_status_waits.py:gate_items` | deferred: the agents section says `PR merged` |
 | a session's `state` meaning something else than documented | `fleet_status.py:session_items` | deferred: untested on a real machine |
 
 ## Merged in the last 24 hours
