@@ -52,7 +52,7 @@ def merged_in(rows: list[dict], since: dt.datetime | None) -> dict:
         try:
             at = moment(r.get("merged_at") or r["ts"])
             if since is None or at >= since:
-                found[r.get("url")] = (at, r)
+                found[str(r.get("url")).lower()] = (at, r)
         except (TypeError, ValueError, AttributeError):
             continue
     return found
@@ -67,9 +67,20 @@ def window(rows: list[dict], merges: dict, since: dt.datetime | None) -> tuple:
     return (min(seen), max(seen)) if seen else (now, now)
 
 
+def logged_span(rows: list[dict], span: tuple) -> tuple:
+    """The part of the window that was logged at all: before the first row, the owner's silence is unknown, not real."""
+    start, end = span
+    return (max(start, moment(rows[0]["ts"])) if rows else start), end
+
+
+def typed_before(row: dict) -> bool:
+    """Counted as the owner's before prompts had origins."""
+    return row.get("by") in ("human", "notice", "peer") or (row.get("by") == "schedule" and str(row.get("text", "")).startswith("Scheduled "))
+
+
 def old_definition(rows: list[dict], since: dt.datetime | None) -> float | None:
-    """The figure as reported before, printed for one release: agent sessions only, repeated texts counted as the owner's,
-    and a `pr done` run counted as a merge when no merge row covers it."""
+    """The previous computation, printed for one release: agent sessions only, what it took for the owner's, and a `pr done`
+    run counted as a merge when no merge row covers it. Its merge rows come from the new sweep, so it is not exact."""
     in_fleet = [r for r in rows if isinstance(r.get("agent"), str)]
     merged = {(who_of(r), r.get("url")) for _, r in merged_in(in_fleet, since).values()}
     logged = {agent for agent, _ in merged}
@@ -81,7 +92,7 @@ def old_definition(rows: list[dict], since: dt.datetime | None) -> float | None:
             agent, url = who_of(r), opened.get(who_of(r))
             if not (url is None and agent in logged):
                 merged.add((agent, url))
-    return ratio(sum(1 for r in in_fleet if r.get("by") == "human"), len(merged))
+    return ratio(sum(1 for r in in_fleet if typed_before(r)), len(merged))
 
 
 def messages(owner: list[dict], merged: int) -> dict:
@@ -99,6 +110,7 @@ def messages(owner: list[dict], merged: int) -> dict:
 def silent_hours(owner: list[dict], merges: dict, span: tuple) -> dict:
     """What merges while the owner says nothing for an hour or more, against what merges while they are there."""
     start, end = span
+    merges = {url: (at, row) for url, (at, row) in merges.items() if at >= start}
     edges = [start, *(at for r in owner if start <= (at := moment(r["ts"])) <= end), end]
     quiet = [(a, b) for a, b in zip(edges, edges[1:]) if b - a >= SILENT]
     landed = sum(1 for at, _ in merges.values() if any(a <= at < b for a, b in quiet))
@@ -160,6 +172,6 @@ def mission(rows: list[dict], since: dt.datetime | None = None) -> dict:
     counted = messages(owner, len(merges))
     counted["messages_per_merged_pr"]["old definition"] = old_definition(rows, since)
     return {"merged_prs": len(merges), "reverted_merges": sum(1 for _, r in merges.values() if r.get("revert")), **counted,
-            "silent_hours": silent_hours(owner, merges, span), "longest_no_command_minutes": longest_idle(rows, span[1]),
+            "silent_hours": silent_hours(owner, merges, logged_span(rows, span)), "longest_no_command_minutes": longest_idle(rows, span[1]),
             "blocked_spells": blocked_spells(rows, owner, span[1]), "wakes_per_agent": wakes_per_agent(rows),
             "pr_open_to_merge_minutes": open_to_merge(merges)}

@@ -64,7 +64,7 @@ characters, so two long prompts that differ only after that point compare as equ
 | all messages | every owner prompt and typed verb, orchestrator and rows without an agent (also counted apart) |
 | without the partner chat | minus agents typed to more than 40 times in the window; the orchestrator is never one |
 | to build agents only | agents other than the orchestrator and partners |
-| old definition | the previous computation, kept for one release |
+| old definition | the previous computation over the new merge rows, so not exact; kept for one release |
 | silent hours | gaps of 1h or more between owner messages: share of merges in them, merges per silent and per attended hour |
 | longest stretch without a command | per fleet, while any agent's last status is in-progress |
 | blocked spells | ended by the owner (typed to that agent), by the agent's next status, or still open |
@@ -87,3 +87,17 @@ round reads these rows before putting the reviewer's verdict in the record.
 
 `skills/reflect/SKILL.md` reports all messages first, then without the partner chat, then silent hours, and no longer pins
 a model or effort.
+
+## After review
+
+- Silent hours start at the first logged row, not at the start of the window.
+- The ratios still count backfilled merges inside the window. In a new fleet's first window that includes merges from before
+  the fleet: read the first one with that in mind.
+
+| Pitfall | Where | State |
+|---|---|---|
+| one PR, two rows, when the remote spells owner/name in another case | `scripts/merges.py` `key_of` | fixed, verified by test |
+| a second step waiting on the sweep's lock | `scripts/merges.py` `sweep` | fixed, verified by test |
+| while gh is down every step repeats up to 150s of calls per repository; no total budget | `scripts/merges.py` `sweep` | deferred: each call is limited and a down gh usually fails fast |
+| a commit subject ending `(#N)` that names an issue gives a git row | `scripts/merges.py` `git_row` | deferred: only a direct commit on the base while gh is down |
+| a row first written from git has no size or open time | `scripts/merges.py` `note` | deferred: the log is append-only and a PR has one row |

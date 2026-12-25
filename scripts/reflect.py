@@ -129,7 +129,7 @@ def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
     return [e for e in entries if show_all or e["resolved_by"] is None][-TOP:]
 
 
-def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False,
+def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), *, show_all: bool = False,
             since: dt.datetime | None = None) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},

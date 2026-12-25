@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+import os
 import sys
+import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -59,6 +63,15 @@ class RatioTests(unittest.TestCase):
         rows = [merged(0, 1, backfill=True), {**merged(100, 2), "merged_at": at(-100)["ts"]}, said(1)]
         self.assertEqual(mission.mission(rows, since=START)["merged_prs"], 1)
 
+    def test_forty_messages_to_one_agent_are_not_yet_a_partner(self) -> None:
+        self.assertEqual(mission.mission([merged(0, 1), *(said(1) for _ in range(40))])["design_partners"], {})
+
+    def test_the_old_definition_counts_a_pr_done_run_and_what_it_used_to_call_the_owners(self) -> None:
+        done = at(5, "skill", by="model", skill="sdlc:pr", args="done", ok=True, agent="api")
+        rows = [at(0, "pr", event="open", url="u", agent="api"), done, done, said(1),
+                {**said(2), "by": "notice"}, {**said(3, text="Scheduled check"), "by": "schedule"}, {**said(4, text="Fleet tick"), "by": "schedule"}]
+        self.assertEqual(ratios(rows)["old definition"], 3.0)
+
     def test_one_url_is_one_merge_and_reverts_are_counted(self) -> None:
         found = mission.mission([merged(0, 1), merged(1, 1), merged(2, 2, revert=True)])
         self.assertEqual((found["merged_prs"], found["reverted_merges"]), (2, 1))
@@ -93,6 +106,11 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(mission.mission(self.rows)["silent_hours"], {
             "share_of_merges": 0.5, "merges_per_silent_hour": 1.0, "merges_per_attended_hour": 3.0})
 
+    def test_time_before_anything_was_logged_is_not_silence(self) -> None:
+        rows = [said(0), merged(10, 1), said(20), {**merged(0, 2), "merged_at": at(-600)["ts"]}]
+        found = mission.mission(rows, since=START - dt.timedelta(hours=100))
+        self.assertEqual((found["merged_prs"], found["silent_hours"]["share_of_merges"]), (2, 0.0))
+
     def test_no_merge_gives_no_share(self) -> None:
         self.assertIsNone(mission.mission([said(0)])["silent_hours"]["share_of_merges"])
 
@@ -107,6 +125,16 @@ class SilenceTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_reflect_run_does_not_count_a_merge_older_than_its_window(self) -> None:
+        data = Path(tempfile.mkdtemp())
+        now = dt.datetime.now(dt.timezone.utc).isoformat()
+        row = {"ts": now, "kind": "merge", "url": "u", "merged_at": "2020-01-01T00:00:00Z", "backfill": True}
+        (data / "usage.jsonl").write_text(json.dumps(row) + "\n")
+        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": str(data)}), unittest.mock.patch.object(sys, "argv", ["reflect.py"]), \
+                unittest.mock.patch("builtins.print") as shown:
+            reflect.main()
+        self.assertEqual(json.loads(shown.call_args[0][0])["mission"]["merged_prs"], 0)
+
     def test_reflect_keeps_the_name_and_dates_merges_by_its_window(self) -> None:
         self.assertIs(reflect.mission, mission.mission)
         self.assertEqual(reflect.summary([merged(0, 1)], [], since=START + dt.timedelta(minutes=1))["mission"]["merged_prs"], 0)

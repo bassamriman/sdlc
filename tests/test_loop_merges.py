@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -156,11 +158,76 @@ class SweepTests(Fleet):
 class TwoRepositoryTests(Fleet):
     repos = ("r", "s")
 
+    def test_a_broken_answer_for_one_repository_leaves_the_other_alone(self) -> None:
+        self.sweep([{**pr(1), "mergedAt": None}], [pr(4, repo="o/s")])
+        self.assertEqual([r["number"] for r in self.rows()], [4])
+        self.assertEqual(len(self.ledger()["tips"]), 1, "the broken one is asked about again")
+
     def test_a_merge_in_the_second_repository_is_seen(self) -> None:
         self.sweep([], [])
         self.move("s")
         self.assertEqual(self.sweep([pr(4, repo="o/s")]), 1)
         self.assertEqual([r["url"] for r in self.rows()], ["https://github.com/o/s/pull/4"])
+
+
+class SweepEdgeTests(Fleet):
+    def test_a_pr_from_another_host_is_skipped_and_the_rest_are_written(self) -> None:
+        self.sweep([{**pr(1), "url": "https://git.example.test/o/r/pull/1"}, pr(2)])
+        self.assertEqual([r["number"] for r in self.rows()], [2])
+
+    def test_a_second_sweep_does_not_wait_for_a_running_one(self) -> None:
+        merges.ledger(self.root).parent.mkdir()
+        with merges.ledger(self.root).with_suffix(".lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.sweep([pr(1)]), 0)
+
+    def test_an_unreachable_base_asks_nothing_and_notes_nothing(self) -> None:
+        shutil.rmtree(self.upstream["r"])
+        self.assertEqual(self.sweep([pr(1)]), 0)
+
+    def test_gh_failing_on_a_first_look_notes_nothing(self) -> None:
+        self.sweep(None)
+        self.assertEqual((self.rows(), self.ledger()["tips"]), ([], {}))
+
+    def test_a_commit_that_names_no_pr_gives_no_git_row(self) -> None:
+        self.sweep([])
+        self.move(subject="plain commit")
+        self.sweep(None)
+        self.assertEqual(self.rows(), [])
+
+    def test_the_github_remote_is_read_when_origin_is_a_local_checkout(self) -> None:
+        store = fleet_store.store_dir(self.root, {"repo": "https://github.com/o/r"})
+        stale = Path(tempfile.mkdtemp())
+        git(self.root, "clone", "-q", str(self.upstream["r"]), str(stale / "checkout"))
+        git(store, "config", "remote.origin.url", str(stale / "checkout"))
+        git(store, "config", "remote.github.url", "https://github.com/o/r")
+        git(store, "config", "remote.github.fetch", "+refs/heads/*:refs/remotes/github/*")
+        self.sweep([])
+        self.move(subject="Add y (#5)")
+        self.sweep(None)
+        self.assertEqual([r["url"] for r in self.rows()], ["https://github.com/o/r/pull/5"])
+
+
+class ListingTests(unittest.TestCase):
+    def listed(self, **ran) -> list | None:
+        outcome = ran.get("raises") or unittest.mock.Mock(returncode=ran.get("code", 0), stdout=ran.get("out", "[]"))
+        with unittest.mock.patch.object(merges.subprocess, "run", side_effect=[outcome]) as run:
+            answer = merges.pr_list(Path(), "main")
+        argv = run.call_args[0][0]
+        self.assertEqual((argv[argv.index("--base") + 1], argv[argv.index("--state") + 1]), ("main", "all"))
+        return answer
+
+    def test_only_a_list_from_a_successful_gh_is_an_answer(self) -> None:
+        self.assertEqual(self.listed(out='[{"number": 1}]'), [{"number": 1}])
+        self.assertEqual(self.listed(), [])
+        timeout = subprocess.TimeoutExpired("gh", 60)
+        for failure in ({"code": 1}, {"out": "no json"}, {"out": '{"a": 1}'}, {"raises": timeout}, {"raises": OSError()}):
+            self.assertIsNone(self.listed(**failure), failure)
+
+
+class CaseTests(unittest.TestCase):
+    def test_two_spellings_of_a_repository_are_one_pr(self) -> None:
+        self.assertEqual(merges.key_of("https://github.com/Foo/Bar/pull/1"), merges.key_of("https://github.com/foo/bar/pull/1"))
 
 
 class RecentTests(Fleet):

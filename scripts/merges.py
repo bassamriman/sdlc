@@ -47,8 +47,9 @@ def read_ledger(root: Path) -> dict:
 
 
 def key_of(url: str) -> str | None:
+    """GitHub ignores letter case in owner/name, and a remote may be typed in any: one PR, one key."""
     found = PR_PATH.search(url)
-    return f"{found.group(1)}#{found.group(2)}" if found else None
+    return f"{found.group(1).lower()}#{found.group(2)}" if found else None
 
 
 def sources(root: Path) -> list[Source]:
@@ -126,6 +127,8 @@ def merged_row(source: Source, pr: dict) -> dict:
 
 def note(book: dict, source: Source, pr: dict) -> None:
     """One PR as gh reports it: a row the first time it is seen merged or closed, nothing while it is open."""
+    if not key_of(pr["url"]):
+        return  # not a github.com PR
     before = book["seen"].get(key_of(pr["url"]))
     if pr["state"] == "MERGED":
         row = merged_row(source, pr)
@@ -181,18 +184,21 @@ def visit(book: dict, source: Source) -> None:
 
 
 def sweep(root: Path, done: list[str]) -> None:
-    """Called on every orchestrate step. `done` no longer narrows anything: merges are read from the base, not from agents.
-    The lock keeps the watcher and a scheduled tick from logging one merge twice."""
+    """Called on every orchestrate step. `done` is unused: merges are read from the base, not from agents. The lock keeps two
+    steps from logging one merge twice; a step that finds it held leaves the sweep to its holder."""
     if not record.enabled():
         return
     ledger(root).parent.mkdir(exist_ok=True)
     with ledger(root).with_suffix(".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
         book = read_ledger(root)
         for source in sources(root):
             try:
                 visit(book, source)
-            except (ValueError, KeyError, TypeError, AttributeError, OSError):
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError):  # one bad answer must not cost the other repositories theirs
                 continue
             finally:
                 _store(ledger(root), book)  # after each source: a row and its ledger entry must not part
