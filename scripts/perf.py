@@ -23,7 +23,8 @@ LIGHTHOUSE = {"largest-contentful-paint": "lcp_ms", "cumulative-layout-shift": "
 USAGE = "usage: perf.py measure base|head [--dir <checkout>] [-- <command>] | delta | impact"
 TIMEOUT_S = 300
 OUTPUT_LIMIT = 2_000_000  # of a step's output, kept in memory and in its log
-KEPT_LINES, KEPT_WIDTH = 20, 1200  # lines kept out of the cut middle, and the room each may take
+KEPT_LAST, KEPT_CHARS = 3, 300  # of the cut middle, each pattern keeps its first matching line and its last three
+CUT = "bytes cut here"  # what a clipped output says of itself
 RESPONSIVENESS = {"tbt_ms": 200, "inp_ms": 200}  # lab runs report the first, field data the second
 BINARY = re.compile(r"\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf)$", re.I)
 SEO_TAGS = {
@@ -155,16 +156,28 @@ def clipped(handle, size: int, limit: int, keep: list) -> str:
     handle.seek(0)
     if size <= limit:
         return handle.read().decode(errors="replace")
-    half = max(limit // 2 - KEPT_LINES * KEPT_WIDTH // 2 - 100, 0)
+    half = max(limit // 2 - len(keep) * (KEPT_LAST + 1) * KEPT_CHARS * 2 - 200, 0)
     head = handle.read(half)
-    kept: collections.deque = collections.deque(maxlen=KEPT_LINES)
-    while keep and handle.tell() < size - half:
-        line = handle.readline(min(65536, size - half - handle.tell())).decode(errors="replace")
-        if any(pattern.search(line) for pattern in keep):
-            kept.append(line[:KEPT_WIDTH // 4].rstrip("\n"))
+    kept = matching(handle, half, size - half, keep)
     handle.seek(size - half)
-    marker = f"\n[... {size - 2 * half} bytes cut here: the output was over {OUTPUT_LIMIT} bytes ...]\n"
+    marker = f"\n[... {size - 2 * half} {CUT}: the output was over {OUTPUT_LIMIT} bytes ...]\n"
     return head.decode(errors="replace") + marker + "".join(f"{line}\n" for line in kept) + handle.read().decode(errors="replace")
+
+
+def matching(handle, position: int, end: int, keep: list) -> list[str]:
+    """The lines of that stretch that `keep` matches, in order. Each pattern has its own places, so a chatty one cannot
+    push out another's; only a line's start is searched, so no line makes a pattern slow."""
+    first: dict = {}
+    last: dict = collections.defaultdict(lambda: collections.deque(maxlen=KEPT_LAST))
+    while keep and position < end and (raw := handle.readline(min(65536, end - position))):
+        position += len(raw)
+        line = raw[:2000].decode(errors="replace")
+        for index, pattern in enumerate(keep):
+            if pattern.search(line):
+                found = (position, line[:KEPT_CHARS].rstrip("\n"))
+                first.setdefault(index, found)
+                last[index].append(found)
+    return [line for _, line in sorted({*first.values(), *(found for some in last.values() for found in some)})]
 
 
 def outputs(out, err, keep: list) -> list[str]:
@@ -249,6 +262,8 @@ def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
         keep_output(root, "perf", "".join(partial))
         return False
     failures = [f"exit {out.returncode}"] if out.returncode else budget_failures(stack.get("budgets", {}), metrics(out.stdout))
+    if stack.get("budgets") and CUT in out.stdout:  # a row may be among what was cut
+        failures.append(f"the output was over {OUTPUT_LIMIT} bytes and was cut, so no budget can be judged: print less")
     if ran is not None:
         ran["perf"] = "fail" if failures else "pass"
     print(f"{'FAIL' if failures else 'PASS'} perf: {command}")
@@ -275,7 +290,7 @@ def measure(root: Path, label: str, where: Path, command: str, timeout: object) 
     if out is None:
         print(f"not measured ({label}): {why}")
         return 1
-    rows = metrics(out.stdout)
+    rows = [] if CUT in out.stdout else metrics(out.stdout)
     if out.returncode or not rows:
         print(f"not measured ({label}): exit {out.returncode}, {len(rows)} metric row(s)")
         return 1

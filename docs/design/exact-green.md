@@ -13,13 +13,17 @@ flowchart LR
 - The tree is HEAD's tree id plus every path that differs from it (both names of a rename), each as a link target, or exec
   bit and content, or a nested repository's own tree. HEAD's tree, not its commit: the same content stays green under
   another commit, and another content on a clean tree does not.
+- When git cannot say what the tree is, nothing is judged by it: the check is not green and the commit gate refuses.
 - What a step writes and git ignores is not part of the tree. A step that rewrites a tracked file turns its run red; the
   next run writes the same bytes and is green.
 - The commit gate asks before HEAD moves, so it usually finds HEAD's commit and tree noted by the last check and starts
-  one git process, as before. Measured: 0.6 ms more at the median. After HEAD moved it asks git for the tree once.
+  one git process, as before. Measured: 0.6 ms more at the median. Two cases cost more: each changed or untracked nested
+  repository takes one more `git status` (before, its content was not looked at), and a hash taken after HEAD moved since
+  the last check or review asks git for the tree.
 - The record also keeps the id of the tree a commit of everything would give (`checked_commit_tree`), built with a
   temporary index and object folder, so "HEAD's tree was tested" is one `git rev-parse` after the commit. A partial commit
-  gives another id. A nested repository with changes of its own gets no id: no commit here could hold what was tested.
+  gives another id. It is built after the steps, only for a run that passed them. A nested repository with changes of its
+  own, or a file git is told to overlook, gets no id: no commit here could hold what was tested.
 - Records written before this change no longer match: one new check per clone.
 
 ## One writer at a time
@@ -50,8 +54,8 @@ stateDiagram-v2
   gone --> [*]: --wait exits 2
 ```
 
-With no check running, `--wait` answers 0 when the record speaks for this tree (as checked, or committed whole since),
-the last red verdict when it was about this tree, and 2 otherwise. A call made before the other check has taken its
+`--wait` answers the last red verdict when it was about this tree (or the run it waited for was red), 0 when the record
+speaks for this tree (as checked, or committed whole since), and 2 otherwise. A call made before the other check has taken its
 lock answers as if none ran.
 
 A step ends with its limit or with the first signal (`SIGINT`, `SIGTERM`, `SIGHUP`); a signal that lands while the step
@@ -61,8 +65,9 @@ already exited (including one left behind by a step that finished), because noth
 anything a step started when check.py itself is killed with `SIGKILL` (a fleet's next check ends the recorded group).
 
 A step's output is kept up to 2 MB, first and last part, with a line saying how many bytes were cut; lines of the cut
-middle that say tests never loaded, or give a findings count, are kept. The temporary file on disk is not bounded while
-the step runs. A perf report longer than that is cut too, so its budgets read as not reported and the step is red.
+middle that say tests never loaded, or give a findings count, are kept (per pattern, the first and the last three). The
+temporary file on disk is not bounded while the step runs. A perf report longer than that is cut too: with budgets set the
+step is red, and `perf.py measure` records nothing.
 
 `timeout_s` may name only steps of `check` or `land`.
 

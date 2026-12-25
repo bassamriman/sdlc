@@ -389,16 +389,18 @@ def announced(root):
         st.replace(folder / RESULT, json.dumps({**ran, "lines": "".join(said.said)}))
 
 
-def wait_for_running(root) -> bool:
-    """Block while a check runs in this clone; whether one did."""
-    with (check_folder(root) / RUNNING).open("a") as handle:
+def wait_for_running(root) -> tuple[bool, dict]:
+    """Block while a check runs in this clone; whether one did, and the last result, read before another can start."""
+    folder = check_folder(root)
+    with (folder / RUNNING).open("a") as handle:
+        waited = False
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("WAIT: a check is running in this clone", flush=True)
             fcntl.flock(handle, fcntl.LOCK_EX)
-            return True
-    return False
+            waited = True
+        return waited, read_holder(folder / RESULT)
 
 
 def recorded_green(root) -> bool:
@@ -413,32 +415,43 @@ def recorded_green(root) -> bool:
 
 
 def wait(root) -> int:
-    waited = wait_for_running(root)
-    result = read_holder(check_folder(root) / RESULT)
-    if waited and not result:
+    waited, result = wait_for_running(root)
+    code, lines = result.get("code"), result.get("lines", "")
+    if waited and code is None:
         print("the check ended without a result: run it again")
         return 2
-    if not waited:
-        if recorded_green(root):
-            print(result.get("lines") if result.get("code") == 0 else "GREEN: recorded for this tree")
-            return 0
-        if result.get("tree") != st.tree_hash(str(root)) or result.get("code") in (0, None):
-            print("no check is running and none is recorded for this tree")
-            return 2
-    print(result.get("lines", ""), end="")
-    return int(result.get("code", 2))
+    if code not in (0, None) and (waited or result.get("tree") == st.tree_hash(str(root))):
+        print(lines, end="")
+        return int(code)
+    if recorded_green(root):
+        print(lines if code == 0 and lines else "GREEN: recorded for this tree\n", end="")
+        return 0
+    if waited:
+        print(lines, end="")
+        print("that check does not speak for the tree as it is now: run it again")
+    else:
+        print("no check is running and none is recorded for this tree")
+    return 2
 
 
 def main(argv: list[str] | None = None) -> int:
     root = st.root()
     if "--wait" in (argv or []):
-        return wait(root)
+        try:
+            return wait(root)
+        except st.GitError as exc:
+            print(f"git could not read the tree: {exc}")
+            return 2
     stack = st.definition(root)
     if isinstance(stack, str):
         print(stack)
         return 2
     with announced(root) as ran:
-        ran["code"] = gate(root, stack, ran)
+        try:
+            ran["code"] = gate(root, stack, ran)
+        except st.GitError as exc:
+            print(f"NOT GREEN, nothing was recorded: git could not read the tree: {exc}")
+            ran["code"] = 1
     return ran["code"]
 
 
@@ -460,11 +473,16 @@ def gate(root, stack: dict, ran: dict) -> int:
         stack = current
         before = what_ran_on(stack, root)
         ran["tree"] = st.hash_of(before[0])
-        committed = st.commit_tree(str(root))
-        verdicts = run_checks(stack, root, perf_ran, waited, lambda: moved(before, root))
+        committed: list = []
+
+        def unmoved() -> list[str]:
+            committed.append(st.commit_tree(str(root)))  # only a passing run pays for it, and the compare covers it
+            return moved(before, root)
+
+        verdicts = run_checks(stack, root, perf_ran, waited, unmoved)
     if verdicts is not None:
         try:
-            st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed))
+            st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed[-1]))
         except st.RecordError as exc:
             print(f"NOT GREEN, nothing was recorded: {exc}")
             return 1
@@ -476,4 +494,7 @@ def gate(root, stack: dict, ran: dict) -> int:
 
 
 if __name__ == "__main__":
+    for number in (signal.SIGTERM, signal.SIGHUP):  # so what is open is closed and removed on the way out
+        if signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, perf.terminated)
     sys.exit(main(sys.argv[1:]))

@@ -177,7 +177,10 @@ def slice_warn_due(root, lines: int) -> bool:
     last = state.get("slice_warned", "")
     if last.startswith(head + ":") and int(last.split(":")[1] or 0) >= step:
         return False
-    st.update(lambda s: {**s, "slice_warned": f"{head}:{step}"}, str(root))
+    try:
+        st.update(lambda s: {**s, "slice_warned": f"{head}:{step}"}, str(root))
+    except st.RecordError as exc:  # the warning and the other findings still reach the agent
+        print(f"sdlc: {exc}", file=sys.stderr)
     return True
 
 

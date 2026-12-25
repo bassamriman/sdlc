@@ -133,6 +133,10 @@ def exclude_from_git(r: Path) -> None:
 LOCK_WAIT_S = 5
 
 
+class GitError(RuntimeError):
+    """git could not say what the tree is, so nothing may be judged by it."""
+
+
 class RecordError(OSError):
     """The record was not changed."""
 
@@ -169,7 +173,6 @@ def replace(p: Path, text: str) -> None:
     try:
         with os.fdopen(handle, "w") as out:
             out.write(text)
-        os.chmod(temp, 0o644)
         os.replace(temp, p)
     finally:
         Path(temp).unlink(missing_ok=True)
@@ -192,8 +195,11 @@ def save(state: dict, cwd: str | None = None) -> None:
 def status_entries(r: Path) -> tuple[str, list[tuple[str, str]]]:
     """HEAD's commit ("" before the first one), and (path, the path it was renamed or copied from, or "") per uncommitted
     change, NUL-separated so non-ASCII, spaces and quotes survive. One git process gives both."""
-    entries = iter(git(r, "-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall",
-                       "--ignore-submodules=none", "--", *EXCLUDE).split("\0"))
+    out = subprocess.run(["git", "-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall",
+                          "--ignore-submodules=none", "--", *EXCLUDE], cwd=r, capture_output=True, text=True, check=False)
+    if out.returncode or "# branch.oid " not in out.stdout:
+        raise GitError(f"git status failed in {r}: {out.stderr.strip()[:300]}")
+    entries = iter(out.stdout.split("\0"))
     head, found = "", []
     for entry in entries:
         kind = entry[:1]
@@ -211,21 +217,25 @@ def status_entries(r: Path) -> tuple[str, list[tuple[str, str]]]:
 
 
 def changed_paths(r: Path) -> list[str]:
-    """Paths with uncommitted changes; a rename yields its new name."""
-    return sorted(new for new, _ in status_entries(r)[1])
+    """Paths with uncommitted changes; a rename yields its new name. None where git cannot say: the tree's own hash, not
+    this list, is what a gate rests on."""
+    try:
+        return sorted(new for new, _ in status_entries(r)[1])
+    except GitError:
+        return []
 
 
 def file_digest(f: Path) -> bytes:
     """Content for ordinary files; size plus mtime for big ones, so an in-place edit still changes the hash."""
     try:
-        stat = f.stat()
-        return f.read_bytes() if stat.st_size < BIG_FILE else f"{stat.st_size}:{stat.st_mtime_ns}".encode()
+        info = f.stat()
+        return f.read_bytes() if info.st_size < BIG_FILE else f"{info.st_size}:{info.st_mtime_ns}".encode()
     except OSError:
         return b"gone"
 
 
 def entry_digest(f: Path) -> str:
-    """What a commit of this path would hold: a link's target, a file's exec bit and content, a nested repository's own tree."""
+    """What a commit of this path would hold: a link's target, a file's exec bit and content, a nested repository's commit and changes."""
     try:
         mode = f.lstat().st_mode
         if stat.S_ISLNK(mode):
@@ -234,7 +244,14 @@ def entry_digest(f: Path) -> str:
         return "gone"
     if stat.S_ISREG(mode):
         return f"{'exec' if mode & stat.S_IXUSR else 'file'} {hashlib.sha1(file_digest(f)).hexdigest()}"
-    return "repo " + hash_of(snapshot(str(f))) if (f / ".git").exists() else "other"
+    if not (f / ".git").exists():
+        return "other"
+    head, entries = status_entries(f)  # by its commit, not its tree: one git per nested repository that changed
+    return "repo " + hash_of((head, digests(f, entries)))
+
+
+def digests(r: Path, entries: list[tuple[str, str]]) -> dict[str, str]:
+    return {name: entry_digest(r / name) for name in sorted({name for entry in entries for name in entry if name})}
 
 
 def head_tree(r: Path, head: str) -> str:
@@ -245,7 +262,10 @@ def head_tree(r: Path, head: str) -> str:
     noted = load(str(r)).get("checked_head")
     if isinstance(noted, list) and len(noted) == 2 and noted[0] == head:
         return str(noted[1])
-    return git(r, "rev-parse", "--verify", "-q", f"{head}^{{tree}}").strip()
+    tree = git(r, "rev-parse", "--verify", "-q", f"{head}^{{tree}}").strip()
+    if not tree:
+        raise GitError(f"git cannot read the tree of {head} in {r}")
+    return tree
 
 
 def snapshot(cwd: str | None = None) -> tuple[str, dict[str, str]]:
@@ -253,8 +273,7 @@ def snapshot(cwd: str | None = None) -> tuple[str, dict[str, str]]:
     the same content keeps its hash under another commit."""
     r = root(cwd)
     head, entries = status_entries(r)
-    names = sorted({name for entry in entries for name in entry if name})
-    return head_tree(r, head), {name: entry_digest(r / name) for name in names}
+    return head_tree(r, head), digests(r, entries)
 
 
 def hash_of(taken: tuple[str, dict[str, str]]) -> str:
@@ -262,16 +281,36 @@ def hash_of(taken: tuple[str, dict[str, str]]) -> str:
 
 
 def tree_hash(cwd: str | None = None) -> str:
-    return hash_of(snapshot(cwd))
+    """The tree's name. Where git cannot say what the tree is, a value no record holds, so every gate stays closed."""
+    try:
+        return hash_of(snapshot(cwd))
+    except GitError as exc:
+        print(f"sdlc: {exc}", file=sys.stderr)
+        return f"unreadable {os.urandom(8).hex()}"
+
+
+TREE_S = 300  # a git call that builds the commit tree; past it, no tree is recorded
+
+
+def not_committable(r: Path) -> bool:
+    """A path differs from what any commit here would hold: a nested repository with changes of its own, or a file git is
+    told to overlook."""
+    names = [name for entry in status_entries(r)[1] for name in entry if name]
+    for name in names:
+        if (r / name / ".git").exists():
+            out = subprocess.run(["git", "status", "--porcelain", "--ignore-submodules=none"], cwd=r / name, capture_output=True, text=True, check=False)
+            if out.returncode or out.stdout:
+                return True
+    listed = git(r, "ls-files", "-v", "-z").split("\0")
+    return any((entry[:1] == "S" or entry[:1].islower()) and os.path.lexists(r / entry[2:]) for entry in listed)
 
 
 def commit_tree(cwd: str | None = None) -> str | None:
     """The id of the tree a commit of everything would give, so "HEAD's tree was tested" stays one rev-parse after the
     commit. Built with a temporary index and object folder: the repository's own are only read. None when there is no
-    such tree: a nested repository holds changes no commit here can carry, or git refused."""
+    such tree (see not_committable) or git refused."""
     r = root(cwd)
-    if any((r / name / ".git").exists() and git(r / name, "status", "--porcelain", "--ignore-submodules=none")
-           for entry in status_entries(r)[1] for name in entry if name):
+    if not_committable(r):
         return None
     index, objects = (r / git(r, "rev-parse", "--git-path", name).strip() for name in ("index", "objects"))
     with tempfile.TemporaryDirectory(prefix="sdlc-tree-") as scratch:
@@ -281,9 +320,9 @@ def commit_tree(cwd: str | None = None) -> str | None:
             os.mkdir(env["GIT_OBJECT_DIRECTORY"])
             if index.exists():
                 shutil.copy2(index, env["GIT_INDEX_FILE"])  # its time too, or git would trust a stale entry
-            added = subprocess.run(["git", "add", "-A"], cwd=r, env=env, capture_output=True, check=False)
-            written = subprocess.run(["git", "write-tree"], cwd=r, env=env, capture_output=True, text=True, check=False)
-        except OSError:
+            added = subprocess.run(["git", "add", "-A"], cwd=r, env=env, capture_output=True, check=False, timeout=TREE_S)
+            written = subprocess.run(["git", "write-tree"], cwd=r, env=env, capture_output=True, text=True, check=False, timeout=TREE_S)
+        except (OSError, subprocess.TimeoutExpired):
             return None
     return written.stdout.strip() if added.returncode == 0 == written.returncode else None
 
@@ -461,7 +500,10 @@ def base_tip(state: dict, cwd: str | None = None) -> str | None:
 
 def record_review(cwd: str | None = None) -> None:
     """Called by the SubagentStop hook (reviewrec.py) when a reviewer finishes: bound to HEAD and the uncommitted tree."""
-    attested = {"reviewed_head": head_sha(cwd), "reviewed_tree": tree_hash(cwd)}
+    head = head_sha(cwd)
+    attested: dict = {"reviewed_head": head, "reviewed_tree": tree_hash(cwd)}
+    if head:
+        attested["checked_head"] = [head, head_tree(root(cwd), head)]  # so the PR gate starts no second git either
     try:
         update(lambda s: {**s, **attested}, cwd)
     except RecordError as exc:
@@ -478,8 +520,9 @@ def main(argv: list[str]) -> int:
     if cmd == "context":
         return set_context(args)
     if cmd in TRANSITIONS:
+        based = record_base({}) if cmd == "base" else None  # asked before the lock: it can take seconds
         try:
-            update(lambda s: TRANSITIONS[cmd](s, args))
+            update(lambda s: TRANSITIONS[cmd](s, args) if based is None else {**s, **based})
         except RecordError as exc:
             print(f"sdlc: {exc}", file=sys.stderr)
             return 1

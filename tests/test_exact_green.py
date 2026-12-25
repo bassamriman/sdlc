@@ -2,7 +2,9 @@
 and can be waited for. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -102,7 +104,7 @@ class Repo(unittest.TestCase):
 
 
 class EditedWhileItRan(Repo):
-    HELD = "touch .sdlc/started; while [ ! -f .sdlc/go ]; do sleep 0.05; done"
+    HELD = "touch .sdlc/started; while [ -d .sdlc ] && [ ! -f .sdlc/go ]; do sleep 0.05; done"
 
     def test_a_step_that_rewrites_a_tracked_file_is_not_green_and_names_it(self) -> None:
         self.stack("echo two > a.txt")
@@ -282,7 +284,7 @@ class TheTreeACommitWouldGive(Repo):
 
 
 class TheRecordHasSeveralWriters(Repo):
-    WRITER = ("import sys; sys.path.insert(0, sys.argv[1]); import state\n"
+    WRITER = ("import sys; sys.path.insert(0, sys.argv[1]); import state; state.LOCK_WAIT_S = 60\n"
               "for i in range(30): assert state.main(['state.py', 'set', f'{sys.argv[2]}-{i}', 'v']) == 0")
 
     def record(self) -> Path:
@@ -352,7 +354,7 @@ class TheRecordHasSeveralWriters(Repo):
 
 
 class WaitingForACheck(Repo):
-    HELD = "touch .sdlc/started; while [ ! -f .sdlc/go ]; do sleep 0.05; done"
+    HELD = "touch .sdlc/started; while [ -d .sdlc ] && [ ! -f .sdlc/go ]; do sleep 0.05; done"
 
     def running(self, command: str):
         self.stack(f"{self.HELD}; {command}", timeout_s=30)
@@ -443,7 +445,17 @@ class StepsEndWithTheCheck(Repo):
     def test_a_child_in_its_own_session_ends_with_the_limit(self) -> None:
         program = ("import pathlib, subprocess; child = subprocess.Popen(['sleep', '600'], start_new_session=True); "
                    "pathlib.Path('child').write_text(str(child.pid)); child.wait()")
-        out, why = perf.bounded(f'{sys.executable} -c "{program}"', self.dir, 5)
+        child = self.dir / "child"
+
+        class OverItsLimit(subprocess.Popen):
+            def wait(self, timeout=None):
+                if timeout == 600:  # the step: over its limit once its child is there, however slow the machine
+                    until(lambda: child.exists() and child.read_text())
+                    raise subprocess.TimeoutExpired("step", timeout)
+                return super().wait(timeout)
+
+        with unittest.mock.patch.object(perf.subprocess, "Popen", OverItsLimit):
+            out, why = perf.bounded(f'{sys.executable} -c "{program}"', self.dir, 600)
         self.assertIsNone(out, why)
         pid = int((self.dir / "child").read_text())
         self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
@@ -472,6 +484,56 @@ class BoundedOutput(Repo):
         out = self.check()
         self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
         self.assertIn("tets", out.stdout)
+
+
+class ReviewFindings(Repo):
+    def test_a_tree_git_cannot_read_is_never_green(self) -> None:
+        self.stack()
+        self.assertEqual(self.check().returncode, 0)
+        (self.dir / ".git" / "index").write_bytes(b"not an index")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(self.green())
+        out = self.check()
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertIn("git could not read the tree", out.stdout)
+        self.assertNotIn("\nGREEN", out.stdout)
+
+    def test_a_perf_report_that_was_cut_is_not_judged(self) -> None:
+        noise = "head -c 1500000 /dev/zero | tr '\\0' 'n'; echo"
+        rows = f"""echo '{{"route": "/", "lcp_ms": 1000}}'; {noise}; echo '{{"route": "/slow", "lcp_ms": 9000}}'; {noise}; echo '{{"route": "/b", "lcp_ms": 1100}}'"""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), unittest.mock.patch.object(perf.frontend, "changed", lambda *_: None):
+            passed = perf.gate({"commands": {"perf": rows}, "budgets": {"lcp_ms": 2500}}, self.dir)
+        self.assertFalse(passed, said.getvalue())
+        self.assertIn("cut", said.getvalue())
+
+    def test_later_matching_lines_do_not_push_out_tests_that_never_loaded(self) -> None:
+        filler = "head -c 1200000 /dev/zero | tr '\\0' 'a'; echo"
+        command = (f"{filler}; echo 'ImportError: Failed to import test module: x'; "
+                   "for i in $(seq 40); do echo 'request failed in 0.3s'; done; "
+                   f"{filler}; echo 'Found 1 errors.'; exit 1")
+        self.assertIsNone(check.measure(command, self.dir)[2])
+
+    def test_an_unreadable_record_does_not_cost_the_scan_its_findings(self) -> None:
+        (self.dir / ".sdlc" / "state.json").write_text("{half")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertTrue(scan.slice_warn_due(self.dir, 500))
+
+    def test_a_red_run_after_a_green_one_of_the_same_tree_is_what_wait_answers(self) -> None:
+        self.stack("test ! -f .sdlc/broken")
+        self.assertEqual(self.check().returncode, 0)
+        (self.dir / ".sdlc" / "broken").touch()
+        self.assertEqual(self.check().returncode, 1)
+        out = self.check("--wait")
+        self.assertEqual(out.returncode, 1, out.stdout)
+
+    def test_a_path_git_is_told_to_overlook_records_no_commit_tree(self) -> None:
+        self.stack()
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            git(self.dir, "update-index", flag, "a.txt")
+            (self.dir / "a.txt").write_text("local\n")
+            self.assertIsNone(state.commit_tree(str(self.dir)), flag)
+            git(self.dir, "update-index", flag.replace("--", "--no-"), "a.txt")
 
 
 if __name__ == "__main__":
