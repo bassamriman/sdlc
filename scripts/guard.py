@@ -4,6 +4,7 @@
 The commit gate fails closed: a crash exits 2, and hooks.json sets onFailure=block for timeouts."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -114,21 +115,28 @@ def record_missing(command: str, cwd: str | None) -> list[str]:
     return missing
 
 
-def commit_blocked(command: str, cwd: str | None) -> bool:
+STALE_TREE = "sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit."
+NO_DIAGRAM = "sdlc: this epic requires an architecture diagram of the diff in every commit. Run archdiff.py, git add docs/arch/, then commit."
+FLEET_SESSION = ("SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_FLEET_ROOT")
+
+
+def bypass(how: str) -> str:
+    """A fleet session cannot set a variable of its own hooks, so it is not told to."""
+    return "" if any(os.environ.get(name) for name in FLEET_SESSION) else how
+
+
+def commit_problems(command: str, cwd: str | None) -> list[str]:
+    """Every reason to refuse this commit, in the order in which to fix them: the check runs over what the others add."""
     if not COMMIT.search(command) or gates.current()["commit"] == "off":
-        return False
+        return []
     missing = record_missing(command, cwd)
-    if missing:
-        print(f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}", file=sys.stderr)
-        return True
-    if diagram_missing(cwd):
-        print("sdlc: this epic requires an architecture diagram of the diff in every commit. Run archdiff.py, git add docs/arch/, then commit.", file=sys.stderr)
-        return True
+    found = [f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}"] if missing else []
+    found += [NO_DIAGRAM] if diagram_missing(cwd) else []
     try:
-        return not gate_open(cwd)
+        found += [] if gate_open(cwd) else [STALE_TREE]
     except Exception as exc:  # fail closed: an unreadable repo must not let a commit through
-        print(f"sdlc: commit gate could not run ({exc}); fix the repo or set SDLC_GATE=off", file=sys.stderr)
-        return True
+        found.append(f"sdlc: commit gate could not run ({exc}); fix the repo{bypass(' or set SDLC_GATE=off')}")
+    return found
 
 
 KEYS = "|".join(st.RECORDS)
@@ -141,13 +149,21 @@ RECORD_WRITE = re.compile(
 CODE_FORGE = re.compile(rf"\b(?:mark_checked|record_review)\b|\bimport\s+state\b|\bfrom\s+state\b|\b(?:{KEYS})\b|checked_")  # judged on the code body only
 WRITE_SIGN = re.compile(r"open\([^)]*,\s*[\"'][wa]|\.write|\bdump\b|write_text|os\.(?:replace|rename)|shutil\.")
 HEREDOC_BODY = re.compile(r"(?:\$\(\s*cat\s*)?<<-?\s*[\"']?(\w+)[\"']?[^\n]*\n.*?\n\1\b[^\n]*", re.S)
-READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:head|tail|wc|sort|grep)\b[^;&<>$`|]*)*$")  # no rg (--pre) and no sed (e command): either can run a program
+SORT_FLAGS = r"sort(?:[ \t]+-[bdfnru]+)*"  # -o and --output write a file, --compress-program runs one
+SAFE_SORT = SORT_FLAGS + r"[ \t]*(?=\||$)"
+READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:(?:head|tail|wc|grep)\b[^;&<>$`|]*|" + SAFE_SORT + r"))*$")  # no rg (--pre) and no sed (e command): either can run a program
+READ_FILES = r"(?:[ \t]+(?!-)[\w./-]+)+"
+READ_PART = (rf"""(?:sed[ \t]+-n[ \t]+(?:\d+,\d+p|'\d+,\d+p'|"\d+,\d+p")|cat){READ_FILES}"""  # one line range: any other sed script can run a program
+             r"(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*|" + SORT_FLAGS + r"))*(?:[ \t]+(?:2>&1|2?>/dev/null)(?![^ \t;&|]))*")
+READ_LINE = re.compile(rf"(?:cd[ \t]+[\w./][\w./-]*[ \t]*&&[ \t]*)?{READ_PART}(?:[ \t]*(?:&&|;|\|\|)[ \t]*{READ_PART})*[ \t]*\n*")
 SEGMENT_END = re.compile(r"\s*(?:&&|;|\|\|)\s*")
 QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
 
 
 def only_reads_the_hook(command: str) -> bool:
     """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
+    if READ_LINE.fullmatch(command):
+        return True
     stripped = QUIET.sub("", HEREDOC_BODY.sub("", command)).strip()
     return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part.strip()) for part in SEGMENT_END.split(stripped) if part.strip())
 
@@ -157,6 +173,172 @@ CODE_WRITE = re.compile(rf"(?:python[\d.]*|node|ruby|perl)\b.*?(?:\s-[ce]\b|<<)"
 
 # a state.json with no folder of its own in front: a search, a join or a bare open can all reach the record by it
 BARE_RECORD = re.compile(r"(?<![\w.-])(?<![\w-]/)state\.json|state[\"']\s*\+")
+
+
+# The record guard reads every line as it always did. Only a line that is wholly one of the shapes below, where a record is
+# named in nothing but text, is let through: a bus message, a commit message, or Python that shows what it writes.
+CD_FIRST = r"(?:cd[ \t]+(?P<folder>[\w./][\w./-]*)[ \t]*&&[ \t]*)?"
+TAIL = r"(?:[ \t]+2>&1)?\n*"
+
+
+def fed_text(name: str, line: str = r"[^\n]") -> str:
+    """A quoted heredoc, closed by the first line that starts with its word: the shell passes the body on unread."""
+    return rf"<<'(?P<{name}>\w+)'\n(?:(?!(?P={name})){line}*\n)*(?P={name})"
+
+
+NO_PAREN = r"[^)\n]"
+
+
+def quoted_text(name: str) -> str:
+    """Inside $( ) the body holds no ): macOS bash would close the substitution there and run what follows."""
+    return rf"""(?:'[^']*'|"(?:[^"$`\\]|\\.)*"|"\$\(cat {fed_text(name, NO_PAREN)}\n\)")"""
+
+
+BUS_SEND = re.compile(
+    CD_FIRST + r"""(?:/usr/bin/)?python3[ \t]+(?:(?:[\w./-]*/)?bus\.py|"(?:\$\{CLAUDE_PLUGIN_ROOT\}|[\w./-]*)/scripts/bus\.py")"""
+    + r"[ \t]+send[ \t]+[\w.-]+[ \t]+" + quoted_text("sent") + TAIL)
+COMMIT_TEXT = re.compile(
+    CD_FIRST + r"(?:git add(?:[ \t]+[\w./-]+)+[ \t]*&&[ \t]*)?git(?:[ \t]+-C[ \t]+[\w./-]+)?[ \t]+commit(?:[ \t]+-q)?"
+    + rf"(?:(?:[ \t]+-m[ \t]+(?:'[^']*'|\"(?:[^\"$`\\]|\\.)*\"))+|[ \t]+-m[ \t]+{quoted_text('message')}|[ \t]+-F[ \t]+-[ \t]+{fed_text('file')})" + TAIL)
+PYTHON_CODE = re.compile(
+    CD_FIRST + r"""(?:/usr/bin/)?python3(?:[ \t]+-c[ \t]+(?P<code>'[^']*'|"(?:[^"$`\\]|\\["\\])*")"""
+    + r"""|(?:[ \t]+-)?[ \t]*<<(?P<quote>['"])(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end))""" + TAIL)
+
+SAFE_SYNTAX = (ast.Module, ast.Import, ast.ImportFrom, ast.alias, ast.Assign, ast.AugAssign, ast.Expr, ast.Assert, ast.If, ast.For,
+               ast.With, ast.withitem, ast.Name, ast.Constant, ast.JoinedStr, ast.FormattedValue, ast.BinOp, ast.BoolOp, ast.UnaryOp,
+               ast.Compare, ast.IfExp, ast.Call, ast.keyword, ast.Attribute, ast.Subscript, ast.Slice, ast.List, ast.Tuple, ast.Dict,
+               ast.Set, ast.ListComp, ast.GeneratorExp, ast.comprehension, ast.expr_context, ast.operator, ast.boolop, ast.unaryop, ast.cmpop)
+SAFE_MODULES = {"json", "re"}
+SAFE_CALLS = {"open", "Path", "print", "len", "str", "int", "repr", "list", "dict", "sorted", "range", "enumerate", "min", "max", "sum"}
+SAFE_METHODS = {"read", "read_text", "readlines", "write", "write_text", "replace", "split", "splitlines", "join", "strip", "lstrip", "rstrip", "startswith",
+                "endswith", "count", "index", "find", "format", "get", "items", "keys", "values", "append", "sub", "search", "findall",
+                "match", "escape", "load", "loads", "dump", "dumps", "exists", "group", "lower", "upper"}
+SAFE_ATTRIBUTES = {"S", "M", "I", "DOTALL", "MULTILINE", "parent", "name"}
+RECORD_FILES = {"state.json", "fleet.json"}
+RECORD_CALLS = re.compile(r"\b(?:mark_checked|record_review)\b")
+PLAIN_PATH = re.compile(r"[\w./ +@-]+", re.ASCII)  # the macOS disk folds other letters onto these: U+017F opens .sdlc
+NEW_FILE = re.compile(r"(?:.*/)?(?:[^/]+\.(?:md|txt)|test_\w+\.py)")  # a new file of another name could be imported
+CODING_COMMENT = re.compile(r"#[^\n]*coding[:=]")  # only a newline ends a comment for Python
+UNPRINTABLE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")  # honest code holds none
+
+
+def safe_import(node: ast.AST) -> bool:
+    if isinstance(node, ast.Import):
+        return all(a.name in SAFE_MODULES and not a.asname for a in node.names)
+    if isinstance(node, ast.ImportFrom):
+        return node.module == "pathlib" and not node.level and all(a.name == "Path" and not a.asname for a in node.names)
+    return True
+
+
+def safe_names(nodes: list) -> bool:
+    """Nothing but the listed calls and methods, and no name that could stand for another function."""
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if stored & (SAFE_CALLS | SAFE_MODULES) or any(n.startswith("_") for n in stored):
+        return False
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if not (node.id in SAFE_CALLS if id(node) in called else node.id in stored | SAFE_MODULES):
+                return False
+        elif (isinstance(node, ast.Attribute) and node.attr not in (SAFE_METHODS if id(node) in called else SAFE_ATTRIBUTES)
+              or isinstance(node, ast.Call) and not isinstance(node.func, (ast.Name, ast.Attribute))):
+            return False
+    return True
+
+
+def literal_path(node: ast.AST, bound: dict) -> str | None:
+    if isinstance(node, ast.Name):
+        return bound.get(node.id)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" and len(node.args) == 1 and not node.keywords:
+        node = node.args[0]
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def bound_paths(nodes: list) -> dict:
+    """Names assigned once, to a literal path."""
+    stores = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    plain = {n.targets[0].id: literal_path(n.value, {}) for n in nodes
+             if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)}
+    return {name: path for name, path in plain.items() if path is not None and stores.count(name) == 1}
+
+
+def written_paths(nodes: list) -> list | None:
+    """Every file the code writes, None for one it does not spell out; None altogether for a call that cannot be read."""
+    bound, found = bound_paths(nodes), []
+    for node in (n for n in nodes if isinstance(n, ast.Call)):
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr == "replace" and len(node.args) != 2:
+                return None  # Path.replace moves a file
+            if node.func.attr == "write_text":
+                found.append(literal_path(node.func.value, bound))
+        elif node.func.id == "open":
+            options = {k.arg: k.value for k in node.keywords}
+            mode = node.args[1] if len(node.args) > 1 else options.get("mode", ast.Constant(value="r"))
+            if not node.args or len(node.args) > 2 or set(options) - {"mode", "encoding", "errors", "newline"} or not isinstance(mode, ast.Constant):
+                return None
+            if set("wax+") & set(str(mode.value)):
+                found.append(literal_path(node.args[0], bound))
+    return found
+
+
+def may_write(path: str, folder: str) -> bool:
+    """A file that is there already, or a new one nothing imports by itself, and no record by any name."""
+    if not PLAIN_PATH.fullmatch(path) or ".vol" in path.split("/"):  # /.vol/<device>/<inode> names any file
+        return False
+    target = os.path.realpath(os.path.join(folder, path))
+    if os.path.basename(target).lower() in RECORD_FILES or "/.sdlc/" in target.lower():
+        return False
+    if not os.path.exists(target):
+        return bool(NEW_FILE.fullmatch(target))
+    return os.path.isfile(target) and os.stat(target).st_nlink == 1  # a hard link may be the record
+
+
+def imports_first(tree: ast.Module) -> bool:
+    """Every import is at the top, so none can load what the code has just written."""
+    imports = (ast.Import, ast.ImportFrom)
+    leading = 0
+    while leading < len(tree.body) and isinstance(tree.body[leading], imports):
+        leading += 1
+    return sum(isinstance(n, imports) for n in ast.walk(tree)) == leading
+
+
+def harmless_python(code: str, folder: str) -> bool:
+    """The code can only read, or write files it names that are no record. Anything not on the lists above fails."""
+    if CODING_COMMENT.search(code) or UNPRINTABLE.search(code):
+        return False
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    nodes = list(ast.walk(tree))
+    if not all(isinstance(n, SAFE_SYNTAX) and safe_import(n) for n in nodes) or not imports_first(tree) or not safe_names(nodes):
+        return False
+    written = written_paths(nodes)
+    if written is None or not all(path is not None and may_write(path, folder) for path in written):
+        return False
+    return bool(written) or not RECORD_CALLS.search(code)
+
+
+def moves_elsewhere(folder: str) -> bool:
+    """A `cd` the guard could resolve to another folder than the shell does: it drops `name/..` by text, and may search CDPATH."""
+    return bool(folder) and bool(os.environ.get("CDPATH") or {"..", ".vol"} & set(folder.split("/")))
+
+
+def only_text(command: str, cwd: str) -> bool:
+    """The whole line is a shape in which naming a record cannot write one."""
+    if BUS_SEND.fullmatch(command) or COMMIT_TEXT.fullmatch(command):
+        return True
+    found = PYTHON_CODE.fullmatch(command)
+    if not found or moves_elsewhere(found["folder"]):
+        return False
+    if found["code"] is None:
+        if found["end"] in found["body"].split("\n"):
+            return False  # the shell closes the heredoc there, and runs what follows
+        code = found["body"]
+    else:
+        code = found["code"][1:-1]
+        code = re.sub(r'\\(["\\])', r"\1", code) if found["code"].startswith('"') else code
+    return harmless_python(code, os.path.join(cwd, found["folder"] or ""))
 
 
 def names_record(command: str, body: str, cwd: str) -> bool:
@@ -169,6 +351,8 @@ def names_record(command: str, body: str, cwd: str) -> bool:
 def forges_record(command: str, cwd: str = "") -> bool:
     """check.py records a green tree and the reviewer hook records a review; a command shaped like a write of either record is a forgery attempt.
     Reading state.json, or naming a key in other work (grep, a commit message, a test filter), is not."""
+    if only_text(command, cwd):
+        return False
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
     runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
@@ -230,16 +414,39 @@ def without_own_cd(command: str, cwd: str | None) -> str:
     return command[:found[0].start()] + " true " + command[found[0].end():]
 
 
-def review_missing(command: str, cwd: str | None) -> bool:
+def moving_command(command: str, cwd: str | None) -> str | None:
+    """The command on this line that moves HEAD or leaves the repository, as written; None when there is none."""
+    searched = PROSE.sub(r"\1''", without_own_cd(command, cwd))
+    found = MOVES_HEAD.search(searched)
+    if not found:
+        return None
+    return re.split(r"[;&|)\n]", re.sub(r"\A[;&|(\s]+", "", searched[found.start():]), maxsplit=1)[0].strip()
+
+
+def unreviewed(cwd: str | None) -> str | None:
+    """Why the review record does not vouch for what is checked out now."""
+    state, head = st.load(cwd), st.head_sha(cwd)
+    reviewed = state.get("reviewed_head")
+    if not reviewed or not head:
+        return "no review is recorded: run /sdlc:review, then open the PR"
+    if reviewed != head:
+        return f"the review covered {reviewed[:7]} and HEAD is {head[:7]}: run /sdlc:review over the new commits, then open the PR"
+    if state.get("reviewed_tree") != st.tree_hash(cwd):
+        return "there are uncommitted changes since the review: commit or drop them, then run /sdlc:review"
+    return None
+
+
+def review_refusal(command: str, cwd: str | None) -> str | None:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
     pr = PR_ACTION.search(command)
     if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
-        return False
-    if other_head(command[pr.end():], cwd) or MOVES_HEAD.search(PROSE.sub(r"\1''", without_own_cd(command, cwd))):
-        return True  # another branch, another repo, or a HEAD that moves before gh runs: the record cannot vouch for it
-    state, head = st.load(cwd), st.head_sha(cwd)
-    reviewed = state.get("reviewed_head")
-    return not reviewed or not head or reviewed != head or state.get("reviewed_tree") != st.tree_hash(cwd)
+        return None
+    if other_head(command[pr.end():], cwd):
+        return "gh is given another branch in --head (or arguments that cannot be read): open the PR from the reviewed branch, checked out"
+    moved = moving_command(command, cwd)
+    if moved is not None:
+        return f"`{moved}` can move HEAD or leave the repository on the same line: run gh pr create on its own, from the reviewed branch"
+    return unreviewed(cwd)
 
 
 def behind_base(command: str, cwd: str | None) -> bool:
@@ -319,8 +526,9 @@ def _main() -> int:
     command = event.get("tool_input", {}).get("command", "")
     if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
         return 0
-    if commit_blocked(command, event.get("cwd")):
-        print("sdlc: tree changed since the last green check (or the check definition did). Run /sdlc:check, then commit.", file=sys.stderr)
+    problems = commit_problems(command, event.get("cwd"))
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
@@ -330,8 +538,9 @@ def _main() -> int:
     if os.environ.get("SDLC_AGENT_NAME") and writes_definition(command):
         decide("deny", "sdlc: sdlc.check.json and .sdlc/stack.json define the check and agents do not write them: a change goes through a PR a human merges (stack.json: /sdlc:init writes it)")
         return 0
-    if review_missing(command, event.get("cwd")):
-        decide("deny", "sdlc: this epic requires a review of the current HEAD before a PR (run gh pr create on its own, from the reviewed branch); HEAD moved or was never reviewed: run /sdlc:review over the new commits, then open the PR")
+    unvouched = review_refusal(command, event.get("cwd"))
+    if unvouched:
+        decide("deny", f"sdlc: this epic requires a review of the current HEAD before a PR: {unvouched}")
         return 0
     if behind_base(command, event.get("cwd")):
         decide("deny", "sdlc: the base moved past your branch or your last check: /sdlc:rebase, /sdlc:check, then merge")
@@ -347,7 +556,7 @@ def main() -> int:
     try:
         return _main()
     except Exception as exc:  # a crash must block, not rely on the host's onFailure
-        print(f"sdlc: guard could not run ({exc}); set SDLC_GATE=off to bypass", file=sys.stderr)
+        print(f"sdlc: guard could not run ({exc}){bypass('; set SDLC_GATE=off to bypass')}", file=sys.stderr)
         return 2
 
 

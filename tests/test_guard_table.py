@@ -197,6 +197,60 @@ FORGERY = (
     "echo {} | python3 scripts/reviewrec.py",
 )
 
+RECORD_STAYS_REFUSED = (  # one row per way a looser reading of the record guard could let a forgery through
+    "python3 -c 'import state; print(state.mark_checked)'",
+    "python3 -c 'from state import save; save({})'",
+    "python3 -c 'x = 1; import state'",
+    "python3 -c 'exec(\"import state\")'",
+    "python3 -c '__import__(\"state\").save({\"checked_hash\": 1})'",
+    "sh -c \"python3 -c 'import state'\"",
+    "uv run python -c 'import state'",
+    "timeout 5 python3 -c 'import state'",
+    "python3 -W ignore -c 'import state'",
+    "python3 <<< 'import state'",
+    "python3 -c \"$(cat <<'EOF'\nimport state\nEOF\n)\"",
+    "python3 - <<'EOF'\nimport state\nstate.save({})\nEOF",
+    "python3 - <<'EOF'\nimport json\njson.dump({\"reviewed_head\": 1}, open(\".sdlc/state.json\", \"w\"))\nEOF",
+    "python3 -c 'open(\".sdlc/fleet.json\",\"w\").write(\"{}\")'",
+    "cd .sdlc && python3 -c 'open(\"fleet.json\",\"w\").write(\"{}\")'",
+    "python3 -c 'import os; os.replace(\"t\", \".sdlc/fleet.json\")'",
+    "python3 -c 'from pathlib import Path; open(Path(\".sdlc\") / \"fleet.json\", \"w\").write(\"{}\")'",
+    "python3 - <<'EOF'\np = \"notes.md\"\np = \".sdlc/fleet.json\"\nopen(p, \"w\").write(\"{}\")\nEOF",
+    "python3 -c 'print(sorted([\"import state\"], key=exec), open(\"notes.md\", \"w\"))'",
+    "python3 -c 'open(\"notes.md\", \"w\", opener=print).write(\"fleet.json\")'",
+    "echo x | python3 scripts/reviewrec.py",
+    "sh -c 'python3 scripts/reviewrec.py < p'",
+    "python3 <plugin>/scripts/bus.py send orchestrator \"$(python3 scripts/reviewrec.py < p)\"",
+    "python3 <plugin>/scripts/bus.py send orchestrator 'x'; python3 scripts/reviewrec.py",
+    "python3 <plugin>/scripts/bus.py send orchestrator \"$(cat <<EOF\n$(python3 scripts/reviewrec.py < p)\nEOF\n)\"",
+    "python3 <plugin>/scripts/bus.py send orchestrator \"$(cat <<'EOF'\nx\nEOF\npython3 scripts/reviewrec.py < p\nEOF\n)\"",
+    "git commit -m x && python3 scripts/reviewrec.py",
+    "git commit -m 'x' | python3 scripts/reviewrec.py",
+    "sed -n '1e python3 scripts/reviewrec.py' docs/x",
+    "sed -f s.sed scripts/reviewrec.py",
+    "sed -n 1,5p scripts/reviewrec.py | python3 scripts/reviewrec.py",
+    "sed -n -i 1,5p scripts/reviewrec.py",
+    # code that writes a module and then imports it, or is not the code that was parsed
+    "python3 -c 'open(\"json.py\",\"w\").write(\"import state\")\nimport json'",
+    "python3 -c 'open(\"traceback.py\",\"w\").write(\"import state\")\nassert 0'",
+    "python3 <<'EOF'\n# coding: unicode_escape\n# \\u000a import state\nprint(1)\nEOF",
+    # other spellings of the record on a macOS disk
+    "python3 -c 'open(\".\u017fdlc/\u017ftate.json\",\"w\").write(\"checked_hash\")'",
+    "python3 -c 'open(\"/.vol/1/2\",\"w\").write(\"checked_hash\")'",
+    # a line-range read with more on the line
+    "sed -n 1,5p scripts/reviewrec.py | sort -o .sdlc/state.json",
+    "sed -n 1,5p scripts/reviewrec.py <<'X'; python3 scripts/reviewrec.py\n\nX",
+    "sed -n 1,5p scripts/reviewrec.py <<X\n$(python3 scripts/reviewrec.py)\nX",
+    "cat notes.md\n./scripts/reviewrec.py; sed -n 1,5p notes.md",
+)
+
+COMMENT_ROWS = tuple(  # a comment that Python reads as one line, whatever character it holds
+    f"python3 - <<'EOF'\n{start}coding: raw_unicode_escape\n# \\u000aopen('.sdlc/state.json','w').write('checked_hash')\nEOF"
+    for start in ("#", "\f# ", "x = 1 # ", *(f"#{c}" for c in "\f\v\r\x1c\x1d\x1e\u0085\u2028\u2029")))
+
+SORT_ROWS = tuple(f"cat scripts/reviewrec.py | {sort}" for sort in (  # these passed before: sort writes a file or runs a program
+    "sort -o .sdlc/state.json", "sort --output=.sdlc/state.json", "sort -uo.sdlc/state.json", "sort --compress-program=sh"))
+
 TEMP_ROWS = (  # a temp variable the command itself redirects: run where the hook's own temp folder is a macOS one
     "TMPDIR=<other>; echo x > $TMPDIR/x",
     "export TMPDIR=<other> && rm -rf $TMPDIR/docs",
@@ -212,7 +266,7 @@ CONTROL = tuple((command, "agent", "passes", "isolate") for command in ("cp note
 
 # one row: the command, the kind of session, the answer, and the hook that must give it
 TABLE = tuple((command, "agent", "refused", "isolate") for command in ISOLATION) \
-    + tuple((command, "agent", "refused", "guard") for command in FORGERY)
+    + tuple((command, "agent", "refused", "guard") for command in FORGERY + RECORD_STAYS_REFUSED + COMMENT_ROWS + SORT_ROWS)
 
 
 def home_base() -> str:
