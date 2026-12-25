@@ -9,7 +9,7 @@ from pathlib import Path
 import bus
 import fleet_sessions
 import fleet_wakes
-from fleet_core import _load, load_fleet
+from fleet_core import _load, _store, load_fleet
 
 UNREAD_RESTART_SECONDS = 900
 
@@ -71,5 +71,10 @@ def ring_all(root: Path, me: str = bus.ORCHESTRATOR) -> list[str]:
 def tell_forked(root: Path, name: str) -> None:
     from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
 
+    path, sid = root / bus.ORCHESTRATOR / "forked.json", str(fleet_sessions.session_id(root, name))
+    told = _load(path, {})
+    if told.get(name) == sid:  # the watcher resumes again after each cooldown, and each notice wakes the orchestrator
+        return
+    _store(path, {**told, name: sid})
     (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
                      f"Look for a live process of its session in `claude agents`.")

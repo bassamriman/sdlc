@@ -31,6 +31,14 @@ flowchart LR
   O -->|no| T[stalls.log and desktop] --> B[orchestrator inbox]
 ```
 
+Review: a forked resume records no reason key, so it can repeat after each cooldown; `tell_forked` now tells once per
+session id (`forked.json`). The silent-session notice now reaches the orchestrator, so it says the restart is the owner's
+call.
+
+**Rule: text that comes from outside reports never wakes the orchestrator and is never put on its bus.** A standing agent's
+notice (its digest path, its source's errors) is built from reports written outside the fleet, and the orchestrator has a
+shell and fleet powers. `fleet_standing` therefore uses `log_for_owner`: the log and the desktop, for the owner only.
+
 ## Item 5: a step nobody watches respects the cleanup gate
 `orchestrate` runs `prune` for real only on a real step with `gates.cleanup` at `auto`, as `reap` already does; otherwise
 `prune` gets `run=False` and the step reports `would_prune`. `fleet.py prune --done --run`, typed by a person, is unchanged.
@@ -43,6 +51,10 @@ flowchart LR
 | looking marks mail read or records the base | `scripts/fleet_waves.py` `orchestrate`, `base_moved` | fixed, verified |
 | owner notices dropped as own messages | `scripts/fleet_watch.py` `tell_owner` | fixed, verified |
 | sessions removed against the gate | `scripts/fleet_waves.py` `orchestrate` | fixed, verified |
-| other wake texts still ask for a save (`ring`, `fanout`, `order_rebase`, manual wake) | `scripts/fleet_wakes.py`, `fleet_waves.py`, `fleet_manual.py` | deferred: outside the listed places |
+| `order_rebase` and `fleet.py wake --all` still ask for a save | `scripts/fleet_waves.py`, `fleet_manual.py` | deferred: a rebase does change the status; `fleet_manual.py` is not this branch's |
 | `one_each` stops an idle duplicate session whatever the gate | `scripts/fleet_single.py` | deferred: outside these items |
+| a repeating fork notice would wake the orchestrator each time | `scripts/fleet_delivery.py` `tell_forked` | fixed, verified |
+| standing-agent notices now wake the orchestrator with the path of a digest built from untrusted reports | `scripts/fleet_standing.py` | fixed, verified |
+| docs and the end-to-end fixture still describe the old broadcast and prune behaviour | `scripts/e2e_fleet.py` | deferred: outside this branch's files (`fleet.md` is corrected) |
+| an in-progress agent resumed only for unread mail is not told to continue its brief | `scripts/fleet_waves.py` `wake_waiting` | deferred: the ending follows the reason keys, and the session hooks still nudge |
 | measured effect (prompts, notices delivered) | running fleets | not checked: needs watchers on the new code |

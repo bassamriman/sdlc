@@ -62,7 +62,7 @@ def stall(root: Path, name: str, row: dict) -> tuple[str, str] | None:
                 f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open {opened}.")
     if row.get("status") == "busy" and quiet > load_fleet(root).get("stuck_seconds", STUCK_SECONDS):
         silent = (f"{name} is busy with no output for {int(quiet / 60)} min and is not stopped for you: look at {opened}; "
-                  f"`fleet.py wake {name} --force-restart --run` restarts it.")
+                  f"`fleet.py wake {name} --force-restart --run` restarts it, which is the owner's call: a long check is silent too.")
         return f"stuck:{row.get('sessionId')}", silent
     return None
 

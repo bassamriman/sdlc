@@ -157,4 +157,4 @@ def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None
         return None
     record(root, name, [key], "rung")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '
-            'message="Fleet: new bus message for you; act on it, then /sdlc:save."')
+            'message="Fleet: new bus message for you; act on it. Save only if your status changed."')

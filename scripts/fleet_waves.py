@@ -17,7 +17,7 @@ from fleet_delivery import ending, post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
-from fleet_core import _load, _store, active, deps, launched_file, load_fleet, parked, read_status, repo_dir, waves
+from fleet_core import _load, _store, active, launched_file, load_fleet, parked, read_status, repo_dir, waves
 from fleet_single import one_each, record_started, refuse_second
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
@@ -68,10 +68,6 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
-def merge_dependencies(root: Path, name: str) -> list[str]:
-    """An empty cannot_land_until means landed only for an agent that had a merge dependency."""
-    return next((deps(a, "merge") for a in load_fleet(root)["agents"] if a["name"] == name), [])
-
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
     name, reasons = entry["name"], []
@@ -80,8 +76,8 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     gate = entry.get("gate")
     if gate and gates.current_of(load_fleet(root))[gate] == "auto":
         reasons.append(Reason(f"the {gate} gate is auto now: retry what it refused", f"gate:{gate}:{agent_head(root, name)}"))
-    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"] and merge_dependencies(root, name):
-        prs = dependency_prs(root, name)
+    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"] and (prs := dependency_prs(root, name)):
+        # nothing left to wait on reads the same as never having had a dependency: prs tells them apart
         reasons.append(Reason(f"your merge dependencies landed ({prs}): /sdlc:rebase, /sdlc:check, then follow the merge rule in your brief", f"deps:{prs}"))
     if entry["status"] == "pr-open" and landed(root, name):
         reasons.append(Reason("your branch is on the base now: /sdlc:load and save **Status**: done", f"landed:{entry.get('pr')}"))
@@ -167,8 +163,8 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
         log_merges(root, current["done"])  # before prune: a removed clone can no longer be asked
     behind = behind_base(root, current) if run else []
     ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
-    gated = run and gates.parse(gates.encode(fleet))["cleanup"] == "auto"  # nobody watches a step: unless auto, it only reports
-    pruned = prune(root, finished=False, run=gated)  # stray copies only: finished sessions stay listed until `prune --done`
+    may_prune = run and gates.current_of(load_fleet(root))["cleanup"] == "auto"  # read now: a gate change applies at once
+    pruned = prune(root, finished=False, run=may_prune)  # stray copies only: finished sessions stay listed until `prune --done`
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
@@ -261,7 +257,7 @@ def fanout(root: Path, text: str, *, run: bool) -> dict:
         bus.send((root, bus.ORCHESTRATOR), "all", text)
     woken = []
     for name in active(root):
-        text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
+        text = "Fleet: new broadcast, act on the message shown to you. Save only if your status changed."
         if session_state(root, name) in WAKEABLE and (wake_unread(root, name, text) if run else True):
             woken.append(name)
     return {"sent_to": "all", "woken": woken}
