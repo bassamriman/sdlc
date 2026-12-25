@@ -188,7 +188,7 @@ def wake_recipient(to: str) -> None:
         targets = [] if to == me else [to]
     script = str(Path(__file__).with_name("fleet.py"))
     for target in targets:
-        text = "Fleet: new message for you; act on it, then /sdlc:save."
+        text = "Fleet: new message for you; act on it. Save only if your status changed."
         command = [sys.executable, script, "fanout-wake", "--run"] if target == "--all" else [sys.executable, script, "wake", target, text, "--once", "--run"]
         subprocess.Popen(command, cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
