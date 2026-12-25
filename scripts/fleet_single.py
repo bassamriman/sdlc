@@ -116,6 +116,7 @@ def live_rows(listing: list[dict], root: Path, name: str) -> list[dict]:
 def record_started(root: Path, name: str) -> None:
     """A session was just started. The id of the one it replaces is forgotten, so no wake resumes that one meanwhile."""
     record_running(root, name)
+    stamp(root, name, time.time())
     ids = _load(sessions_file(root), {})
     if ids.pop(name, None):
         _store(sessions_file(root), ids)
@@ -137,10 +138,16 @@ def unlisted(root: Path, name: str) -> bool:
 
 
 def record_running(root: Path, name: str) -> None:
-    path, stamps = launched_file(root), root / bus.ORCHESTRATOR / "launched_at.json"
+    path = launched_file(root)
     path.parent.mkdir(exist_ok=True)
     _store(path, sorted(set(_load(path, [])) | {name}))
-    _store(stamps, {**_load(stamps, {}), name: time.time()})
+
+
+def stamp(root: Path, name: str, at: float) -> None:
+    """When the agent's session was started; 0 for one known to have been listed, which no wait is owed."""
+    stamps = root / bus.ORCHESTRATOR / "launched_at.json"
+    stamps.parent.mkdir(exist_ok=True)
+    _store(stamps, {**_load(stamps, {}), name: at})
 
 
 def refuse_second(root: Path, name: str) -> str | None:

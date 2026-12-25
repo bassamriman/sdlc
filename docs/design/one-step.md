@@ -24,7 +24,8 @@ The wait is 30 seconds, `step_wait_seconds` in fleet.json.
 **A session not listed yet.** `claude agents` may not list a session for a moment after it starts. For five minutes after a
 start, an agent whose new session has no row counts as live, for `launch`, `up` and every wake as for a step. Rows of
 earlier sessions stay listed, so only a row that started around that time or later counts; a new one with no process is gone
-and may be started again. `reset` clears the record. Each start is recorded as soon as it returns, and every start under the
+and may be started again. Only a start by the fleet stamps the time; a session found already running does not, and `rename`
+clears the stamp. `reset` clears the record. Each start is recorded as soon as it returns, and every start under the
 lock has a 120 second limit, after which it counts as started.
 
 The merge sweep asks GitHub and starts nothing, so it runs before the step takes the lock. Fetching the base for open PRs
@@ -34,7 +35,7 @@ is still inside it: a slow remote can make another step or a typed command meet 
 refuses them with nothing changed. The other callers that stop and then start (`wake`, a forced restart, the duplicate check)
 already run inside it; `retire` and `pause` only stop. `reset`'s `claude rm` and its two git
 commands then have a 60 second limit each, and a step that meets it reports `step_held`. A switch that hits its limit stops
-the reset before the relaunch; the work is already on the backup branch.
+the reset before the relaunch and pauses the agent; the work is already on the backup branch.
 
 ```mermaid
 sequenceDiagram
@@ -134,3 +135,6 @@ line under "Waits on you".
 | a detached wake reads the gate, then waits for the lock | `fleet_manual.wake` | deferred: a window of at most the wait, inferred |
 | a status line "blocked - why" is not read as blocked by the waves | `fleet_core.read_status` | deferred: not this agent's file, inferred from the code |
 | a wake typed while a step holds the lock says the agent is live | `fleet_manual.wake` | deferred: wording only, inferred |
+| refusing a second start marks the running session as just started, holding its wakes | `fleet_single.refuse_second` | fixed, verified |
+| a gate set between two starts drops the rest from the held list | `fleet_waves.start_ready` | fixed, verified |
+| a hung `claude rm` in `rename` holds the lock | `fleet_lifecycle.rename_run` | fixed, verified |

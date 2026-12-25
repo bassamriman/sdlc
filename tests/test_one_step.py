@@ -24,7 +24,7 @@ import fleet_status_waits
 import fleet_wakes
 import fleet_waves
 import fleetpatch
-from test_one_session import OLD, World, row
+from test_one_session import NEW, OLD, World, row
 # isort: on
 
 HERE = Path(__file__).resolve().parent
@@ -402,6 +402,63 @@ class AfterReview(unittest.TestCase):
         with World(root, []).on(), unittest.mock.patch.object(fleet.subprocess, "run", side_effect=run), \
                 fleetpatch.patch("backup_work", return_value=None), self.assertRaises(SystemExit):
             fleet.reset(root, ["api", "--run"])
+
+
+class AfterSecondReview(unittest.TestCase):
+    def test_a_refused_second_launch_blocks_no_wake_of_the_running_session(self) -> None:
+        root = fleet_root()
+        hour_old = row(status="idle", started=int((time.time() - 3600) * 1000))
+        with World(root, [hour_old]).on():
+            self.assertIsNotNone(fleet_single.refuse_second(root, "api"))
+            self.assertFalse(fleet_single.unlisted(root, "api"))
+
+    def test_a_rename_right_after_a_start_still_wakes_the_session(self) -> None:
+        root = fleet_root()
+        fleet_single.record_started(root, "api")
+        retitled = {**STOPPED, "name": "something else"}
+        fleet._store(fleet.sessions_file(root), {"api": OLD})
+        world = World(root, [retitled])
+
+        def run(command, *args, **kwargs):
+            world.ran.append(command)
+            if "rm" in command:
+                self.assertTrue(kwargs.get("timeout"))
+                world.listing = [{**row(NEW), "name": "other"}]
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+
+        world.run = run
+        with world.on(), fleetpatch.patch("wake_command", return_value="claude --resume x"):
+            self.assertEqual(fleet.rename(root, ["api", "--run"]), 0)
+
+    def test_a_gate_set_between_two_starts_leaves_the_rest_listed_as_held(self) -> None:
+        root = fleet_root()
+        configure(root, agents=[{"name": n, "repo": f"git@github.com:o/{n}.git", "branch": "f"} for n in ("api", "web")])
+        world = World(root, [])
+
+        def run(command, *args, **kwargs):
+            if "--bg" in str(command):
+                set_gates(root, launch="ask")
+                configure(root, agents=json.loads((root / ".sdlc" / "fleet.json").read_text())["agents"])
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+
+        world.run = run
+        with world.on():
+            self.assertEqual(fleet.launch_new(root, ["api", "web"], run=True), ["api"])
+        self.assertEqual(fleet_wakes.held_back(root)["launch"], ["web"])
+
+    def test_a_reset_that_could_not_switch_leaves_the_agent_paused(self) -> None:
+        root = fleet_root()
+        clone_dir(root)
+
+        def run(command, *args, **kwargs):
+            if "switch" in command:
+                raise subprocess.TimeoutExpired("git", 1)
+            return unittest.mock.Mock(returncode=0, stdout="", stderr="")
+
+        with World(root, []).on(), unittest.mock.patch.object(fleet.subprocess, "run", side_effect=run), \
+                fleetpatch.patch("backup_work", return_value=None), self.assertRaises(SystemExit):
+            fleet.reset(root, ["api", "--run"])
+        self.assertIn("api", fleet.held(root))
 
 
 class StillTrue(unittest.TestCase):

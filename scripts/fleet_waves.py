@@ -60,6 +60,8 @@ def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
             record_started(root, name)  # now: a step that dies later must not leave a session nobody knows of
             ran.append(name)
     _store(path, sorted(set(_load(path, [])) | set(ran)))  # written even when empty; a running session was recorded above
+    if run and fleet_wakes.gated(root, "launch"):  # set while this loop ran: the rest are held, and listed
+        fleet_wakes.hold_back(root, "launch", [n for n in started if n not in ran])
     return ran if run else started
 
 
