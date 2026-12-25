@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fleet_core import _load, load_fleet, repo_dir, retired
 from fleet_state import agent_saved
-from fleet_sessions import is_duplicate, listed_sessions, session_id, session_name
+from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name
 
 
 def wrapped(root: Path) -> set[str]:
@@ -23,16 +23,25 @@ def prune_victims(root: Path, *, finished: bool) -> list[str]:
     or anything busy, is never touched."""
     names = [a["name"] for a in load_fleet(root)["agents"]] + [bus.ORCHESTRATOR]
     titles = {session_name(root, n): n for n in names}
-    owner = {sid: n for n in names for sid in [session_id(root, n)] if sid}  # resolve by name first, so an empty cache never marks live sessions stray
+    real = {n: session_id(root, n) for n in names}  # resolve by name first, so an empty cache never marks live sessions stray
+    owner = {sid: n for n, sid in real.items() if sid}
     done = wrapped(root)
+    rows = listed_sessions()  # a failed listing is empty, so nothing is pruned
     victims = []
-    for row in listed_sessions():
+    for row in rows:
         sid, title = row.get("sessionId"), row.get("name", "")
         if not sid or title not in titles or row.get("status") in ("busy", "waiting"):  # a session waiting on a human may have one attached
             continue
-        if is_duplicate(root, titles[title], sid) or (finished and owner.get(sid) in done):
+        if stray(rows, titles[title], real[titles[title]], row) or (finished and owner.get(sid) in done):
             victims.append(row.get("id") or sid[:8])
     return victims
+
+
+def stray(rows: list[dict], name: str, real: str | None, row: dict) -> bool:
+    """A copy of an agent's real session, judged only when that one is in the same listing: each lookup lists for itself, and a
+    failed one falls back to a cached id that may be old. A running copy is never dropped for a real one that is not running."""
+    kept = row_of(rows, real)
+    return name != bus.ORCHESTRATOR and kept is not None and row["sessionId"] != real and (alive(kept) or not alive(row))
 
 
 CLEAN_DEFAULT = ["node_modules", "dist", "build", "test-results", "playwright-report", ".pytest_cache", ".ruff_cache", ".mypy_cache", "__pycache__", ".next", ".turbo", ".cache", "coverage"]

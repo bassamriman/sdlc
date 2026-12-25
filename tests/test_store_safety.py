@@ -32,7 +32,7 @@ class Safety(Hermetic):
 
     def test_migration_leaves_a_clone_whose_session_is_alive_or_that_has_hooks(self) -> None:
         root = make_fleet(workspace="clone")
-        with fleetpatch.patch("session_state", return_value="idle"):
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("listing_or_none", return_value=[]):
             self.assertEqual(len(fleet_migrate.migrate(root, run=True)["skipped"]), 2)
         hook = clone_of(root, "a") / ".git" / "hooks" / "pre-commit"
         hook.write_text("#!/bin/sh\n")
