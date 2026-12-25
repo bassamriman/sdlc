@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import fleetpatch  # noqa: F401  (puts scripts/ on the path)
 import fleet  # noqa: E402
+import fleet_store  # noqa: E402
 import gates  # noqa: E402
 import guard  # noqa: E402
 import trust  # noqa: E402
@@ -154,6 +156,261 @@ class StoreWithWorktrees(Fleet):
         fleet.write_settings(self.root, {"name": "api", "path": str(self.source)}, {"name": "e", "agents": []})
         self.assertTrue((tree / ".claude" / "settings.local.json").exists())
         self.assertFalse((self.source / ".claude").exists())
+
+
+class OwnFoldersOnly(Fleet):
+    """What gets marked is a folder this fleet made, inside its root, on the owner's own yes."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.init("api")
+        self.outside = self.home / "private"
+        self.outside.mkdir()
+
+    def run_trust(self) -> tuple[int, str]:
+        return self.quiet("trust", "--run")
+
+    def refused(self, code: int, out: str, folder: str) -> None:
+        self.assertEqual(code, 1, out)
+        self.assertIn(folder, out)
+        self.assertIn("skipped", out)
+        self.assertNotIn(str(self.outside), self.trusted())
+
+    def test_a_link_that_leads_out_is_skipped_by_name(self) -> None:
+        shutil.rmtree(self.root / "resources")
+        (self.root / "resources").symlink_to(self.outside)
+        self.refused(*self.run_trust(), "resources")
+        self.assertTrue(trust.is_trusted(self.root / "api" / "source"), "the rest of the fleet is still trusted")
+
+    def test_a_link_in_the_middle_of_the_path_is_skipped(self) -> None:
+        shutil.rmtree(self.root / "api")
+        (self.outside / "source").mkdir()
+        (self.root / "api").symlink_to(self.outside)
+        code, out = self.run_trust()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(str(self.outside / "source"), self.trusted())
+
+    def test_a_git_file_that_points_out_is_skipped(self) -> None:
+        other = self.outside / "other"
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        repo = self.root / "api" / "source"
+        (repo / ".git").write_text(f"gitdir: {other / '.git'}\n")
+        code, out = self.run_trust()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn(str(other), self.trusted())
+
+    def test_the_check_and_the_dry_run_name_what_would_be_skipped(self) -> None:
+        shutil.rmtree(self.root / "resources")
+        (self.root / "resources").symlink_to(self.outside)
+        for argv in (("trust",), ("trust", "--check")):
+            code, out = self.quiet(*argv)
+            self.assertIn("skipped", out, argv)
+        self.assertEqual(self.quiet("trust", "--check")[0], 1)
+
+    def owner_said_yes(self) -> None:
+        """As trust --run leaves it: the saved yes, and the orchestrator's folder marked in Claude Code's file."""
+        trust.mark([self.root / "orchestrator"])
+        trust.marker(self.root).write_text("{}")
+
+    def new_clone_is_marked(self) -> bool:
+        folder = self.root / "made"
+        folder.mkdir(exist_ok=True)
+        with redirect_stderr(io.StringIO()):
+            trust.mark_new(self.root, fleet.load_fleet(self.root), folder)
+        return str(folder) in self.trusted()
+
+    def test_a_marker_that_is_a_link_marks_nothing(self) -> None:
+        (self.home / "planted.json").write_text("{}")
+        trust.marker(self.root).symlink_to(self.home / "planted.json")
+        self.assertFalse(self.new_clone_is_marked())
+        self.assertEqual(self.run_trust()[0], 2)
+        self.assertEqual(self.trusted(), set())
+
+    def test_a_state_folder_that_is_a_link_marks_nothing(self) -> None:
+        (self.root / ".sdlc").rename(self.home / "state")
+        (self.root / ".sdlc").symlink_to(self.home / "state")
+        trust.marker(self.root).write_text("{}")
+        self.assertFalse(self.new_clone_is_marked())
+
+    def test_a_fleet_inside_another_fleets_folders_is_never_trusted(self) -> None:
+        """Judged by where it lies on disk: a session may have cleared every variable."""
+        for folder in ("worker", "orchestrator", "resources"):
+            parent = self.home / f"outer-{folder}"
+            (parent / ".sdlc").mkdir(parents=True)
+            (parent / ".sdlc" / "fleet.json").write_text(json.dumps({"name": "o", "agents": [{"name": "worker"}]}))
+            (parent / folder).mkdir(exist_ok=True)
+            self.root = parent / folder / "fleet"
+            self.root.mkdir()
+            self.init("api")
+            with self.subTest(folder=folder):
+                self.assertEqual(self.run_trust()[0], 2)
+                self.owner_said_yes()
+                self.assertFalse(self.new_clone_is_marked())
+
+    def test_a_root_inside_the_sessions_own_workspace_is_never_marked(self) -> None:
+        self.owner_said_yes()
+        with unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_WORKSPACE": str(self.home)}):
+            self.assertFalse(self.new_clone_is_marked())
+        self.assertTrue(self.new_clone_is_marked())
+
+
+class EveryFolderThePluginMakes(Fleet):
+    def trusted_fleet(self, **extra) -> None:
+        self.init("api", **extra)
+        self.quiet("trust", "--run")
+
+    def test_a_reference_clone_made_again_is_marked(self) -> None:
+        self.trusted_fleet(workspace="clone")
+        agent = {"name": "late", "path": str(self.source), "branch": "late"}
+        (self.root / "late").mkdir()
+        fleet_store.clone(self.root, agent, "main", "clone")
+        self.assertTrue(trust.is_trusted(fleet.repo_dir(self.root, agent)))
+
+    def test_a_store_made_outside_init_is_marked(self) -> None:
+        self.trusted_fleet()
+        other = self.home / "second"
+        subprocess.run(["git", "clone", "-q", str(self.source), str(other)], check=True)
+        agent = {"name": "late", "path": str(other), "branch": "late"}
+        (self.root / "late").mkdir()
+        fleet_store.clone(self.root, agent, "main")
+        self.assertTrue(trust.is_trusted(fleet.repo_dir(self.root, agent)))
+
+
+class GitThatDoesNotAnswer(Fleet):
+    def silent(self):
+        real = subprocess.run
+
+        def run(command, *args, **kwargs):
+            if "--git-common-dir" in command:
+                self.assertIsNotNone(kwargs.get("timeout"), "git is never waited for without a limit")
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return real(command, *args, **kwargs)
+
+        return unittest.mock.patch.object(trust.subprocess, "run", run)
+
+    def test_no_answer_is_not_trusted_and_nothing_is_marked(self) -> None:
+        self.init("api")
+        self.quiet("trust", "--run")
+        repo = self.root / "api" / "source"
+        with self.silent():
+            self.assertFalse(trust.is_trusted(repo))
+            self.assertIn("not launched", trust.refusal(self.root, repo))
+            self.assertEqual(fleet.untrusted_agents(self.root, ["api"], run=False), {"api": str(repo)})
+            code, out = self.quiet("trust", "--run")
+            self.assertEqual(code, 1, out)
+            self.assertIn("did not answer", out)
+            self.assertEqual(self.quiet("trust", "--check")[0], 1)
+
+
+class SharedFile(Fleet):
+    """Claude Code writes the same file: our part is small, checked, and never costs it a change."""
+
+    def add(self, key: str) -> None:
+        """Another program's change, written in place."""
+        data = json.loads(self.config.read_text())
+        data[key] = True
+        self.config.write_text(json.dumps(data))
+
+    def during_the_swap(self, before=None, after=None, times: int = 1):
+        real, left = os.replace, [times]
+
+        def replace(source, target):
+            mine = Path(target) == self.config and left[0] > 0
+            left[0] -= mine
+            if mine and before:
+                before()
+            real(source, target)
+            if mine and after:
+                after()
+
+        return unittest.mock.patch.object(trust.os, "replace", replace)
+
+    def keeps(self, *keys: str) -> None:
+        saved = json.loads(self.config.read_text())
+        self.assertEqual([k for k in keys if k not in saved], [])
+        self.assertTrue(saved["projects"][str(self.source)]["hasTrustDialogAccepted"])
+
+    def test_a_change_made_while_we_prepared_ours_is_kept(self) -> None:
+        real, once = tempfile.mkstemp, [True]
+
+        def mkstemp(*args, **kwargs):
+            if once and once.pop():
+                self.add("theirs")
+            return real(*args, **kwargs)
+
+        with unittest.mock.patch.object(trust.tempfile, "mkstemp", mkstemp):
+            trust.mark([self.source])
+        self.keeps("keep", "theirs")
+
+    def test_a_change_written_as_we_swapped_is_put_back(self) -> None:
+        with self.during_the_swap(before=lambda: self.add("theirs")):
+            trust.mark([self.source])
+        self.keeps("keep", "theirs")
+
+    def test_our_keys_written_over_are_added_again_on_top(self) -> None:
+        theirs = json.dumps({"keep": 1, "theirs": True})
+        with self.during_the_swap(after=lambda: self.config.write_text(theirs)):
+            trust.mark([self.source])
+        self.keeps("keep", "theirs")
+
+    def test_a_file_that_never_settles_is_reported_and_left_to_its_owner(self) -> None:
+        self.init("api")
+        theirs = json.dumps({"keep": 2})
+        with self.during_the_swap(after=lambda: self.config.write_text(theirs), times=100):
+            code, out = self.quiet("trust", "--run")
+        self.assertEqual((code, self.config.read_text()), (2, theirs))
+        self.assertIn("nothing trusted", out)
+        self.assertFalse(trust.marker(self.root).exists())
+        self.assertEqual(list(self.config.parent.glob(".claude.json.*")), [], "no scratch file is left")
+
+
+class OwnersOwnYes(Fleet):
+    def test_a_saved_yes_the_owner_never_gave_marks_nothing(self) -> None:
+        """The marker is a file in the fleet; the proof is in Claude Code's file, which no session may write."""
+        self.init("api")
+        trust.marker(self.root).write_text("{}")
+        self.init("api", "web")
+        self.assertEqual(self.trusted(), set())
+
+
+class DamagedFile(SharedFile):
+    def refused(self, code: int, out: str) -> None:
+        self.assertEqual(code, 2, out)
+        self.assertIn("nothing trusted", out)
+
+    def test_an_empty_file_is_being_written_and_is_never_replaced(self) -> None:
+        self.init("api")
+        self.config.write_text("")
+        self.refused(*self.quiet("trust", "--run"))
+        self.assertEqual(self.config.read_text(), "")
+
+    def test_a_file_emptied_as_we_swapped_is_reported(self) -> None:
+        self.init("api")
+        with self.during_the_swap(before=lambda: self.config.write_text("")):
+            code, out = self.quiet("trust", "--run")
+        self.assertEqual(code, 2, out)
+
+    def test_a_second_change_after_one_we_replaced_is_reported_not_written_over(self) -> None:
+        self.init("api")
+        real = time.sleep
+
+        def sleep(seconds: float) -> None:
+            if seconds and "third" not in self.config.read_text():
+                self.add("third")
+            real(0)
+
+        with self.during_the_swap(before=lambda: self.add("theirs")), unittest.mock.patch.object(trust.time, "sleep", sleep):
+            code, out = self.quiet("trust", "--run")
+        self.assertEqual(code, 2, out)
+        self.assertIn("third", json.loads(self.config.read_text()))
+
+    def test_a_shape_that_is_not_claude_codes_is_reported_not_raised(self) -> None:
+        self.init("api")
+        for text in ('{"projects": []}', '{"projects": null}', "[1]"):
+            with self.subTest(text=text):
+                self.config.write_text(text)
+                self.refused(*self.quiet("trust", "--run"))
+                self.assertEqual(self.config.read_text(), text)
 
 
 class OnlyTheOwnerTrusts(unittest.TestCase):

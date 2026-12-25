@@ -18,6 +18,7 @@ import fleet_file
 import fleet_state
 import fleet_status
 import fleet_wakes
+import gates
 import notify
 
 
@@ -75,6 +76,8 @@ class Refusals(Root):
             ({"limits": {"free_gb": -1}, "agents": []}, ("limits.free_gb", "-1")),
             ({"limits": {"disk_gb": "30"}, "agents": []}, ("limits.disk_gb", "30")),
             ({"stuck_seconds": True, "agents": []}, ("stuck_seconds", "True")),
+            ({"agnts": []}, ("agents", "missing")),
+            ({"agents": [agent("a", repo="/x\u0000y")]}, ("agent a", "repo")),
         ):
             with self.subTest(spec=spec):
                 self.says({"name": "e", **spec}, *words)
@@ -115,7 +118,7 @@ class Refusals(Root):
     def test_the_documented_file_and_every_documented_setting_pass(self) -> None:
         spec = {"name": "e", "base": "main", "model": "sonnet", "effort": "medium", "gates": "strict", "merge_by": "agent",
                 "autopilot": True, "env": {"N": 2}, "resources": ["docs"], "workspace": "clone", "deps": False,
-                "limits": {"free_gb": 0, "disk_gb": 30}, "check_slots": 2, "clean": ["node_modules"], "plugin_dir": "/p",
+                "limits": {"free_gb": None, "disk_gb": None}, "check_slots": 2, "clean": ["node_modules"], "plugin_dir": "/p",
                 "unread_restart_seconds": 0, "restart_cooldown_seconds": 900, "stuck_seconds": 600, "step_wait_seconds": 0,
                 "standing": [], "agents": [agent("a", brief="x", model="opus", effort="high", permission_mode="plan")]}
         self.write(spec, self.root / ".sdlc")
@@ -222,6 +225,36 @@ class StatusWords(Root):
     def test_the_report_to_the_orchestrator_says_the_same_word(self) -> None:
         self.assertEqual(notify.fields_of("**Status**: Blocked - why\n**PR**: none\n")["Status"], "blocked - why")
         self.assertEqual(notify.fields_of("**Status:** DONE\n")["Status"], "done")
+
+
+class GateValues(Root):
+    """What the running hooks read, which no load check stands in front of."""
+
+    def live(self, chosen, **extra) -> dict:
+        self.write({"name": "e", "agents": [], "gates": chosen, **extra}, self.root / ".sdlc")
+        with unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(self.root)}):
+            return gates.live()
+
+    def test_an_invalid_value_is_the_strictest_for_its_gate_and_sets_no_other(self) -> None:
+        for bad in ("check,push=auto", "auto,merge=auto", "x=y", 3, None, ["auto"]):
+            with self.subTest(value=bad):
+                found = self.live({"commit": bad, "push": "ask"}, autopilot=True)
+                self.assertEqual((found["commit"], found["push"]), ("check", "ask"))
+                self.assertEqual(self.live({"merge": bad}, autopilot=True)["merge"], "ask")
+                self.assertEqual(self.live({"review": bad})["review"], "require")
+
+    def test_only_the_value_true_is_autopilot(self) -> None:
+        for bad in ("false", "true", 1, 0, None, [], {}):
+            with self.subTest(autopilot=bad):
+                found = self.live({}, autopilot=bad)
+                self.assertEqual((found["push"], found["merge"], found["clone_delete"], found["review"]), ("ask", "ask", "ask", "require"))
+        self.assertEqual(self.live({}, autopilot=True)["merge"], "auto")
+        self.assertEqual(self.live({}, autopilot=False)["launch"], "auto", "absent and false keep the defaults")
+
+    def test_an_invalid_name_adds_no_gate(self) -> None:
+        found = self.live({"x,push": "auto", "y=1,merge": "auto"})
+        self.assertEqual((found["push"], found["merge"]), ("ask", "ask"))
+        self.assertNotIn("x", gates.encode({"gates": {"x,push": "auto"}}))
 
 
 if __name__ == "__main__":

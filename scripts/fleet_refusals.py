@@ -37,7 +37,7 @@ def untrusted_agents(root: Path, ready: list[str], *, run: bool) -> dict[str, st
     by_name, skip = {a["name"]: a for a in load_fleet(root)["agents"]}, parked(root)
     repos = {n: repo_dir(root, by_name[n]) for n in ready if n in by_name and n not in skip}
     refused = {n: why for n, repo in repos.items() if (why := trust.refusal(root, repo))}
-    folders = {n: trust.trust_key(repos[n]) for n in refused}
+    folders = {n: trust.shown_key(repos[n]) for n in refused}
     if run:
         tell_untrusted(root, refused, folders)
     return folders

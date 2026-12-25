@@ -24,7 +24,7 @@ class BadFleet(SystemExit, ValueError):
 
 PHASES = ("start", "merge")
 
-NAMED = (lambda v: isinstance(v, str) and bool(v.strip()), "must be a string that is not empty")
+NAMED = (lambda v: isinstance(v, str) and bool(v.strip()) and "\0" not in v, "must be a string that is not empty, with no null character")
 TEXT = (lambda v: isinstance(v, str), "must be a string")
 OPTIONAL_TEXT = (lambda v: v is None or isinstance(v, str), "must be a string")
 FLAG = (lambda v: isinstance(v, bool), "must be true or false")
@@ -49,7 +49,9 @@ TOP_KEYS = {
 AGENT_KEYS = {"name": NAMED, "repo": NAMED, "path": NAMED, "branch": NAMED, "brief": TEXT, "model": OPTIONAL_TEXT,
               "effort": OPTIONAL_TEXT, "permission_mode": MODE, "depends": LIST}
 
-LIMIT_KEYS = {"free_gb": AT_LEAST_ZERO, "disk_gb": AT_LEAST_ZERO}
+UNSET_OR_AT_LEAST_ZERO = (lambda v: v is None or AT_LEAST_ZERO[0](v), AT_LEAST_ZERO[1])  # null is the default, as before
+
+LIMIT_KEYS = {"free_gb": UNSET_OR_AT_LEAST_ZERO, "disk_gb": UNSET_OR_AT_LEAST_ZERO}
 
 DEPEND_KEYS = {"on": NAMED, "phase": (lambda v: v in PHASES, 'must be "start" or "merge"')}
 
@@ -85,7 +87,8 @@ def source_identity(source: str) -> str:
     trimmed = source.rstrip("/").removesuffix(".git")
     if found := re.search(r"github\.com[:/]+([^/]+/[^/]+)$", trimmed):
         return found.group(1).lower()
-    return os.path.realpath(os.path.expanduser(trimmed)) if trimmed.startswith(("/", "~", ".")) else trimmed
+    local = trimmed.startswith(("/", "~", ".")) and "\0" not in trimmed
+    return os.path.realpath(os.path.expanduser(trimmed)) if local else trimmed
 
 
 def followable(agent: dict, where: str, report: Findings) -> list[dict]:
@@ -170,7 +173,7 @@ def circle(graph: dict[str, list[dict]]) -> list[str] | None:
 
 def required_mistakes(fleet: dict) -> list[str]:
     """What init cannot work without; a file already in use is not refused for it."""
-    lines = [] if "name" in fleet else ['fleet.json: "name" is missing']
+    lines = []
     for agent in (a for a in fleet.get("agents", []) if isinstance(a, dict)):
         who = f"fleet.json: agent {agent.get('name')}: "
         lines += [] if agent.get("repo") or agent.get("path") else [who + 'neither "repo" nor "path" is given']
@@ -183,6 +186,7 @@ def mistakes_in(fleet) -> tuple[list[str], list[str]]:
     if not isinstance(fleet, dict):
         return ["fleet.json: the file must hold one object"], []
     report = Findings()
+    report.mistakes += [f'fleet.json: "{key}" is missing' for key in ("name", "agents") if key not in fleet]  # every step reads both
     report.keys(fleet, TOP_KEYS)
     if isinstance(limits := fleet.get("limits"), dict):
         report.keys(limits, LIMIT_KEYS, ("", "limits."))

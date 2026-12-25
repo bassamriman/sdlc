@@ -56,7 +56,7 @@ Claude Code keys folder trust on the repository. A fleet keeps one store per sou
 sdlc-trust() { (cd "$1" && python3 <plugin>/scripts/fleet.py trust --run); }
 ```
 
-One run per fleet is enough: the plugin then marks the stores and clones it creates.
+One run per fleet is enough: the plugin then marks the stores and clones it creates. Only folders inside the fleet's root are marked; `trust --run` names each folder it skipped, with the reason, and exits 1. A fleet lying in an agent, orchestrator or resources folder of another fleet, or whose saved yes is reached through a link, is never marked. git has 10 seconds to name a folder's repository, else it counts as not trusted.
 
 ## Orchestrator and the bus
 - `fleet.py launch orchestrator --run` starts `sdlc/<epic>/orchestrator`, a session whose workspace is `<root>/orchestrator/` (its own context.md, fleet.json draft, outbox). It runs `/sdlc:orchestrate`.
