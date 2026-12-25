@@ -30,7 +30,8 @@ def save_done(repo: Path, status: str = "done") -> None:
 @contextlib.contextmanager
 def no_sessions():
     """No session of any agent, and the machine's real `claude` is never asked."""
-    with fleetpatch.patch("session_state", return_value="absent"), fleetpatch.patch("listed_sessions", return_value=[]):
+    with fleetpatch.patch("session_state", return_value="absent"), fleetpatch.patch("listed_sessions", return_value=[]), \
+            fleetpatch.patch("listing_or_none", return_value=[]):
         yield
 
 
@@ -67,7 +68,7 @@ class Reap(Hermetic):
         root = make_fleet()
         save_done(clone_of(root, "a"))
         save_done(clone_of(root, "b"), "pr-open")
-        with fleetpatch.patch("session_state", return_value="busy"):
+        with fleetpatch.patch("session_state", return_value="busy"), fleetpatch.patch("listing_or_none", return_value=[]):
             self.assertEqual(fleet_reap.reap(root, run=True, finished=False)["removed"], [])
         (clone_of(root, "a") / ".sdlc" / "state.json").write_text(json.dumps({"pr_url": PR}))
         with no_sessions(), unittest.mock.patch.object(fleet_reap, "pr_merged", return_value=None), \

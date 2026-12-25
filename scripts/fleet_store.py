@@ -5,9 +5,11 @@ the main repository's local settings for every worktree, so one there would over
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from fleet_core import repo_dir
@@ -15,6 +17,16 @@ from fleet_core import repo_dir
 
 def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+
+
+def git_try(repo: Path, *args: str) -> tuple[bool, str, str]:
+    """(whether git succeeded, its output, the first line of its error); no answer in 60 seconds is a failure."""
+    try:
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, "", str(e).splitlines()[0]
+    error = done.stderr.strip().splitlines()
+    return done.returncode == 0, done.stdout.strip(), error[0] if error else f"git exited {done.returncode}"
 
 
 def add_publish_remote(source: str, repo: Path) -> None:
@@ -98,13 +110,86 @@ def trust_folder(repo: Path) -> Path:
     return Path(common).parent if common else repo
 
 
+class NotRemoved(Exception):
+    """A workspace that was left as it is; the message says why."""
+
+
 def remove_workspace(repo: Path) -> None:
-    """Remove an agent's workspace folder; a worktree is unregistered from its store first, and its branch stays there."""
+    """Remove an agent's workspace folder; a worktree is removed by its store, and its branch stays there. A worktree whose
+    store cannot be found or whose removal git refuses raises NotRemoved: nothing else ever deletes its tree."""
     if is_worktree(repo):
-        store = trust_folder(repo)
-        run_git(store, "worktree", "remove", "--force", str(repo))
-        shutil.rmtree(repo, ignore_errors=True)
+        answered, common, error = git_try(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not answered or not common:
+            raise NotRemoved(f"its store cannot be found: {error}")
+        store = Path(common).parent
+        done = run_git(store, "worktree", "remove", "--force", str(repo))  # no time limit: a cut removal leaves half a tree
+        if done.returncode != 0:
+            why = f"git refused to remove the worktree: {(done.stderr.strip().splitlines() or ['no reason'])[0]}"
+            if run_git(repo, "rev-parse", "--git-dir").returncode != 0:
+                why += "; it is partly removed and no longer registered, so look at it and remove it by hand"
+            raise NotRemoved(why)
         run_git(store, "worktree", "prune")
         return
     if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief
         shutil.rmtree(repo)
+
+
+class NotSaved(Exception):
+    """A workspace's work could not be put on a backup branch; the message says why."""
+
+
+def refuse_locked(repo: Path) -> None:
+    """NotSaved while the index is held: a later switch would fail after the session and its state are gone."""
+    answered, path, error = git_try(repo, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+    if not answered:
+        raise NotSaved(error)
+    if Path(path).exists():
+        raise NotSaved("index.lock exists: another git process, or one that was stopped, holds the index")
+
+
+def refuse_unheld(repo: Path, branch: str, holder: str) -> None:
+    """NotSaved when `branch` exists and has commits that neither `holder` nor a remote holds, or git cannot say."""
+    if run_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode != 0:
+        return
+    answered, commits, error = git_try(repo, "log", "--oneline", f"refs/heads/{branch}", "--not", holder, "--remotes")
+    if not answered:
+        raise NotSaved(error)
+    if commits:
+        raise NotSaved(f"{branch} has commits the backup would not hold; push or merge it first")
+
+
+def save_branch(repo: Path, branch: str, message: str, also: str) -> None:
+    """Put HEAD and the working tree (but .sdlc) on a new local branch, then point HEAD at it. It is built with a throwaway
+    index, so a failure leaves HEAD, the index and the existing branches as they were. NotSaved also when the branch `also`
+    has commits that neither the new branch nor a remote holds."""
+
+    def ask(*args: str, index: str | None = None) -> str:
+        env = {**os.environ, "GIT_INDEX_FILE": index} if index else None
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, check=False)
+        if done.returncode != 0:
+            raise NotSaved((done.stderr.strip().splitlines() or [f"git {args[0]} failed"])[0])
+        return done.stdout.strip()
+
+    head = ask("rev-parse", "--verify", "HEAD")
+    was_on = run_git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip()
+    with tempfile.TemporaryDirectory() as scratch:
+        index, mine = f"{scratch}/index", Path(ask("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        if mine.is_file():
+            shutil.copy2(mine, index)
+        ask("add", "-A", index=index)
+        ask("reset", "-q", head, "--", ".sdlc", index=index)  # .sdlc stays as HEAD has it
+        tree = ask("write-tree", index=index)
+    merging = run_git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
+    parents = ["-p", head, *(["-p", merging] if merging else [])]
+    same = tree == ask("rev-parse", f"{head}^{{tree}}") and not merging
+    commit = head if same else ask("commit-tree", tree, *parents, "-m", message)
+    refuse_unheld(repo, also, commit)
+    ask("update-ref", f"refs/heads/{branch}", commit, "")
+    if ask("rev-parse", "--verify", f"refs/heads/{branch}") != commit:
+        raise NotSaved(f"{branch} does not hold the backup")
+    ask("symbolic-ref", "HEAD", f"refs/heads/{branch}")
+    try:
+        ask("reset", "-q")
+    except NotSaved:
+        run_git(repo, *(["symbolic-ref", "HEAD", was_on] if was_on else ["update-ref", "--no-deref", "HEAD", head]))
+        raise
