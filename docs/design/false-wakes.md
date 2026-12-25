@@ -43,6 +43,23 @@ shell and fleet powers. `fleet_standing` therefore uses `log_for_owner`: the log
 `orchestrate` runs `prune` for real only on a real step with `gates.cleanup` at `auto`, as `reap` already does; otherwise
 `prune` gets `run=False` and the step reports `would_prune`. `fleet.py prune --done --run`, typed by a person, is unchanged.
 
+## A signal that lands while a step is starting
+On `main`, a SIGTERM or SIGHUP arriving before `subprocess.Popen` returned exited `bounded()` with no process to end, so the
+step outlived the check. While there is no process the handler only notes the signal; after the assignment a noted signal
+exits as before, so `finally` ends the group. If `Popen` itself fails, `finally` still exits on it. No signal mask: the step
+would inherit it.
+
+```mermaid
+sequenceDiagram
+  participant S as signal
+  participant B as bounded()
+  participant P as step group
+  B->>P: Popen
+  S-->>B: while Popen returns: noted
+  B->>B: assigned, noted? exit 128+n
+  B->>P: finally: kill group
+```
+
 ## Pitfalls
 | Hazard | Where | State |
 |---|---|---|
@@ -58,3 +75,5 @@ shell and fleet powers. `fleet_standing` therefore uses `log_for_owner`: the log
 | docs and the end-to-end fixture still describe the old broadcast and prune behaviour | `scripts/e2e_fleet.py` | deferred: outside this branch's files (`fleet.md` is corrected) |
 | an in-progress agent resumed only for unread mail is not told to continue its brief | `scripts/fleet_waves.py` `wake_waiting` | deferred: the ending follows the reason keys, and the session hooks still nudge |
 | measured effect (prompts, notices delivered) | running fleets | not checked: needs watchers on the new code |
+| a signal during `Popen` left the step running | `scripts/perf.py` `bounded` | fixed, verified |
+| a second signal during `kill_group` could cut the kill short | `scripts/perf.py` `bounded` | deferred: predates this change |

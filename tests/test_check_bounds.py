@@ -330,6 +330,34 @@ class ReviewFindings(Fleet):
         proc.wait(timeout=20)
         self.assertTrue(gone(pid))
 
+    def signalled_in_popen(self, number: int, *, then_fail: bool) -> tuple[object, list[int]]:
+        """(the exit code, the step's pid) of a bounded step whose signal lands before Popen has returned."""
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, signal.SIG_DFL))  # caught even under nohup
+        started: list[int] = []
+
+        class Signalled(subprocess.Popen):
+            def __init__(self, *args, **kwargs) -> None:
+                if not then_fail:
+                    super().__init__(*args, **kwargs)
+                    started.append(self.pid)
+                os.kill(os.getpid(), number)
+                if then_fail:
+                    raise OSError("no such step")
+
+        with unittest.mock.patch.object(check.perf.subprocess, "Popen", Signalled), self.assertRaises(SystemExit) as stopped:
+            check.perf.bounded("sleep 600", self.dir, 20)
+        return stopped.exception.code, started
+
+    def test_a_signal_that_lands_inside_popen_still_ends_the_step(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            code, started = self.signalled_in_popen(number, then_fail=False)
+            self.addCleanup(lambda pid=started[0]: alive(pid) and os.kill(pid, signal.SIGKILL))
+            self.assertEqual((code, gone(started[0], 5)), (128 + number, True), number)
+
+    def test_a_signal_still_ends_the_check_when_popen_fails(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.assertEqual(self.signalled_in_popen(number, then_fail=True)[0], 128 + number)
+
     def test_a_check_interrupted_in_the_perf_step_is_not_logged_green(self) -> None:
         def stop(*_args, **_kwargs):
             raise KeyboardInterrupt
