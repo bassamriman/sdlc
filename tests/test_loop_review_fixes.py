@@ -1,4 +1,4 @@
-"""Behaviour the review asked for: reasons carry no paths, the merge sweep is cheap and safe, each wake result and git layout is covered."""
+"""Behaviour the review asked for: reasons carry no paths, each wake result and git layout is covered."""
 from __future__ import annotations
 
 import json
@@ -13,13 +13,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import events  # noqa: E402
+import events
 import fleet_delivery
-import fleet_sessions  # noqa: E402
-import merges  # noqa: E402
-import record  # noqa: E402
-import reflect  # noqa: E402
-import scan  # noqa: E402
+import fleet_sessions
+import record
+import scan
 
 URL = "https://github.com/o/r/pull/9"
 
@@ -49,32 +47,6 @@ class Logged(unittest.TestCase):
         patch = unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": str(self.data)})
         patch.start()
         self.addCleanup(patch.stop)
-
-
-class SweepTests(Logged):
-    def setUp(self) -> None:
-        super().setUp()
-        for name in ("api", "web"):
-            (self.root / name / "r" / ".sdlc").mkdir(parents=True)
-        (self.root / "api" / "r" / ".sdlc" / "context.md").write_text(f"**Status**: done\n**PR**: {URL}\n")
-
-    def sweep(self, state: str) -> int:
-        answer = json.dumps({"state": state, "createdAt": "2026-12-01T10:00:00Z", "mergedAt": "2026-12-01T10:10:00Z"})
-        with unittest.mock.patch.object(merges, "gh_out", return_value=answer) as gh:
-            merges.sweep(self.root, ["api", "web"])
-        return gh.call_count
-
-    def test_one_gh_call_for_the_one_done_agent_with_a_pr_then_none(self) -> None:
-        self.assertEqual((self.sweep("MERGED"), self.sweep("MERGED")), (1, 0))
-        self.assertEqual([r["agent"] for r in reflect.read("usage")], ["api"])
-
-    def test_a_closed_pr_is_not_asked_about_again_and_logs_nothing(self) -> None:
-        self.assertEqual((self.sweep("CLOSED"), self.sweep("CLOSED")), (1, 0))
-        self.assertEqual(reflect.read("usage"), [])
-
-    def test_telemetry_off_asks_nothing(self) -> None:
-        (self.data / "telemetry.on").unlink()
-        self.assertEqual(self.sweep("MERGED"), 0)
 
 
 class WakeResultTests(Logged):

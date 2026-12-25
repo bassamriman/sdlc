@@ -53,7 +53,8 @@ def lifecycle(event: dict) -> dict | None:
     """The row for a session event no tool hook sees: an API error that ended the turn, a session end, an auto-mode denial."""
     name = event.get("hook_event_name")
     if name == "StopFailure":
-        return {"kind": "death", "error": short(str(event.get("error", "unknown")))}
+        helper = event.get("agent_id")  # a helper agent's death is not the fleet session's; the session id is in every row
+        return {"kind": "death", "error": short(str(event.get("error", "unknown"))), **({"agent_id": str(helper)[:REASON_MAX]} if helper else {})}
     if name == "SessionEnd":
         return {"kind": "session_end", "reason": short(str(event.get("reason", "other")))}
     if name != "PermissionDenied":

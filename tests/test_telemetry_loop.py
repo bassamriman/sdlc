@@ -14,9 +14,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import drift  # noqa: E402
-import record  # noqa: E402
-import reflect  # noqa: E402
+import drift
+import record
+import reflect
 
 
 class FailureTests(unittest.TestCase):
@@ -151,42 +151,37 @@ class MissionMetricTests(unittest.TestCase):
         at(5, kind="status", agent="wake", status="blocked"),
         at(15, kind="intent", by="human", agent="wake", text="go on"),
         at(20, kind="intent", by="fleet", agent="wake", text="Fleet: again"),
-        at(41, kind="skill", by="model", agent="wake", skill="sdlc:pr", args="done", ok=True),
+        {**at(41, kind="merge", agent="wake", url="u1"), "minutes": 40.0},
         at(50, kind="pr", event="open", agent="trust", url="u2"),
         at(60, kind="status", agent="trust", status="blocked"),
         at(64, kind="status", agent="trust", status="in-progress"),
-        at(70, kind="skill", by="model", agent="trust", skill="sdlc:pr", args="done", ok=True),
+        {**at(70, kind="merge", agent="trust", url="u2"), "minutes": 20.0},
         at(80, kind="intent", by="human", text="no agent: a human outside any fleet"),
     ]
 
     def test_metrics(self) -> None:
         m = reflect.mission(self.rows)
         self.assertEqual(m["merged_prs"], 2)
-        self.assertEqual(m["human_interventions"], 1, "only prompts typed inside a fleet agent's session")
-        self.assertEqual(m["interventions_per_merged_pr"], 0.5)
-        self.assertEqual(m["blocked_on_human_minutes"], {"wake": 10.0, "trust": 4.0})
+        self.assertEqual((m["owner_messages"], m["unidentified_messages"]), (2, 1))
+        self.assertEqual(m["messages_per_merged_pr"]["all messages"], 1.0)
+        self.assertEqual(m["blocked_spells"]["ended by the owner"], {"spells": 1, "minutes": 10.0})
+        self.assertEqual(m["blocked_spells"]["ended by the agent"], {"spells": 1, "minutes": 4.0})
         self.assertEqual(m["wakes_per_agent"], {"wake": 2})
         self.assertEqual(m["pr_open_to_merge_minutes"], {"median": 30.0, "each": [40.0, 20.0]})
 
     def test_no_merged_pr_gives_no_ratio_not_a_division_error(self) -> None:
         m = reflect.mission([at(0, kind="intent", by="human", agent="a", text="x")])
-        self.assertIsNone(m["interventions_per_merged_pr"])
+        self.assertIsNone(m["messages_per_merged_pr"]["all messages"])
         self.assertEqual(m["pr_open_to_merge_minutes"], {"median": None, "each": []})
 
     def test_a_blocked_status_outside_a_fleet_has_no_agent_and_is_ignored(self) -> None:
         m = reflect.mission([at(0, kind="status", status="blocked"), at(5, kind="intent", by="human", text="x")])
-        self.assertEqual(m["blocked_on_human_minutes"], {})
+        self.assertEqual(sum(spell["spells"] for spell in m["blocked_spells"].values()), 0)
 
     def test_one_blocked_spell_counts_once_however_many_saves_it_had(self) -> None:
         rows = [at(0, kind="status", agent="a", status="blocked"), at(3, kind="status", agent="a", status="blocked"),
                 at(6, kind="status", agent="a", status="blocked: waiting"), at(10, kind="intent", by="human", agent="a", text="go")]
-        self.assertEqual(reflect.mission(rows)["blocked_on_human_minutes"], {"a": 10.0})
-
-    def test_repeat_done_runs_and_sessions_outside_a_fleet_are_not_extra_merges(self) -> None:
-        done = dict(kind="skill", skill="sdlc:pr", args="done", ok=True, by="model")
-        rows = [at(0, kind="pr", event="open", agent="a", url="u"), at(5, agent="a", **done), at(6, agent="a", **done), at(7, **done)]
-        m = reflect.mission(rows)
-        self.assertEqual((m["merged_prs"], m["pr_open_to_merge_minutes"]["each"]), (1, [5.0]))
+        self.assertEqual(reflect.mission(rows)["blocked_spells"]["ended by the owner"], {"spells": 1, "minutes": 10.0})
 
     def test_status_and_pr_rows_carry_cwd_so_a_fleet_filter_keeps_them(self) -> None:
         data = tempfile.mkdtemp()
