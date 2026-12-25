@@ -17,7 +17,7 @@ from fleet_delivery import post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
-from fleet_core import _load, _store, active, launched_file, load_fleet, parked, read_status, repo_dir, waves
+from fleet_core import _load, _store, active, deps, launched_file, load_fleet, parked, read_status, repo_dir, waves
 from fleet_single import one_each, record_started, refuse_second
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
@@ -68,6 +68,9 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
+def merge_dependencies(root: Path, name: str) -> list[str]:
+    """An empty cannot_land_until means landed only for an agent that had a merge dependency."""
+    return next((deps(a, "merge") for a in load_fleet(root)["agents"] if a["name"] == name), [])
 
 
 def wake_reasons(root: Path, entry: dict) -> list[str]:
@@ -77,8 +80,9 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     gate = entry.get("gate")
     if gate and gates.current_of(load_fleet(root))[gate] == "auto":
         reasons.append(Reason(f"the {gate} gate is auto now: retry what it refused", f"gate:{gate}:{agent_head(root, name)}"))
-    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"]:
-        reasons.append(Reason("every merge dependency landed: you may land now", f"deps:{dependency_prs(root, name)}"))
+    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"] and merge_dependencies(root, name):
+        prs = dependency_prs(root, name)
+        reasons.append(Reason(f"your merge dependencies landed ({prs}): /sdlc:rebase, /sdlc:check, then follow the merge rule in your brief", f"deps:{prs}"))
     if entry["status"] == "pr-open" and landed(root, name):
         reasons.append(Reason("your branch is on the base now: /sdlc:load and save **Status**: done", f"landed:{entry.get('pr')}"))
     return reasons
