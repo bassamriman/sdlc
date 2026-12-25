@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fleet_core import _load, load_fleet, repo_dir, retired
 from fleet_state import agent_saved
-from fleet_sessions import STOP_LIMIT, alive,listed_sessions, row_of, session_id, session_name
+from fleet_sessions import STOP_LIMIT, alive, listed_sessions, row_of, session_id, session_name
 
 
 def wrapped(root: Path) -> set[str]:

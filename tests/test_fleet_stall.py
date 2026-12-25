@@ -1,8 +1,10 @@
 """An agent blocked on a human for over 10 minutes notifies the owner once, naming the session to open. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -12,6 +14,7 @@ from pathlib import Path
 from test_fleet_slices import clone_dir, fleet, make_root
 import fleetpatch  # noqa: E402
 import fleet_sessions  # noqa: E402
+import fleet_state  # noqa: E402
 import trust  # noqa: E402
 
 SID = "bbbbbbbb-1111-2222-3333-444444444444"
@@ -97,9 +100,12 @@ class NothingHangsTheWatcher(unittest.TestCase):
         self.repo = fleet.repo_dir(self.root, fleet.load_fleet(self.root)["agents"][0])
         env = {"PATH": hanging_programs() + os.pathsep + os.environ["PATH"], "SDLC_DATA_DIR": tempfile.mkdtemp()}
         limits = ("LS_REMOTE_LIMIT", "PR_VIEW_LIMIT", "FETCH_LIMIT", "STOP_LIMIT", "RESUME_LIMIT", "LAUNCH_LIMIT")
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
         for patcher in [unittest.mock.patch.dict(os.environ, env), *(fleetpatch.patch(limit, 1) for limit in limits)]:
-            patcher.__enter__()
-            self.addCleanup(patcher.__exit__, None, None, None)
+            stack.enter_context(patcher)
+        fleet_state.hung.clear()
+        self.addCleanup(fleet_state.hung.clear)
         self.began = time.monotonic()
 
     def tearDown(self) -> None:
@@ -114,6 +120,22 @@ class NothingHangsTheWatcher(unittest.TestCase):
     def test_a_hung_fetch_is_not_landed(self) -> None:
         with fleetpatch.patch("pr_merged", return_value=None):
             self.assertFalse(fleet.landed(self.root, "api"))
+
+    def test_a_command_that_hung_is_not_asked_again_in_the_same_tick(self) -> None:
+        with unittest.mock.patch.object(fleet_state.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)) as run, \
+                fleetpatch.patch("pr_merged", wraps=fleet_state.pr_merged):
+            self.assertEqual([fleet.landed(self.root, "api"), fleet.landed(self.root, "api")], [False, False])
+        self.assertEqual(run.call_count, 1)  # the fetch; no PR is recorded, so gh is not asked
+        with unittest.mock.patch.object(fleet_state.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)) as run:
+            answers = [fleet.pr_merged(self.repo, "u"), fleet.pr_merged(self.repo, "u")]
+        self.assertEqual((answers, run.call_count), ([None, None], 1))
+
+    def test_a_new_tick_asks_again(self) -> None:
+        fleet_state.hung.update({"gh", "fetch"})
+        with fleetpatch.patch("watch_signature", return_value="s|a=x|unread=0"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("retry_owed"):
+            fleet.watch_tick(self.root, "s|a=x|unread=0", False)
+        self.assertEqual(fleet_state.hung, set())
 
     def test_a_hung_claude_stop_is_not_stopped(self) -> None:
         with fleetpatch.patch("session_id", return_value=SID), fleetpatch.patch("session_row", return_value=None):
@@ -135,6 +157,13 @@ class NothingHangsTheWatcher(unittest.TestCase):
     def test_a_hung_claude_stop_leaves_the_session_for_the_next_step(self) -> None:
         with fleetpatch.patch("prune_victims", return_value=[SID[:8]]):
             self.assertEqual(fleet.prune(self.root, finished=False, run=True)["pruned"], [])
+
+    def test_a_first_read_without_a_base_tip_is_not_a_change(self) -> None:
+        with fleetpatch.patch("watch_signature", return_value="abc|api=x|unread=0"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("watch_step") as step:
+            last, _, _ = fleet.watch_tick(self.root, "None|api=x|unread=0", False)
+        step.assert_not_called()
+        self.assertEqual(last, "abc|api=x|unread=0")
 
     def test_an_unknown_base_tip_is_not_a_change(self) -> None:
         with fleetpatch.patch("watch_signature", return_value="None|api=x|unread=0"), fleetpatch.patch("listed_sessions", return_value=[]), \

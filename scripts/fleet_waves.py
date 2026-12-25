@@ -74,7 +74,6 @@ def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
-
 def start(root: Path, name: str, command: str) -> bool:
     """Run a launch. One that timed out may have started its session: it gets the launch grace, and is not reported."""
     try:

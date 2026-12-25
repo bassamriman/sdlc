@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import traceback
+import fleet_state
 import fleet_wakes
 from pathlib import Path
 
@@ -131,11 +132,21 @@ def retry_owed(root: Path) -> None:
         log_watch_error(root)
 
 
+def same_base(last: str, now: str) -> tuple[str, str]:
+    """(last, now) with a base tip the origin did not give taken from the other one: no answer is not a base move."""
+    before, _, old_rest = last.partition("|")
+    tip, _, rest = now.partition("|")
+    if tip == "None":
+        return last, f"{before}|{rest}"
+    return (f"{tip}|{old_rest}" if before == "None" else last), now
+
+
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
+    fleet_state.hung.clear()
     now = watch_signature(root)
-    if last and now.startswith("None|"):  # no answer from the origin is not a base move
-        now = f"{last.split('|', 1)[0]}|{now.split('|', 1)[1]}"
+    if last:
+        last, now = same_base(last, now)
     stall_alarms(root, listed_sessions())
     if tight := warning(root):
         tell_owner(root, tight)
@@ -167,13 +178,28 @@ def write_watch_log(root: Path, text: str) -> None:
         f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
 
 
-def plugin_commit() -> str | None:
-    """The plugin's HEAD, asked of git each time (record.commit_of caches its answer); None when git does not say."""
+def plugin_git(*args: str) -> str | None:
+    """git's output in the plugin folder; None when it fails or does not answer in time."""
     try:
-        out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=SCRIPTS.parent, capture_output=True, text=True, timeout=GIT_LIMIT, check=False)
+        out = subprocess.run(["git", *args], cwd=SCRIPTS.parent, capture_output=True, text=True, timeout=GIT_LIMIT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return out.stdout.strip() or None if out.returncode == 0 else None
+    return out.stdout.strip() if out.returncode == 0 else None
+
+
+def plugin_commit() -> str | None:
+    """The plugin's HEAD, asked of git each time (record.commit_of caches its answer); None when git does not say."""
+    return plugin_git("rev-parse", "HEAD") or None
+
+
+def checkout_refusal(commit: str) -> str | None:
+    """Why the watcher, which runs outside every session's hooks, must not run this checkout; None when it may. Each
+    question that gets no answer refuses."""
+    if plugin_git("merge-base", "--is-ancestor", commit, "@{upstream}") is None:
+        return "it is not on its upstream branch"
+    if plugin_git("status", "--porcelain", "--untracked-files=normal") != "":
+        return "the checkout has uncommitted or untracked files"
+    return None
 
 
 def importable() -> bool:
@@ -187,14 +213,25 @@ def importable() -> bool:
 def reload_if_updated(root: Path, running: str | None, state: tuple[str | None, bool]) -> None:
     """Replace this process with one running the plugin's new commit. The pid stays, so watch.pid stays true."""
     now = plugin_commit()
-    if running is None or now is None or now == running or not importable():
-        return  # looked at again after the next tick
+    if running is None or now is None or now == running:
+        return
+    if why := checkout_refusal(now) or (None if importable() else "the new code does not import"):
+        tell_refused(root, now, why)  # the checkout first: importing runs its code. Looked at again after the next tick
+        return
     try:
         _store(root / bus.ORCHESTRATOR / "watch.json", {"last": state[0], "owed": state[1], "at": wall_clock()})
         write_watch_log(root, f"restart: the plugin moved from {running[:12]} to {now[:12]}")
         os.execv(sys.executable, [sys.executable, str(SCRIPTS / "fleet.py"), "watch"])
     except OSError:
         log_watch_error(root)
+
+
+def tell_refused(root: Path, commit: str, why: str) -> None:
+    """One line per refused commit, not one per tick."""
+    told = root / bus.ORCHESTRATOR / "watch.refused.json"
+    if _load(told, None) != commit:
+        _store(told, commit)
+        write_watch_log(root, f"not restarting into {commit[:12]}: {why}")
 
 
 def wall_clock() -> float:
