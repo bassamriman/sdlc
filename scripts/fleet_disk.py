@@ -96,10 +96,13 @@ def refusal(root: Path) -> str | None:
 
 
 def leftovers() -> str:
-    """Named, never removed here: the temporary folder is not the fleet's."""
-    temp = tempfile.gettempdir()
+    """A second line, which the status page does not read. Named, never removed here: the folder is not the fleet's."""
+    try:
+        temp = tempfile.gettempdir()  # first use writes a file, which a full disk refuses
+    except OSError:
+        return ""
     count = len(test_leftovers.abandoned(Path(temp)))
-    return f"; {count} test folders left by killed runs are in {temp}, the next test run removes them" if count else ""
+    return f"\n{count} test folders left by killed runs are in {temp}, the next test run removes them" if count else ""
 
 
 def warning(root: Path) -> str | None:

@@ -25,7 +25,8 @@ tries; what it leaves after that, the next run removes.
 as `tests.<module>`. A `tests/__init__.py` would cover only the last form and makes pytest fail to collect, so there is none.
 
 **Disk refusal.** When a launch is refused for lack of free space, it names how many folders killed runs left in the
-temporary folder. It removes none: that folder is not the fleet's.
+temporary folder, on a second line: the status page recognises the refusal by its first. It removes none: that folder is
+not the fleet's. When the temporary folder cannot be probed on a full disk, the refusal is given without the line.
 
 ```mermaid
 flowchart TD
@@ -44,4 +45,7 @@ flowchart TD
 | removing a living run's folder | `scripts/test_leftovers.py` `gone` | fixed, verified with real processes |
 | a forked child removing the parent's folder | `release` | fixed, verified |
 | following a link out of the folder | `abandoned`, `remove` | fixed, verified |
+| the added line hiding the refusal from the status page | `scripts/fleet_disk.py` `leftovers` | fixed, verified |
+| no usable temporary folder on a full disk raising instead of refusing | `leftovers` | fixed, verified by simulation |
+| `ps` start times that drift on some Linux systems, as `check.py` also assumes | `gone` | deferred, not tested off macOS |
 | a lone test file importing neither module | tests | deferred, inferred harmless to the disk |

@@ -16,6 +16,7 @@ from pathlib import Path
 import test_0hermetic  # noqa: F401  (a lone run of this module gets the scratch HOME; puts scripts/ on the path)
 
 import fleet_disk
+import fleet_status_waits
 # isort: on
 
 TESTS = Path(__file__).resolve().parent
@@ -69,7 +70,9 @@ class NothingLeft(Runs):
     def test_ended_with_a_signal(self) -> None:
         for sent in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(sent=sent):
-                run = self.start("sys.stdin.read()")
+                # a suite started in the background ignores Ctrl-C, and its children would inherit that
+                run = self.start("sys.stdin.read()", first="import signal; signal.signal(signal.SIGINT, signal.default_int_handler); "
+                                 "signal.signal(signal.SIGTERM, signal.SIG_DFL); import test_0hermetic")
                 self.ready(run)
                 run.send_signal(sent)
                 run.wait(timeout=60)
@@ -169,6 +172,15 @@ class Refusal(unittest.TestCase):
         message, kept = self.refused(2)
         self.assertIn("2 test folders left by killed runs", message)
         self.assertEqual(len(kept), 3)
+
+    def test_the_status_page_still_reads_the_refusal(self) -> None:
+        first = self.refused(2)[0].splitlines()[0]
+        self.assertTrue(fleet_status_waits.FLOOR_REFUSAL.fullmatch(first), first)
+
+    def test_a_disk_too_full_to_find_the_temporary_folder_is_still_refused(self) -> None:
+        with unittest.mock.patch.object(fleet_disk, "free_bytes", return_value=0), \
+                unittest.mock.patch.object(tempfile, "gettempdir", side_effect=FileNotFoundError("No usable temporary directory")):
+            self.assertIn("launch refused", fleet_disk.refusal(Path(tempfile.gettempprefix())) or "")
 
     def test_it_says_nothing_when_there_are_none(self) -> None:
         self.assertNotIn("test folder", self.refused(0)[0])
