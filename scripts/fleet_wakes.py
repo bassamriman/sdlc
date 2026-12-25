@@ -10,10 +10,12 @@ import fleet_sessions
 import gates
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 from fleet_core import _load, _store, deps, load_fleet, parked, read_status, repo_dir
+from fleet_single import BUSY, step
 from fleet_state import agent_saved, is_cleaned
 
 
@@ -35,7 +37,18 @@ def ledger_file(root: Path, name: str) -> Path:
 
 @contextlib.contextmanager
 def lock(root: Path, name: str):
-    """Yields False when another process is already waking this agent."""
+    """Every wake runs inside this: yields False when another step holds the fleet, or another process is waking this agent."""
+    with step(root) as free:
+        if not free:
+            print(f"{BUSY}; {name} was not woken", file=sys.stderr)
+            yield False
+            return
+        with agent_lock(root, name) as mine:
+            yield mine
+
+
+@contextlib.contextmanager
+def agent_lock(root: Path, name: str):
     path = ledger_file(root, name).with_suffix(".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as handle:

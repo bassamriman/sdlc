@@ -9,7 +9,6 @@ import trust
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 from fleet_clean import prune
@@ -17,15 +16,12 @@ from fleet_delivery import ending, post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
-from fleet_core import _load, _store, active, launched_file, load_fleet, parked, read_status, repo_dir, waves
-from fleet_single import one_each, record_started, refuse_second
+from fleet_core import _load, _store, active, launched_file, load_fleet, parked, repo_dir, waves
+from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, turn  # noqa: F401
 from fleet_state import landed, pr_merged
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
-from fleet_sessions import WAKEABLE, listed_sessions, session_state, wake_now
-
-
-LAUNCH_GRACE = 300
+from fleet_sessions import WAKEABLE, session_state, wake_now
 
 
 LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
@@ -34,21 +30,13 @@ LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the wat
 LAUNCH_LIMIT = 120
 
 
-def recently_launched(root: Path, name: str) -> bool:
-    """A background session is not listed for a moment after `claude --bg` returns, so it must not read as lost yet."""
-    at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
-    return time.time() - at < LAUNCH_GRACE
-
-
-def is_lost(root: Path, agent: dict) -> bool:
-    """Recorded as launched, yet no session exists and nothing was saved. Never judged when the session list is empty: a failed
-    `claude agents` listing looks the same, and a second session in the same clone is worse than a late relaunch."""
-    return (not recently_launched(root, agent["name"]) and bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
-            and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
-
-
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
     """Launch READY agents not launched before; the launched set lives in orchestrator/launched.json."""
+    with turn(root, run) as mine:
+        return start_ready(root, ready, run=run) if mine else []
+
+
+def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
     fleet, path = load_fleet(root), launched_file(root)
     launched = set(_load(path, []))
     by_name = {a["name"]: a for a in fleet["agents"]}
@@ -165,7 +153,13 @@ def log_merges(root: Path, done: list[str]) -> None:
 
 
 def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
-    """One orchestration step: launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
+    """One orchestration step, one at a time: a second one waits, and then says it was held."""
+    with turn(root, run) as mine:
+        return one_step(root, run=run, read=read) if mine else held_step(root)
+
+
+def one_step(root: Path, *, run: bool, read: bool) -> dict:
+    """Launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     if run:
         sync(root)
         one_each(root)  # before prune, which would remove a copy without a word
@@ -250,6 +244,11 @@ def start_watch(root: Path) -> None:
 def up(root: Path, *, run: bool) -> dict:
     """Make sure the orchestrator session exists and is awake: launch it when absent, wake it when idle, leave it when busy;
     and keep the merge watcher running."""
+    with turn(root, run) as mine:
+        return bring_up(root, run=run) if mine else {"orchestrator": "step_held", "reason": f"{BUSY}; nothing was started"}
+
+
+def bring_up(root: Path, *, run: bool) -> dict:
     if run:
         sync(root)
         start_watch(root)

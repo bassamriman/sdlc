@@ -1,14 +1,71 @@
-"""At most one live session per agent: every start asks here first, and a duplicate found later is reported."""
+"""One step at a time, and at most one live session per agent: every start and wake takes the fleet's lock, every start asks
+here first, and a duplicate found later is reported."""
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
+import fcntl
+import json
+import shutil
 import subprocess
 import time
 from pathlib import Path
 
 import bus
 import fleet_sessions
-from fleet_core import _load, _store, launched_file, load_fleet
+from fleet_core import (
+    _load,
+    _store,
+    launched_file,
+    load_fleet,
+    read_status,
+    sessions_file,
+)
+from fleet_sessions import listed_sessions, session_state
+
+STEP_WAIT = 30  # seconds a step, a start or a wake waits for another one before it gives up
+LAUNCH_GRACE = 300  # seconds a started session may take to be listed
+BUSY = "another step is running in this fleet"
+OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
+holding: set = set()  # fleets whose lock this process holds: a step calls the functions that take it
+
+
+@contextlib.contextmanager
+def step(root: Path, wait: float | None = None):
+    """Yields True once this process holds the fleet's step lock, False when another kept it for the whole wait. The system
+    gives the lock up when its process dies, and no started session or watcher inherits it (Python opens files close-on-exec)."""
+    if root in holding:
+        yield True
+        return
+    seconds = load_fleet(root).get("step_wait_seconds", STEP_WAIT) if wait is None else wait
+    (root / bus.ORCHESTRATOR).mkdir(exist_ok=True)
+    with (root / bus.ORCHESTRATOR / "step.lock").open("a") as handle:
+        deadline = time.monotonic() + seconds
+        while not locked(handle):
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(0.1)
+        holding.add(root)
+        try:
+            yield True
+        finally:
+            holding.discard(root)
+
+
+
+
+def held_step(root: Path) -> dict:
+    return {"epic": load_fleet(root)["name"], "step_held": f"{BUSY}; nothing was started and nobody was woken", "launched_now": [], "woken": [],
+            "messages": bus.pending(root, bus.ORCHESTRATOR), "next": "end your turn; the running step does the work"}
+
+
+def locked(handle) -> bool:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
 
 
 def live_rows(listing: list[dict], root: Path, name: str) -> list[dict]:
@@ -19,6 +76,22 @@ def live_rows(listing: list[dict], root: Path, name: str) -> list[dict]:
 
 
 def record_started(root: Path, name: str) -> None:
+    """A session was just started. The id of the one it replaces is forgotten, so no wake resumes that one meanwhile."""
+    record_running(root, name)
+    ids = _load(sessions_file(root), {})
+    if ids.pop(name, None):
+        _store(sessions_file(root), ids)
+
+
+def just_started(root: Path, name: str, listing: list[dict]) -> bool:
+    """Started by this fleet a moment ago and not in the list yet: it counts as live, for a bounded time."""
+    at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
+    wanted = fleet_sessions.session_name(root, name)
+    return (time.time() - at < LAUNCH_GRACE and name in _load(launched_file(root), [])  # reset takes it off that list
+            and not any(r.get("name") == wanted for r in listing))
+
+
+def record_running(root: Path, name: str) -> None:
     path, stamps = launched_file(root), root / bus.ORCHESTRATOR / "launched_at.json"
     path.parent.mkdir(exist_ok=True)
     _store(path, sorted(set(_load(path, [])) | {name}))
@@ -32,9 +105,9 @@ def refuse_second(root: Path, name: str) -> str | None:
     if listing is None:
         return f"{name}: the sessions could not be listed (claude agents), so nothing was started"
     if not live_rows(listing, root, name):
-        return None
+        return f"{name} was just started and may not be listed yet; nothing was started" if just_started(root, name, listing) else None
     kept = fleet_sessions.session_id(root, name, listing)
-    record_started(root, name)
+    record_running(root, name)
     return f"{name} already has a live session {str(kept)[:8]}; nothing was started"
 
 
@@ -72,8 +145,6 @@ def reset_refusal(root: Path, name: str) -> str | None:
 
 
 def tell_duplicate(root: Path, name: str, kept: str, others: list[dict], stopped: set[str]) -> None:
-    from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
-
     path = root / bus.ORCHESTRATOR / "duplicates.json"
     path.parent.mkdir(exist_ok=True)
     told, ids = _load(path, {}), sorted(r["sessionId"] for r in others)
@@ -82,3 +153,42 @@ def tell_duplicate(root: Path, name: str, kept: str, others: list[dict], stopped
     _store(path, {**told, name: ids})
     copies = ", ".join(f"{r['sessionId'][:8]} ({'stopped' if r['sessionId'] in stopped else 'left running: ' + str(r.get('status'))})" for r in others)
     (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name} had more than one live session in one folder: kept {kept[:8]}, copies {copies}.")
+
+
+def recently_launched(root: Path, name: str) -> bool:
+    """A background session is not listed for a moment after `claude --bg` returns, so it must not read as lost yet."""
+    at = _load(root / bus.ORCHESTRATOR / "launched_at.json", {}).get(name, 0)
+    return time.time() - at < LAUNCH_GRACE
+
+
+def is_lost(root: Path, agent: dict) -> bool:
+    """Recorded as launched, yet no session exists and nothing was saved. Never judged when the session list is empty: a failed
+    `claude agents` listing looks the same, and a second session in the same clone is worse than a late relaunch."""
+    return (not recently_launched(root, agent["name"]) and bool(listed_sessions()) and session_state(root, agent["name"]) == "absent"
+            and read_status(root, agent)["status"] in ("not-started", "no-workspace"))
+
+
+def turn(root: Path, run: bool):
+    """The step lock for what acts; a dry run decides nothing and needs none."""
+    return step(root) if run else contextlib.nullcontext(True)
+
+
+def tell_owner(root: Path, text: str) -> None:
+    """Reach the human and the orchestrator: log_for_owner, and the orchestrator's inbox. For a notice about the
+    orchestrator's own session use log_for_owner alone: on its bus it would wake the very session that waits."""
+    log_for_owner(root, text)
+    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, text)  # not as the orchestrator: a reader never sees its own messages
+
+
+def log_for_owner(root: Path, text: str) -> None:
+    """The log, and a desktop notification where there is one."""
+    log = root / bus.ORCHESTRATOR / "stalls.log"
+    log.parent.mkdir(exist_ok=True)
+    with log.open("a") as f:
+        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
+    if shutil.which("osascript"):
+        script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
+        try:
+            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # the log already carries it
