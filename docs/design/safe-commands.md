@@ -45,3 +45,27 @@ flowchart TD
   anything that holds the repository the command runs in.
 
 Still not judged: files named only through a variable nobody set, through `xargs`, or by another program's own options.
+
+## Pushes, and text that only names things
+```mermaid
+flowchart TD
+  L[command line] --> T{wholly a grep, echo or bus message?}
+  T -- yes --> P[passes]
+  T -- no --> C{wholly one commit with its message?}
+  C -- yes --> K[commit gate only]
+  C -- no --> F{any push on the line forces?}
+  F -- yes --> D[deny]
+  F -- no --> O{orchestrator, and a push that writes the base, or may?}
+  O -- yes --> D
+  O -- no --> G[gates, asked over every push]
+```
+- A force is `--force` in any accepted prefix, `-f` alone or among short flags, or a `+` before a refspec, quoted or not.
+  `--follow-tags` and `--format=` are none.
+- For the orchestrator a push that writes the base branch is refused, and so is one whose destination cannot be told: no
+  refspec while on the base or tracking it, every-branch options, a pattern or a variable as a destination, an alias.
+- The text shapes allow no redirect, no substitution and a pipe only into `head`, `tail` or `wc`.
+
+## Proof
+A list of hostile lines, run through old and new hooks with real effects: no hole, nothing newly passing. Every line newly refused writes
+into another clone, the session's own control files, or through a link. Hook time through the dispatcher stays within 5 ms of
+the old median.

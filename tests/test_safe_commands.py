@@ -115,7 +115,8 @@ SLICE3 = (
            "git push origin main", "git push origin HEAD:main", "git push origin refs/heads/main", "git push origin HEAD:refs/heads/main",
            "git push", "git push origin", "git push origin HEAD", "git push origin :main", "git push origin --delete main",
            "git push --all origin", "git push --mirror origin", "git push origin 'refs/heads/*:refs/heads/*'",
-           "sh -c 'git push origin main'", "git -C <own> push origin feature:main", "git push origin feature && git push origin main")
+           "sh -c 'git push origin main'", "git -C <own> push origin feature:main", "git push origin feature && git push origin main",
+           "git push origin feature\ngit push origin main")
     + rows("passes", "guard", "orchestrator",
            "git push --follow-tags origin feature", "git push --format=x origin feature")
 )
@@ -214,7 +215,6 @@ class Pushes(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP3)
 
-    @unittest.expectedFailure
     def test_pushes_and_text(self) -> None:
         self.assert_table(SLICE3)
 
@@ -225,7 +225,6 @@ class TextOnly(Hooks):
     def test_gated_commands_are_still_asked(self) -> None:
         self.assert_table(KEEP_TEXT)
 
-    @unittest.expectedFailure
     def test_text_that_only_names_them(self) -> None:
         self.assert_table(TEXT)
 
@@ -236,7 +235,6 @@ class RemoteDelete(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP_DELETES)
 
-    @unittest.expectedFailure
     def test_every_push_on_the_line(self) -> None:
         self.assert_table(DELETES)
 

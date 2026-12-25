@@ -172,15 +172,23 @@ def actions(command: str, cwd: str) -> list[str] | None:
     return gh_actions(words, cwd, fleet_refs()) if words[0] == "gh" else None
 
 
-FORCING = re.compile(r"--fo[a-z-]*(=.*)?")  # git accepts any unambiguous prefix of a long option
+FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes")
+FORCING = re.compile(r"-[a-zA-Z]*f[a-zA-Z]*|\+.+")  # -f, alone or among short flags, and a + before a refspec
+
+
+def forces(word: str) -> bool:
+    if not word.startswith("--"):
+        return bool(FORCING.fullmatch(word))
+    name = word.partition("=")[0]
+    return len(name) >= len("--for") and any(option.startswith(name) for option in FORCE_OPTIONS)  # git takes a prefix
 
 
 def forcing(push_args: str) -> bool:
     try:
-        words = shlex.split(push_args)
+        words = shlex.split(push_args, comments=True)
     except ValueError:
         words = push_args.split()
-    return any(FORCING.fullmatch(w) for w in words)
+    return any(forces(word) for word in words)
 
 
 def lease_problem(push_args: str) -> str | None:

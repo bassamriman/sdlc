@@ -34,6 +34,7 @@ CD = re.compile(r"""(?:^|(?<=[;&|(\n]))\s*cd\s+("[^"]*"|'[^']*'|[^\s;&|]+)""")
 PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`]|\\.)*")""")  # text gh only prints; a $(...) in it still runs
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
+LEASE = re.compile(r"(^|\s)--force-(?:with-lease(=\S*)?|if-includes)(?=\s|$)")  # no force by themselves
 FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|migrate|deps|trust)\b(?P<rest>[^|&;]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
@@ -352,6 +353,16 @@ def moves_elsewhere(folder: str, cwd: str) -> bool:
     return not os.path.isdir(os.path.join(cwd, folder))
 
 
+TEXT_WORD = r"""(?:'[^']*'|"(?:[^"$`\\]|\\.)*"|[\w./@%+=:,^-]+)"""
+NAMING_LINE = re.compile(  # grep and echo run nothing and, with no redirect, write nothing
+    CD_FIRST + rf"(?:grep|echo)(?:[ \t]+{TEXT_WORD})*(?:[ \t]*\|[ \t]*(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*)*" + TAIL)
+
+
+def only_names(command: str) -> bool:
+    """The whole line is a shape that can only show or send text: whatever it names, it does none of it."""
+    return bool(NAMING_LINE.fullmatch(command) or BUS_SEND.fullmatch(command))
+
+
 def only_text(command: str, cwd: str) -> bool:
     """The whole line is a shape in which naming a record cannot write one."""
     if BUS_SEND.fullmatch(command) or COMMIT_TEXT.fullmatch(command):
@@ -516,10 +527,10 @@ def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     acting = fleet_gate(command)
     if acting and (acting == "trust" or gate[acting] == "ask"):
         return acting, f"sdlc: confirm fleet action ({acting} gate)"
-    push = PUSH.search(command)
-    if push and REMOTE_DELETE.search(push.group("rest")) and gate["branch_delete"] == "ask":
+    pushed = pushes(command)
+    if any(REMOTE_DELETE.search(rest) for rest in pushed) and gate["branch_delete"] == "ask":
         return "branch_delete", "sdlc: confirm remote branch delete"
-    if push and gate["push"] == "ask":
+    if pushed and gate["push"] == "ask":
         return "push", "sdlc: confirm push"
     pr = PR_ACTION.search(command)
     merging = bool(pr) and pr.group("verb") == "merge"
@@ -532,9 +543,24 @@ def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     return None
 
 
+def command_lines(command: str) -> list[str]:
+    """The command cut at the newlines the shell acts on, so one line's arguments never run into the next."""
+    joined = command.replace("\\\n", " ")
+    lines, start = [], 0
+    for newline in re.finditer("\n", shellread.mask(joined)):
+        lines.append(joined[start:newline.start()])
+        start = newline.end()
+    return [*lines, joined[start:]]
+
+
+def pushes(command: str) -> list[str]:
+    """The arguments of every push on every line."""
+    return [found.group("rest") for line in command_lines(command) for found in PUSH.finditer(line)]
+
+
 def forced(command: str) -> bool:
-    push = PUSH.search(command)
-    return bool(push) and bool(FORCE.search(re.sub(r"(^|\s)--force-with-lease(=\S*)?(?=\s|$)", " ", push.group("rest"))))
+    bare = [LEASE.sub(" ", rest) for rest in pushes(command)]
+    return any(FORCE.search(rest) or allow.forcing(rest) for rest in bare)
 
 
 def confirmations(command: str, mode: str | None, cwd: str) -> None:
@@ -542,7 +568,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
     gate, acting = gates.current(), fleet_gate(command)
     if forced(command) and not (acting and gate[acting] == "ask"):
         return decide("deny", allow.lease_problem("--force") or "sdlc: bare force-push denied; use --force-with-lease")
-    leased = next(filter(None, (allow.lease_problem(p.group("rest")) for p in PUSH.finditer(command))), None)
+    leased = next(filter(None, map(allow.lease_problem, pushes(command))), None)
     problem = leased or targets.problem(command, cwd)
     if problem:
         return decide("deny", problem)
@@ -557,7 +583,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
+    if os.environ.get("SDLC_GATE") == "off" or only_names(command) or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
         return 0
     problems = commit_problems(command, event.get("cwd"))
     if problems:
@@ -565,6 +591,8 @@ def _main() -> int:
         if not re.match(r"\s*git\b[^;&|]*\bcommit\b", command):  # the hook denies the whole call before any part of it runs
             print("sdlc: nothing in this command ran, including any git add before the commit; run the git add on its own, then check, then commit.", file=sys.stderr)
         return 2
+    if COMMIT_TEXT.fullmatch(command):
+        return 0  # one commit and its message: what the message names is not run
     if forges_record(command, event.get("cwd") or ""):
         decide("deny", "sdlc: the check and review records are written only by check.py and the reviewer agent's result; run /sdlc:check or /sdlc:review instead of writing them")
         return 0

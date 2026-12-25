@@ -3,7 +3,6 @@
 ask before a Bash command that writes or runs git state changes against a path outside the workspace. Inert otherwise."""
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -430,7 +429,11 @@ def expanded(word: str, here: str) -> list[str]:
     if not path or "$" in path:
         return []
     path = os.path.join(here, path)
-    return (glob.glob(path) if re.search(r"[*?\[]", word) else []) or [path]
+    if not re.search(r"[*?\[]", word):
+        return [path]
+    import glob  # only a pattern needs it, and every call of the hook would pay for the import
+
+    return glob.glob(path) or [path]
 
 
 def landing(path: str, *, follow: bool) -> str:

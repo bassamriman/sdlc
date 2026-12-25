@@ -203,6 +203,76 @@ def merge_problem(command: str, cwd: str) -> str | None:
             f"python3 {Path(__file__).with_name('state.py')} status pr-open, and tell the orchestrator on the bus")
 
 
+VALUED = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+EVERY_BRANCH = ("--all", "--mirror", "--branches")
+
+
+def refspecs_of(args: list) -> list:
+    """What a push names after the remote."""
+    words, rest = [], iter(args)
+    for arg in rest:
+        if arg in VALUED:
+            next(rest, None)
+        elif not arg.startswith("-"):
+            words.append(arg)
+    return words if any(a.startswith("--repo") for a in args) else words[1:]
+
+
+def reaches_base(spec: str, base: str, head: str | None) -> bool:
+    """Whether this refspec may write the base branch; one that cannot be told may."""
+    source, colon, destination = spec.lstrip("+").partition(":")
+    name = destination if colon else source
+    if name in ("HEAD", "@"):
+        name = head or ""
+    name = name.removeprefix("refs/").removeprefix("heads/")
+    return not name or "*" in name or "$" in name or name.lower() == base.lower()
+
+
+def plain_push_reaches_base(folder: str | None, base: str, head: str | None) -> bool:
+    """With no refspec git decides: the branch checked out, where it tracks, and what the configuration adds."""
+    if not folder or not head or head == base:
+        return True
+    if read(folder, "config", "--get", "push.default") == "matching":
+        return True
+    if read(folder, "config", "--get-regexp", r"^remote\..*\.(push|mirror)$"):
+        return True
+    return (read(folder, "rev-parse", "--abbrev-ref", "@{push}") or "").endswith(f"/{base}")
+
+
+def writes_base(call: Call, push: tuple, base: str) -> bool:
+    options, args, folder = push
+    if args is None:
+        return True  # an alias or plumbing: where it pushes is not on the line
+    if any(a.startswith("--") and len(a) > 3 and any(o.startswith(a) for o in EVERY_BRANCH) for a in args):
+        return True
+    folder = None if "GIT_" in call.before or any(o.startswith("-") and o != "-C" for o in options) else folder
+    head = read(folder, "rev-parse", "--abbrev-ref", "HEAD") if folder else None
+    specs = refspecs_of(args)
+    if specs:
+        return any(reaches_base(spec, base, head) for spec in specs)
+    return "--tags" not in args and plain_push_reaches_base(folder, base, head)
+
+
+def base_problem(command: str, cwd: str) -> str | None:
+    """Why the orchestrator may not run this push: it writes the base branch, or may."""
+    found = calls(command, cwd)
+    pushed = [(c, p) for c in found for p in [push_of(c)] if p]
+    hidden = hidden_push(command, found)
+    if not pushed and not hidden:
+        return None
+    try:
+        base = allow.fleet_refs().base
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return "sdlc: fleet.json cannot be read, so the base branch is unknown; no push until it can"
+    if (hidden and re.search(rf"\b{re.escape(base)}\b", command)) or any(writes_base(c, p, base) for c, p in pushed):
+        return (f"sdlc: the orchestrator does not push to {base}: it changes through a pull request. "
+                "Next: push a branch by name (git push <remote> <branch>) and open the PR")
+    return None
+
+
 def problem(command: str, cwd: str) -> str | None:
-    """Why a fleet agent may not run this push or merge; None outside an agent session."""
-    return (push_problem(command, cwd) or merge_problem(command, cwd)) if gates.agent_session() else None
+    """Why a fleet session may not run this push or merge; None outside a fleet."""
+    if gates.agent_session():
+        return push_problem(command, cwd) or merge_problem(command, cwd)
+    orchestrating = os.environ.get("SDLC_FLEET_ROOT") and os.environ.get("SDLC_AGENT_NAME") == "orchestrator"
+    return base_problem(command, cwd) if orchestrating else None
