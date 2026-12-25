@@ -34,8 +34,8 @@ flowchart TD
    the delimiters `/ | # ,`, and line-number `d` or `p`. A bare `-i` needs `''` or `-e` next, because macOS `sed` takes the
    next word as the backup suffix.
 3. **Script input.** `[cd <folder> &&] <interpreter> <script file> <plain words> <<WORD`, nothing before or after. With an
-   unquoted word the body holds no `$`, backtick or backslash. A script inside an installed library (judged on its resolved
-   path), `manage.py` and a `shell` or `console` argument keep it code.
+   unquoted word the body holds no `$`, backtick or backslash. A script inside an installed library (judged on its path as
+   spelled and past links), `manage.py` and a `shell` or `console` argument keep it code.
 4. **Temp folder.** A redirect to `$TMPDIR/<plain name>` on a line whose commands are all readers, only where the real path
    lies below `/var/folders/` and outside the fleet, case ignored.
 

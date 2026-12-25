@@ -60,6 +60,8 @@ class Destinations(TwoClones):
         library = self.home / "lib" / "python3"
         library.mkdir(parents=True)
         body = f"<<'EOF'\nopen('{self.other}/x','w')\nEOF"
+        (self.home / "manage.py").symlink_to(self.home / "plain.py")  # the name counts, not only where it leads
+        self.assert_asks(f"python3 {self.home}/manage.py {body}")
         self.assert_asks(f"cd {library} && python3 code.py {body}", f"python3 {self.home}/lib/./python3/code.py {body}",
                          f"python3 {self.home}/LIB/Python3/code.py {body}")
 

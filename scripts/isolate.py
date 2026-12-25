@@ -278,7 +278,8 @@ def after_cd(line: str, commands: list, cwd: str) -> tuple[str, list] | None:
 
 def in_library(script: str, folder: str) -> bool:
     """An installed module can run its input as code, however its path is spelled."""
-    return bool(LIBRARY.search(os.path.realpath(os.path.join(folder, shellread.unquoted(script)))))
+    path = os.path.join(folder, shellread.unquoted(script))
+    return any(LIBRARY.search(p) for p in (os.path.normpath(path), os.path.realpath(path)))  # as spelled, and past links
 
 
 def narrowed(command: str, cwd: str) -> list[str] | None:
