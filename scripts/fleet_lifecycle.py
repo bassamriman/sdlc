@@ -12,7 +12,7 @@ from pathlib import Path
 
 from fleet_clean import clean_clone, clean_names, human, tree_bytes
 from fleet_core import _load, _store, held, held_file, known_agent, launched_file, load_fleet, reaped_file, read_status, refuse_held, repo_dir, retired, retired_file, standing_names
-from fleet_single import reset_refusal
+from fleet_single import alone, bounded, reset_refusal, stamp
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
 from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_locked, refuse_unheld, remove_workspace, save_branch
@@ -206,10 +206,12 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     except NotSaved as e:
         raise SystemExit(f"{name}: its work could not be backed up, nothing was reset: {e}") from e
     if sid:  # only now: the work is on the backup branch
-        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+        bounded(["claude", "rm", sid[:8]])
     _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
-    subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
+    bounded(["git", "-C", str(repo), "fetch", "-q", "origin"])
+    if not bounded(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"]):
+        _store(held_file(root), sorted(held(root) | {name}))  # no step may resume the old session in a half-switched tree
+        raise SystemExit(f"{name}: git switch did not finish, so it was not relaunched and is paused; its work is on {kept or agent['branch']}")
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
     fleet_wakes.forget(root, name)
     for path in (launched_file(root), retired_file(root)):
@@ -242,7 +244,8 @@ def rename_run(root: Path, name: str, sid: str, row: dict) -> int:
     if alive(row) and not stop_and_wait(root, name):
         print(f"{name}: its process did not stop; nothing was removed")
         return 1
-    subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    bounded(["claude", "rm", sid[:8]])
+    stamp(root, name, 0)  # it was listed: the wake below waits for no new session
     after = listed_sessions()
     if not after:  # a bare wake here would lose the name for good; the next wake that can list restores it
         print(f"{name}: removal unconfirmed, claude could not be listed; not woken. When `claude agents` works: fleet.py wake {name} --run")
@@ -254,6 +257,7 @@ def rename_run(root: Path, name: str, sid: str, row: dict) -> int:
     return 0 if woken and not refused else 1
 
 
+@alone("nothing was renamed")
 def rename(root: Path, args: list[str]) -> int:
     """`rename <agent|orchestrator> [--run]`: give a retitled session its fleet name back. Nothing renames a session in place, so
     this drops its job record (`claude rm`: the conversation stays, the job's temp folder goes) and wakes it with its launch flags."""
@@ -275,6 +279,7 @@ def rename(root: Path, args: list[str]) -> int:
     return 0
 
 
+@alone("nothing was reset")
 def reset(root: Path, args: list[str]) -> int:
     """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch (no backup, no reset), put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""

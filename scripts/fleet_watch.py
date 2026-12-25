@@ -3,21 +3,21 @@ from __future__ import annotations
 
 import bus
 import datetime as dt
-import json
 import os
-import shutil
 import subprocess
 import sys
 import time
 import traceback
 import fleet_state
 import fleet_wakes
+import merges
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
 from fleet_disk import warning
+from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
-from fleet_waves import base_sha, orchestrate, wake_waiting
+from fleet_waves import base_sha, log_merges, orchestrate, wake_waiting
 
 
 WATCH_INTERVAL = 60
@@ -36,30 +36,6 @@ GIT_LIMIT, IMPORT_LIMIT = 30, 60
 
 
 SCRIPTS = Path(__file__).resolve().parent
-
-
-OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orchestrator never reads its own outbox
-
-
-def tell_owner(root: Path, text: str) -> None:
-    """Reach the human and the orchestrator: log_for_owner, and the orchestrator's inbox. For a notice about the
-    orchestrator's own session use log_for_owner alone: on its bus it would wake the very session that waits."""
-    log_for_owner(root, text)
-    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, text)  # not as the orchestrator: a reader never sees its own messages
-
-
-def log_for_owner(root: Path, text: str) -> None:
-    """The log, and a desktop notification where there is one."""
-    log = root / bus.ORCHESTRATOR / "stalls.log"
-    log.parent.mkdir(exist_ok=True)
-    with log.open("a") as f:
-        f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
-    if shutil.which("osascript"):
-        script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
-        try:
-            subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
-            pass  # the log already carries it
 
 
 def stall(root: Path, name: str, row: dict) -> tuple[str, str] | None:
@@ -127,7 +103,9 @@ def watch_step(root: Path) -> dict:
 def retry_owed(root: Path) -> None:
     """A wake that found its agent busy, or a SendMessage nobody sent, is owed until the ledger says it landed."""
     try:
-        wake_waiting(root, waves(root), run=True)
+        with step(root) as mine:
+            if mine:
+                wake_waiting(root, waves(root), run=True)
     except Exception:
         log_watch_error(root)
 
@@ -154,14 +132,17 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     retry_owed(root)
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody
-    if changed or owed or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
-        step = watch_step(root) if now != last else {}
+    released = bool(fleet_wakes.held_back(root).get("launch")) and not fleet_wakes.gated(root, "launch")
+    if changed or owed or released or (unread and session_state(root, bus.ORCHESTRATOR) in WAKEABLE):
+        stepped = watch_step(root) if now != last or released else {}
+        if stepped.get("step_held"):
+            return last, True, False  # the change is looked at again: the running step may have read the fleet before it
         if now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0] and not bus.waking(root, bus.ORCHESTRATOR):  # a merge no message tells of
             bus.send((root, OUTSIDE), bus.ORCHESTRATOR, "Fleet: a merge or a status changed outside the sessions; run fleet.py orchestrate --run.")
             unread = bus.unread_count(root, bus.ORCHESTRATOR)
         key = fleet_wakes.unread_key(root, bus.ORCHESTRATOR)
-        woke = wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
-        if step.get("epic_done"):
+        woke = not fleet_wakes.gated(root, "wake") and wake_now(root, bus.ORCHESTRATOR, "Fleet: something changed outside the sessions (a merge, a status or a message); run fleet.py orchestrate --run.", [key] if key else [])
+        if stepped.get("epic_done"):
             return now, False, True
         owed = not woke and unread > 0  # a wake that had no effect (busy) is retried until read
     return now, owed, False
@@ -274,6 +255,8 @@ def try_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]
     except Exception:  # noqa: BLE001 - the watcher must outlive any one bad tick
         log_watch_error(root)
         ticked = None
+    if not merges.ledger(root).exists():
+        log_merges(root, [])  # else the page has no list of merges until something moves and a step runs
     write_status(root)
     return ticked
 

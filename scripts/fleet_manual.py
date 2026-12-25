@@ -42,6 +42,8 @@ def wake_unread(root: Path, name: str, text: str) -> bool:
 
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
+    if run and fleet_wakes.gated(root, "wake"):
+        return {"woken": []}  # the fleet's own wake after a message; the step lists what it holds back
     text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
     woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_unread(root, name, text) if run else True)]
     return {"woken": woken}
@@ -54,7 +56,7 @@ def wake(root: Path, args: list[str]) -> int:
     if args and args[0] in held(root):
         return refuse_held(args[0])
     once = "--once" in args  # sent by the fleet itself: nothing to do when the message was already read or delivered
-    if once and not fleet_wakes.unread_key(root, args[0]):
+    if once and (not fleet_wakes.unread_key(root, args[0]) or fleet_wakes.gated(root, "wake")):
         return 0
     if args and is_cleaned(root, args[0]):
         print(bus.cleaned_advice(args[0]))

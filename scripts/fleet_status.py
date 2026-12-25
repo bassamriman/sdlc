@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -79,9 +80,53 @@ def merged_lines(page: Page) -> list[str]:
     return capped(lines, MOST_MERGED) + unswept(page) or ["Nothing."]
 
 
+LONGEST_REASON = 100
+MARKUP = re.compile(r"[`<>\[\]()|]")
+LINK = re.compile(r"\S*(?:\w:/+|www\.)\S*", re.IGNORECASE)  # applied after MARKUP, which could otherwise piece one together
+WHOM = r"(?:\b(?:wait(?:s|ing)? (?:on|for)|needs?|ask(?:ed|ing)?|blocked (?:on|by)|pending|until)\b[^.;]{0,30}?\b(%s)\b|\b(%s)\b[^.;]{0,20}?\b(?:must|has to|needs to|to decide|to approve)\b)"
+
+
+def saved_reason(context: Path) -> str:
+    """The first line of why an agent saved itself blocked: the rest of its status line, a Reason line, else its first open
+    question; "" when it saved none."""
+    lines = context.read_text(errors="replace").splitlines() if context.exists() else []
+    for pattern in (r"\*\*Status\*\*:\s*blocked\b[\s:,(\u2013\u2014-]*(?![\s:,(\u2013\u2014-])(.*)", r"\*\*(?:Reason|Blocked)\*\*:(.*)"):
+        said = (found.group(1).strip() for line in lines if (found := re.match(pattern, line, re.IGNORECASE)))
+        if reason := next((r for r in said if r and r not in gates.ACTIONS), ""):  # "blocked:push" names a gate, not a reason
+            return reason
+    asked = iter(lines)
+    if any(line.startswith("## Open questions") for line in asked):
+        first = next((line for line in asked if line.strip()), "")
+        if first.startswith("- ") and first[2:].strip().lower().rstrip(".") != "none":
+            return first[2:].strip()
+    return ""
+
+
+def waits_on(page: Page, name: str, reason: str) -> str | None:
+    """Whom the saved text says it waits on; None when it does not say."""
+    others = [a["name"] for a in page.fleet["agents"] if a["name"] != name]
+    agent = "|".join(rf"agent {re.escape(o)}(?![\w-]|\.\w)" for o in others)  # web is not web-ui
+    for who, words in (("the owner", "owner|human"), ("the orchestrator", "orchestrator"), (None, agent)):
+        if words and (found := re.search(WHOM % (words, words), reason, re.IGNORECASE)):
+            return who or (found.group(1) or found.group(2))
+    return None
+
+
+def blocked_note(page: Page, agent: dict) -> str:
+    reason = saved_reason(repo_dir(page.root, agent) / ".sdlc" / "context.md")
+    said = " ".join(LINK.sub("", MARKUP.sub("", "".join(c for c in reason if c.isprintable()))).split())
+    if not said:
+        return " · reason not saved"
+    whom = waits_on(page, agent["name"], said)
+    tail = f" (waits on {whom})" if whom else ""
+    return f" · reason: {said[:LONGEST_REASON - len(tail)].rstrip()}{tail}"
+
+
 def shown_status(saved: str) -> str:
     """A status line is free text: only the known words reach the page."""
     head, _, detail = saved.partition(":")
+    if re.match(r"blocked\b", head):
+        head = "blocked"  # "blocked - why" is blocked; the why is shown apart, cleaned
     if head not in ("not-started", "in-progress", "blocked", "pr-open", "done"):
         return "unknown"
     return f"{head}:{detail.strip()}" if head == "blocked" and detail.strip() in gates.ACTIONS else head
@@ -106,7 +151,8 @@ def agent_line(page: Page, agent: dict, merged: set) -> str | None:
         import merges
 
         landed = ", PR merged" if merges.key_of(pr) in merged else ""  # added, never instead: an old link may linger
-    return f"- {agent['name']}: saved {status}{landed} · {pr or 'no PR'} · saved {stamp(at) if at else 'unknown'}"
+    why = blocked_note(page, agent) if status == "blocked" else ""
+    return f"- {agent['name']}: saved {status}{landed} · {pr or 'no PR'} · saved {stamp(at) if at else 'unknown'}{why}"
 
 
 def agent_lines(page: Page) -> list[str]:

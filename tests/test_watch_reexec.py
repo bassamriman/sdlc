@@ -255,5 +255,18 @@ class StatusFile(Watched):
         self.assertEqual(written, [self.root] * 3)
 
 
+class FirstSweep(Watched):
+    def test_the_watcher_sweeps_merges_itself_until_a_ledger_exists(self) -> None:
+        import merges
+
+        with fleetpatch.patch("log_merges") as swept:
+            self.watch(["a"], ticks=2)
+            self.assertEqual(swept.call_count, 2)
+            merges.ledger(self.root).parent.mkdir(exist_ok=True)
+            merges.ledger(self.root).write_text("{}")
+            self.watch(["a"], ticks=2)
+        self.assertEqual(swept.call_count, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
