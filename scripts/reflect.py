@@ -5,13 +5,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-import statistics
 import sys
 from collections import Counter
 from pathlib import Path
 
 import events
 import record
+from mission import mission, who_of
 
 DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
 HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
@@ -37,14 +37,6 @@ def read(log: str, days: float | None = None) -> list[dict]:
 
 def only_fleet(rows: list[dict], fleet: str | None) -> list[dict]:
     return rows if fleet is None else [r for r in rows if fleet in (r.get("epic"), r.get("cwd"))]
-
-
-def who_of(row: dict) -> str | None:
-    """epic/agent for a fleet row, so two epics' agents of one name stay apart; the folder for any other session."""
-    agent, epic = row.get("agent"), row.get("epic")
-    if isinstance(agent, str):
-        return f"{epic}/{agent}" if isinstance(epic, str) else agent
-    return epic if isinstance(epic, str) else row.get("cwd") if isinstance(row.get("cwd"), str) else None
 
 
 def by_fleet(rows: list[dict]) -> dict:
@@ -137,40 +129,8 @@ def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
     return [e for e in entries if show_all or e["resolved_by"] is None][-TOP:]
 
 
-def minutes(a: dict, b: dict) -> float:
-    return round(seconds_between(a, b) / 60, 1)
-
-
-def mission(rows: list[dict]) -> dict:
-    """The owner's measures: how often a human steps in, how long agents wait on one, how often they are woken, how long a PR takes."""
-    rows = sorted(rows, key=lambda r: r["ts"])
-    in_fleet = [r for r in rows if isinstance(r.get("agent"), str)]
-    human = [r for r in in_fleet if r.get("by") == "human"]
-    blocked, since, opened = {}, {}, {}
-    merged = {(who_of(r), r.get("url")): r.get("minutes") for r in in_fleet if r["kind"] == "merge"}  # GitHub's times win
-    logged = {agent for agent, _ in merged}
-    for r in in_fleet:
-        agent = who_of(r)
-        if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
-            since.setdefault(agent, r)  # later saves of the same spell do not restart it
-        elif agent in since and (r.get("by") == "human" or r["kind"] == "status"):
-            blocked[agent] = round(blocked.get(agent, 0) + minutes(since.pop(agent), r), 1)
-        if r["kind"] == "pr" and r.get("event") == "open":
-            opened[agent] = r
-        elif r["kind"] == "skill" and r.get("skill") == "sdlc:pr" and str(r.get("args", "")).startswith("done") and r.get("ok") is not False:
-            start = opened.get(agent)
-            url = start and start.get("url")
-            if (agent, url) not in merged and not (url is None and agent in logged):  # a repeated `done` is the same merge
-                merged[(agent, url)] = minutes(start, r) if start else None
-    spans = [span for span in merged.values() if isinstance(span, (int, float))]
-    wakes = Counter(who_of(r) for r in rows if r["kind"] == "intent" and r.get("by") == "fleet" and isinstance(r.get("agent"), str) and not r.get("text", "").startswith("You are"))
-    return {"merged_prs": len(merged), "human_interventions": len(human),
-            "interventions_per_merged_pr": round(len(human) / len(merged), 2) if merged else None,
-            "blocked_on_human_minutes": blocked, "wakes_per_agent": dict(wakes),
-            "pr_open_to_merge_minutes": {"median": round(statistics.median(spans), 1) if spans else None, "each": spans}}
-
-
-def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False) -> dict:
+def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), show_all: bool = False,
+            since: dt.datetime | None = None) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
         "skills": Counter(skill_names(rows)).most_common(),
@@ -183,7 +143,7 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), sh
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
         "fleets": by_fleet(rows),
-        "mission": mission(rows),
+        "mission": mission(rows, since),
         "loop": events.summarise(rows),
         "feedback": feedback_view(feedback, show_all),
     }
@@ -207,7 +167,8 @@ def main() -> int:
     if not rows and not feedback and not hooks:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))
         return 0
-    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:])}, indent=2))
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)  # a merge is dated by merged_at, not by when its row was written
+    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:], since=since)}, indent=2))
     return 0
 
 

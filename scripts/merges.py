@@ -1,75 +1,211 @@
-"""Log each merged fleet PR once, with how long it was open as GitHub reports it."""
+"""One row for every PR merged into a fleet's base, whoever opened it and whatever its agent saved. A repository is asked
+about only when its base tip moved; while gh fails, the rows come from the merge commits on the base."""
 from __future__ import annotations
 
 import datetime as dt
 import fcntl
 import json
+import os
+import re
+import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
 import record
-from fleet_core import PR_URL, _load, _store, gh_out, load_fleet, repo_dir
+from fleet_core import _load, _store, load_fleet, repo_dir
+from fleet_store import source_of, store_dir
 
-FINAL = ("MERGED", "CLOSED")
+PROBE_SECONDS, FETCH_SECONDS, LIST_SECONDS = 30, 60, 60
+LIMIT = 1000  # a large repository takes longer to list than gh_out's 20s allows, hence LIST_SECONDS
+FIELDS = "number,url,title,state,createdAt,mergedAt,closedAt,mergeCommit,headRefName,additions,deletions,changedFiles"
+SLUG = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+PR_PATH = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+MERGE_SUBJECT = re.compile(r"^Merge pull request #(\d+)(?: from [^/\s]+/(\S+))?|\(#(\d+)\)$")
 
 
-class Merge(NamedTuple):
-    epic: str
-    agent: str
+class Source(NamedTuple):
+    """One source repository of the fleet: a folder to run git and gh in, and the branches its agents work on."""
+    key: str
     repo: Path
-    url: str
+    base: str
+    epic: str
+    agents: dict
+    history_before: dt.datetime | None = None  # set on a first look: what merged earlier is history
 
 
 def ledger(root: Path) -> Path:
     return root / "orchestrator" / "merges.json"
 
 
+def read_ledger(root: Path) -> dict:
+    """{"tips": {source: sha}, "seen": {owner/name#number: what a merge needs later}}. The old form was a list of URLs."""
+    stored = _load(ledger(root), {})
+    if isinstance(stored, list):
+        return {"tips": {}, "seen": {key: {} for url in stored if (key := key_of(str(url)))}}
+    stored = stored if isinstance(stored, dict) else {}
+    return {part: stored[part] if isinstance(stored.get(part), dict) else {} for part in ("tips", "seen")}
+
+
+def key_of(url: str) -> str | None:
+    found = PR_PATH.search(url)
+    return f"{found.group(1)}#{found.group(2)}" if found else None
+
+
+def sources(root: Path) -> list[Source]:
+    fleet = load_fleet(root)
+    grouped: dict = {}
+    for agent in fleet["agents"]:
+        grouped.setdefault(store_dir(root, agent).name, []).append(agent)
+    found = []
+    for key, agents in grouped.items():
+        folders = [store_dir(root, agents[0]), *(repo_dir(root, a) for a in agents)]
+        repo = next((f for f in folders if f.exists()), None)
+        if repo and source_of(agents[0]):
+            found.append(Source(key, repo, fleet.get("base", "main"), fleet["name"], {a.get("branch"): a["name"] for a in agents}))
+    return found
+
+
+def git(repo: Path, *args: str, timeout: int = PROBE_SECONDS) -> str | None:
+    try:
+        ran = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout, check=False,
+                             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return ran.stdout.strip() if ran.returncode == 0 else None
+
+
+def remote_of(repo: Path) -> str:
+    """A clone of a local checkout has it as origin; the merges are on the `github` remote beside it."""
+    return "github" if git(repo, "config", "--get", "remote.github.url") else "origin"
+
+
+def tip_of(source: Source) -> str | None:
+    out = git(source.repo, "ls-remote", remote_of(source.repo), f"refs/heads/{source.base}")
+    return out.split()[0] if out else None
+
+
+def fetched(source: Source) -> bool:
+    return git(source.repo, "fetch", "-q", remote_of(source.repo), source.base, timeout=FETCH_SECONDS) is not None
+
+
+def pr_list(repo: Path, base: str) -> list | None:
+    """Every PR against the base; None when gh did not answer."""
+    try:
+        ran = subprocess.run(["gh", "pr", "list", "--state", "all", "--base", base, "--limit", str(LIMIT), "--json", FIELDS],
+                             cwd=repo, capture_output=True, text=True, timeout=LIST_SECONDS, check=False)
+        answer = json.loads(ran.stdout) if ran.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return answer if isinstance(answer, list) else None
+
+
+def moment(stamp: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
 def minutes_open(answer: dict) -> float:
-    moment = lambda key: dt.datetime.fromisoformat(answer[key].replace("Z", "+00:00"))
-    return round((moment("mergedAt") - moment("createdAt")).total_seconds() / 60, 1)
+    return round((moment(answer["mergedAt"]) - moment(answer["createdAt"])).total_seconds() / 60, 1)
 
 
-def seen(root: Path, merge: Merge) -> None:
-    """A final PR is noted once; a MERGED one also gets a row. An open PR or a gh failure is asked about again at a later step.
+def write_row(source: Source, kind: str, row: dict) -> None:
+    name = str(key_of(row["url"])).split("#")[0].split("/")[1]
+    record.append({"kind": kind, "cwd": name, "epic": source.epic, **{k: v for k, v in row.items() if k != "agent" or v}})
+
+
+def remember(book: dict, row: dict) -> None:
+    book["seen"][key_of(row["url"])] = {part: row[part] for part in ("url", "number", "merged_at", "agent")}
+
+
+def merged_row(source: Source, pr: dict) -> dict:
+    row = {"url": pr["url"], "number": pr["number"], "merged_at": pr["mergedAt"], "agent": source.agents.get(pr.get("headRefName")),
+           "minutes": minutes_open(pr), "merge_commit": (pr.get("mergeCommit") or {}).get("oid"), "additions": pr.get("additions"),
+           "deletions": pr.get("deletions"), "files": pr.get("changedFiles"), "revert": str(pr.get("title", "")).startswith("Revert ")}
+    old = source.history_before is not None and moment(pr["mergedAt"]) < source.history_before
+    return {**row, "backfill": True} if old else row
+
+
+def note(book: dict, source: Source, pr: dict) -> None:
+    """One PR as gh reports it: a row the first time it is seen merged or closed, nothing while it is open."""
+    before = book["seen"].get(key_of(pr["url"]))
+    if pr["state"] == "MERGED":
+        row = merged_row(source, pr)
+        if before is None or before.get("closed"):
+            write_row(source, "merge", row)
+        if not (before or {}).get("merged_at"):  # an entry from the old list gets its details, not a second row
+            remember(book, row)
+    elif pr["state"] == "CLOSED" and before is None:
+        row = {"url": pr["url"], "number": pr["number"], "closed_at": pr["closedAt"], "agent": source.agents.get(pr.get("headRefName"))}
+        write_row(source, "pr-closed", row)
+        book["seen"][key_of(pr["url"])] = {"closed": True}
+
+
+def git_row(source: Source, slug: str, entry: str) -> dict | None:
+    """The row for one first-parent commit of the base, when its subject names a PR."""
+    sha, committed, subject, body = [*entry.split("\x1f"), ""][:4]
+    if not (found := MERGE_SUBJECT.search(subject)):
+        return None
+    number = int(found.group(1) or found.group(3))
+    title = next(iter(body.strip().splitlines()), "") if found.group(1) else subject  # a merge commit keeps the title in its body
+    merged_at = moment(committed).astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"url": f"https://github.com/{slug}/pull/{number}", "number": number, "merged_at": merged_at, "merge_commit": sha,
+            "agent": source.agents.get(found.group(2)), "revert": title.startswith("Revert "), "source": "git"}
+
+
+def from_git(book: dict, source: Source, span: str) -> None:
+    """The merge commits between two tips of the base, for when gh cannot say."""
+    slug = SLUG.search(git(source.repo, "config", "--get", f"remote.{remote_of(source.repo)}.url") or "")
+    log = git(source.repo, "log", "--first-parent", "--reverse", "--format=%H%x1f%cI%x1f%s%x1f%b%x1e", span)
+    if not slug or not log:
+        return
+    for entry in filter(None, (e.strip() for e in log.split("\x1e"))):
+        row = git_row(source, slug.group(1), entry)
+        if row and key_of(row["url"]) not in book["seen"]:
+            write_row(source, "merge", row)
+            remember(book, row)
+
+
+def visit(book: dict, source: Source) -> None:
+    """The noted tip moves only after gh answered, so a failure is asked about again at the next step."""
+    noted, tip = book["tips"].get(source.key), tip_of(source)
+    if not tip or tip == noted:
+        return
+    started = dt.datetime.now(dt.timezone.utc)
+    answer = pr_list(source.repo, source.base)
+    if answer is not None:
+        first_look = source._replace(history_before=None if noted else started)
+        for pr in answer:
+            note(book, first_look, pr)
+        book["tips"][source.key] = tip
+    elif noted and fetched(source):
+        from_git(book, source, f"{noted}..{tip}")
+
+
+def sweep(root: Path, done: list[str]) -> None:
+    """Called on every orchestrate step. `done` no longer narrows anything: merges are read from the base, not from agents.
     The lock keeps the watcher and a scheduled tick from logging one merge twice."""
     if not record.enabled():
         return
     ledger(root).parent.mkdir(exist_ok=True)
     with ledger(root).with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        note(root, merge)
+        book = read_ledger(root)
+        for source in sources(root):
+            try:
+                visit(book, source)
+            except (ValueError, KeyError, TypeError, AttributeError, OSError):
+                continue
+            finally:
+                _store(ledger(root), book)  # after each source: a row and its ledger entry must not part
 
 
-def note(root: Path, merge: Merge) -> None:
-    logged = _load(ledger(root), [])
-    if merge.url in logged:
-        return
-    try:
-        answer = json.loads(gh_out(merge.repo, "pr", "view", merge.url, "--json", "state,createdAt,mergedAt"))
-        if answer.get("state") not in FINAL:
-            return
-        if answer["state"] == "MERGED":
-            record.append({"kind": "merge", "cwd": merge.repo.name, "agent": merge.agent, "epic": merge.epic, "url": merge.url,
-                           "merged_at": answer["mergedAt"], "minutes": minutes_open(answer)})
-    except (ValueError, KeyError, TypeError, AttributeError, OSError):
-        return
-    _store(ledger(root), [*logged, merge.url])
-
-
-def saved_pr(repo: Path) -> str | None:
-    """The PR the agent recorded, read from its files only: no GitHub call."""
-    url = _load(repo / ".sdlc" / "state.json", {}).get("pr_url")
-    context = repo / ".sdlc" / "context.md"
-    found = None if url or not context.exists() else PR_URL.search(context.read_text())
-    return url or (found.group(0) if found else None)
-
-
-def sweep(root: Path, done: list[str]) -> None:
-    """Every done agent with a PR: whether it saved done itself or GitHub told the fleet, this is where the merge is seen."""
-    if not record.enabled():
-        return
-    fleet = load_fleet(root)
-    for agent in (a for a in fleet["agents"] if a["name"] in done):
-        repo = repo_dir(root, agent)
-        if repo.exists() and (url := saved_pr(repo)):
-            seen(root, Merge(fleet["name"], agent["name"], repo, url))
+def recent(root: Path, hours: float = 24) -> list[dict]:
+    """What merged in the last `hours`, newest first: {url, number, merged_at, agent}. Read from the ledger, never from GitHub."""
+    since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)
+    found = []
+    for entry in read_ledger(root)["seen"].values():
+        try:
+            if (at := moment(entry["merged_at"])) >= since:
+                found.append((at, {part: entry.get(part) for part in ("url", "number", "merged_at", "agent")}))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return [merge for _, merge in sorted(found, key=lambda pair: pair[0], reverse=True)]

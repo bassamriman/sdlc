@@ -14,9 +14,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import record  # noqa: E402
 
 
-def logged(event: dict) -> dict | None:
+def logged(event: dict) -> dict:
     with unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "loop", "SDLC_EPIC": "e"}):
-        return record.from_event({"cwd": "/x", "session_id": "s", **event})
+        return record.from_event({"cwd": "/x", "session_id": "s", **event}) or {}
 
 
 class DeathTests(unittest.TestCase):
@@ -24,6 +24,12 @@ class DeathTests(unittest.TestCase):
         row = logged({"hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": "private"})
         self.assertEqual((row["kind"], row["error"], row["agent"], row["epic"]), ("death", "rate_limit", "loop", "e"))
         self.assertNotIn("private", json.dumps(row))
+
+    def test_a_death_names_its_session_and_a_helper_agent_by_its_id(self) -> None:
+        helper = logged({"hook_event_name": "StopFailure", "error": "rate_limit", "agent_id": "a1b2"})
+        self.assertEqual((helper["sid"], helper["agent_id"], helper["agent"]), ("s", "a1b2", "loop"))
+        own = logged({"hook_event_name": "StopFailure", "error": "rate_limit"})
+        self.assertNotIn("agent_id", own)
 
     def test_a_session_end_keeps_its_reason(self) -> None:
         row = logged({"hook_event_name": "SessionEnd", "reason": "other"})
