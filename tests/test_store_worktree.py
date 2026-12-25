@@ -120,7 +120,9 @@ class Store(Hermetic):
     def test_a_worktree_that_cannot_be_added_falls_back_to_a_reference_clone(self) -> None:
         root = make_fleet(names=("a",))
         spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
-        spec["agents"].append({"name": "c", "repo": spec["agents"][0]["repo"], "branch": "feat-a"})  # taken by a's worktree
+        store = next((root / ".sdlc" / "repos").iterdir())
+        git(store, "worktree", "add", "-q", "-b", "feat-c", str(root / "elsewhere"), "origin/main")  # c's branch is taken
+        spec["agents"].append({"name": "c", "repo": spec["agents"][0]["repo"], "branch": "feat-c"})
         (root / "fleet.json").write_text(json.dumps(spec))
         report = fleet.init(root / "fleet.json")
         self.assertTrue((clone_of(root, "c") / ".git").is_dir(), report)

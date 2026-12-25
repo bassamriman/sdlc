@@ -4,6 +4,8 @@ from __future__ import annotations
 import bus
 import fleet_standing_config
 import gates
+from fleet_file import AGENT_NAME, PERMISSION_MODES, BadFleet, checked, read_definition  # noqa: F401
+from fleet_saved import Saved, saved_in
 import json
 import os
 import re
@@ -18,7 +20,7 @@ STARTED = {"in-progress", "blocked", "pr-open", "done"}
 EXISTS = {"pr-open", "done"}
 
 
-RUNNING = {"in-progress", "blocked", "pr-open"}
+RUNNING = {"in-progress", "blocked", "pr-open", "unknown"}  # an unreadable word is an agent at work, never a finished one
 
 
 def _load(path: Path, default):
@@ -41,18 +43,8 @@ def find_root(start: Path) -> Path | None:
     return next((p for p in (start, *start.parents) if (p / ".sdlc" / "fleet.json").exists()), None)
 
 
-AGENT_NAME = re.compile(r"[\w-][\w.-]*")  # a name is a folder under the root: never ".", ".." or a path
-
-
-def checked(fleet: dict) -> dict:
-    for agent in fleet.get("agents", []):
-        if not AGENT_NAME.fullmatch(str(agent.get("name", ""))):
-            raise SystemExit(f"fleet.json: agent name {agent.get('name')!r} may contain only letters, digits, '.', '_' and '-', and may not start with '.'")
-    return fleet
-
-
 def load_fleet(root: Path) -> dict:
-    return checked(json.loads((root / ".sdlc" / "fleet.json").read_text()))
+    return read_definition(root / ".sdlc" / "fleet.json")
 
 
 def repo_dir(root: Path, agent: dict) -> Path:
@@ -70,13 +62,10 @@ def read_status(root: Path, agent: dict) -> dict:
     if not repo.exists() and (record := _load(reaped_file(root), {}).get(agent["name"])):
         return {"name": agent["name"], "status": "done", "pr": record.get("pr"), "path": str(repo)}
     sdlc = repo / ".sdlc"
-    status, pr = "not-started", None
+    said, pr = Saved("not-started"), None
     if (sdlc / "context.md").exists():
-        line = next((l for l in (sdlc / "context.md").read_text().splitlines() if l.startswith("**Status**")), "")
-        status = line.split(":", 1)[-1].strip() or "in-progress"
-    head, _, detail = status.partition(":")
-    gate = detail.strip() if head == "blocked" and detail.strip() in gates.ACTIONS else None
-    status = "blocked" if head == "blocked" else status
+        said = saved_in((sdlc / "context.md").read_text()) or Saved("in-progress")
+    status = said.word
     if (sdlc / "state.json").exists():
         pr = json.loads((sdlc / "state.json").read_text()).get("pr_url")
     hooked = bool(pr)  # only the gh pr create hook writes state.json pr_url; a URL mentioned in context.md proves nothing
@@ -93,7 +82,9 @@ def read_status(root: Path, agent: dict) -> dict:
             and merged_on_github(repo, agent, own) and nothing_newer(repo, own, _load(root / ".sdlc" / "fleet.json", {}).get("base", "main")):
         status, pr = "done", own  # its work merged while it was blocked or still saying in-progress
     found = {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
-    return {**found, "gate": gate} if gate and found["status"] == "blocked" else found
+    if found["status"] != said.word:
+        return found  # GitHub or the folder overrode the saved word, so its reason no longer applies
+    return {**found, **({"reason": said.reason} if said.reason else {}), **({"gate": said.gate} if said.gate else {})}
 
 
 def _merged_marker(sdlc: Path, pr: str) -> bool:
@@ -200,7 +191,6 @@ def shared_flag(root: Path) -> str:
     return f" --add-dir {shlex.quote(str(shared_dir(root)))}"
 
 
-PERMISSION_MODES = {"auto", "acceptEdits", "manual", "dontAsk", "plan"}  # never bypassPermissions: the classifier is the safety net for unattended agents
 
 
 def model_flags(fleet: dict, agent: dict | None = None) -> str:
