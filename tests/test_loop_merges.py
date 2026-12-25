@@ -170,6 +170,32 @@ class TwoRepositoryTests(Fleet):
         self.assertEqual([r["url"] for r in self.rows()], ["https://github.com/o/s/pull/4"])
 
 
+class OneRepositoryTwiceTests(Fleet):
+    """fleet.json may spell one GitHub repository two ways; each spelling gets its own store."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        spec = json.loads((self.root / ".sdlc" / "fleet.json").read_text())
+        second = {"name": "web", "repo": "git@github.com:o/r.git", "branch": "web"}
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({**spec, "agents": [*spec["agents"], second]}))
+        self.source(second)
+
+    def test_one_repository_spelled_twice_is_swept_once_with_every_agent(self) -> None:
+        self.assertEqual(self.sweep([pr(1, branch="api"), pr(2, branch="web")]), 1)
+        self.assertEqual({row["number"]: row.get("agent") for row in merges.recent(self.root, hours=10**6)}, {1: "api", 2: "web"})
+
+    def test_a_row_already_in_the_ledger_without_an_agent_gets_one(self) -> None:
+        answer = [pr(2, branch="web")]
+        self.sweep(answer)
+        book = self.ledger()
+        book["seen"]["o/r#2"]["agent"] = None
+        del book["named"]
+        merges.ledger(self.root).write_text(json.dumps(book))
+        self.assertEqual(self.sweep(answer), 1, "asked again once, though the tip did not move")
+        self.assertEqual(self.ledger()["seen"]["o/r#2"]["agent"], "web")
+        self.assertEqual((self.sweep(), len(self.rows())), (0, 1))
+
+
 class SweepEdgeTests(Fleet):
     def test_a_pr_from_another_host_is_skipped_and_the_rest_are_written(self) -> None:
         self.sweep([{**pr(1), "url": "https://git.example.test/o/r/pull/1"}, pr(2)])

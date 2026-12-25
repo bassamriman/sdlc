@@ -1,6 +1,6 @@
 # One step at a time, gates that hold, and a page that explains itself
 
-Status: in progress (slice 2 of 3).
+Status: done.
 
 ## One step at a time
 
@@ -74,3 +74,48 @@ wakes by itself. Those callers now read the gates as they are now.
 
 The "untrusted folder" and "launch refused" lines come from files only a step rewrites. The page now drops them when no
 agent is waiting to start, and a disk cap refusal when there is room again.
+
+## Merges with no agent
+
+`fleet.json` may spell one repository two ways (a URL, and a local checkout of it). Each spelling got its own store, so the
+same GitHub repository was swept once per store, and each sweep knew only its own agents' branches. The first one to look
+wrote the row, with no agent for everybody else's branch, and a written row was never looked at again.
+
+```mermaid
+flowchart LR
+    subgraph before
+    F1[fleet.json] --> S1[store by URL] --> G1[GitHub repo]
+    F1 --> S2[store by path] --> G1
+    end
+    subgraph after
+    F2[fleet.json] --> M[one source per GitHub repo, all branches] --> G2[GitHub repo]
+    end
+```
+
+`merges.sources` now groups by the GitHub repository it sweeps. A row without an agent gets one when a later answer names
+it. The ledger records which sources were swept this way (`named`), so each is asked once more even if its base has not
+moved, which repairs the rows already there.
+
+When there is no ledger at all, the watcher sweeps after its tick, so the page does not wait for something to move.
+
+## Why an agent is blocked
+
+"Who does what" shows, beside a blocked agent, the first line of its saved reason: the rest of its `**Status**` line, else a
+`**Reason**` or `**Blocked**` line, else its first open question. It is at most 100 characters, with links and markup
+removed. It says it waits on the owner, the orchestrator or another agent only when the text says so in those words
+("waits for", "needs", "blocked on"). With nothing saved it says "reason not saved". A block at a gate already has its own
+line under "Waits on you".
+
+`state.py status blocked` saves no reason, so such an agent shows its first open question or "reason not saved".
+
+## Pitfalls
+
+| hazard | where | state |
+|---|---|---|
+| two steps start one agent twice | `fleet_waves.orchestrate` | fixed, verified by two processes |
+| a wake resumes the session a new start replaces | `fleet_single.record_started` | fixed, verified |
+| the watcher starts and wakes under an `ask` gate | `fleet_waves.start_ready`, `answer` | fixed, verified |
+| one repository swept once per spelling | `merges.sources` | fixed, verified |
+| saved text puts a command or link on the page | `fleet_status.blocked_note` | fixed, verified |
+| a status line "blocked - why" is not read as blocked by the waves | `fleet_core.read_status` | deferred: not this agent's file, inferred from the code |
+| a wake typed while a step holds the lock says the agent is live | `fleet_manual.wake` | deferred: wording only, inferred |

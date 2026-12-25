@@ -10,13 +10,14 @@ import time
 import traceback
 import fleet_state
 import fleet_wakes
+import merges
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
 from fleet_disk import warning
 from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
-from fleet_waves import base_sha, orchestrate, wake_waiting
+from fleet_waves import base_sha, log_merges, orchestrate, wake_waiting
 
 
 WATCH_INTERVAL = 60
@@ -253,6 +254,8 @@ def try_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]
     except Exception:  # noqa: BLE001 - the watcher must outlive any one bad tick
         log_watch_error(root)
         ticked = None
+    if not merges.ledger(root).exists():
+        log_merges(root, [])  # else the page has no list of merges until something moves and a step runs
     write_status(root)
     return ticked
 

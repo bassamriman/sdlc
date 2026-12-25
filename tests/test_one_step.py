@@ -259,6 +259,18 @@ class Gates(unittest.TestCase):
         self.assertIn("fleet.py wake orchestrator --run", alarm.call_args.args[1])
         self.assertIn("`fleet.py wake orchestrator --run`", page(root, [stopped, row()]))
 
+    def test_a_held_episode_alarms_once_and_a_new_one_alarms_again(self) -> None:
+        root = fleet_root(wake="ask")
+        stopped = [{**STOPPED, "name": "sdlc/epic/orchestrator"}]
+        bus.send((root, "api"), bus.ORCHESTRATOR, "first")
+        self.assertEqual(self.waiting(root, stopped)[2].call_count, 1)
+        bus.send((root, "api"), bus.ORCHESTRATOR, "second")
+        self.assertEqual(self.waiting(root, stopped)[2].call_count, 0)  # a later step, same episode
+        bus.inbox(root, bus.ORCHESTRATOR)
+        self.assertEqual(self.waiting(root, stopped)[2].call_count, 0)  # read: the episode is over
+        bus.send((root, "api"), bus.ORCHESTRATOR, "third")
+        self.assertEqual(self.waiting(root, stopped)[2].call_count, 1)
+
     def test_the_watcher_tick_wakes_no_orchestrator_under_ask(self) -> None:
         root = fleet_root(wake="ask")
         bus.send((root, "api"), bus.ORCHESTRATOR, "need a decision")

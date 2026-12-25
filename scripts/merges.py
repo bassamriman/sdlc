@@ -38,12 +38,13 @@ def ledger(root: Path) -> Path:
 
 
 def read_ledger(root: Path) -> dict:
-    """{"tips": {source: sha}, "seen": {owner/name#number: what a merge needs later}}. The old form was a list of URLs."""
+    """{"tips": {source: sha}, "seen": {owner/name#number: what a merge needs later}, "named": sources whose rows carry their
+    agents}. The old form was a list of URLs."""
     stored = _load(ledger(root), {})
     if isinstance(stored, list):
-        return {"tips": {}, "seen": {key: {} for url in stored if (key := key_of(str(url)))}}
+        return {"tips": {}, "seen": {key: {} for url in stored if (key := key_of(str(url)))}, "named": {}}
     stored = stored if isinstance(stored, dict) else {}
-    return {part: stored[part] if isinstance(stored.get(part), dict) else {} for part in ("tips", "seen")}
+    return {part: stored[part] if isinstance(stored.get(part), dict) else {} for part in ("tips", "seen", "named")}
 
 
 def key_of(url: str) -> str | None:
@@ -53,17 +54,25 @@ def key_of(url: str) -> str | None:
 
 
 def sources(root: Path) -> list[Source]:
+    """One per GitHub repository: fleet.json may spell one two ways, each with its own store, and a sweep that knew only
+    one spelling's branches would name no agent for the others'."""
     fleet = load_fleet(root)
     grouped: dict = {}
     for agent in fleet["agents"]:
         grouped.setdefault(store_dir(root, agent).name, []).append(agent)
-    found = []
+    found: dict = {}
     for key, agents in grouped.items():
         folders = [store_dir(root, agents[0]), *(repo_dir(root, a) for a in agents)]
         repo = next((f for f in folders if f.exists()), None)
         if repo and source_of(agents[0]):
-            found.append(Source(key, repo, fleet.get("base", "main"), fleet["name"], {a.get("branch"): a["name"] for a in agents}))
-    return found
+            branches = {a.get("branch"): a["name"] for a in agents}
+            slug = SLUG.search(git(repo, "config", "--get", f"remote.{remote_of(repo)}.url") or "")
+            same = slug.group(1).lower() if slug else key
+            if same in found:
+                found[same].agents.update(branches)
+            else:
+                found[same] = Source(key, repo, fleet.get("base", "main"), fleet["name"], branches)
+    return list(found.values())
 
 
 def git(repo: Path, *args: str, timeout: int = PROBE_SECONDS) -> str | None:
@@ -136,6 +145,8 @@ def note(book: dict, source: Source, pr: dict) -> None:
             write_row(source, "merge", row)
         if not (before or {}).get("merged_at"):  # an entry from the old list gets its details, not a second row
             remember(book, row)
+        elif not before.get("agent"):
+            before["agent"] = row["agent"]
     elif pr["state"] == "CLOSED" and before is None:
         row = {"url": pr["url"], "number": pr["number"], "closed_at": pr["closedAt"], "agent": source.agents.get(pr.get("headRefName"))}
         write_row(source, "pr-closed", row)
@@ -170,7 +181,7 @@ def from_git(book: dict, source: Source, span: str) -> None:
 def visit(book: dict, source: Source) -> None:
     """The noted tip moves only after gh answered, so a failure is asked about again at the next step."""
     noted, tip = book["tips"].get(source.key), tip_of(source)
-    if not tip or tip == noted:
+    if not tip or (tip == noted and source.key in book["named"]):
         return
     started = dt.datetime.now(dt.timezone.utc)
     answer = pr_list(source.repo, source.base)
@@ -179,6 +190,7 @@ def visit(book: dict, source: Source) -> None:
         for pr in answer:
             note(book, first_look, pr)
         book["tips"][source.key] = tip
+        book["named"][source.key] = True
     elif noted and fetched(source):
         from_git(book, source, f"{noted}..{tip}")
 
