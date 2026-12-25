@@ -14,11 +14,17 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import allow
+import fixtures
 import fleet_core  # noqa: E402
 import fleet_waves  # noqa: E402
 import gates  # noqa: E402
 
 HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}
+
+
+def build_repo(folder: Path) -> None:
+    for args in (("init", "-q", "-b", "feat"), ("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "one")):
+        subprocess.run(["git", *args], cwd=folder, check=True, capture_output=True)
 
 
 class Fleet(unittest.TestCase):
@@ -35,8 +41,7 @@ class Fleet(unittest.TestCase):
         for name, body in (("claude", "#!/bin/sh\necho '[]'\n"), ("osascript", f"#!/bin/sh\necho \"$@\" >> {self.tmp}/notified\n")):
             (self.stubs / name).write_text(body)
             (self.stubs / name).chmod(0o755)
-        self.git("init", "-q", "-b", "feat")
-        self.git("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q", "--allow-empty", "-m", "one")
+        fixtures.copy_of("auto.repo", build_repo, self.repo)
         self.fleet()
 
     def git(self, *args: str) -> None:

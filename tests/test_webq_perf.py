@@ -10,6 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
+import fixtures
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_DATA_DIR": tempfile.mkdtemp()}
@@ -17,15 +19,21 @@ BUDGETS = {"lcp_ms": 2500, "cls": 0.1}
 GOOD = "echo '{\"lcp_ms\": 1200, \"cls\": 0.02}'"
 
 
+def build_repo(folder: Path) -> None:
+    """One commit, .sdlc ignored, the base recorded by state.py as a session would."""
+    git = lambda *a: subprocess.run(["git", *a], cwd=folder, check=True, capture_output=True)
+    git("init", "-q", "-b", "main"), git("config", "user.email", "t@t.t"), git("config", "user.name", "t")
+    (folder / "a.txt").write_text("a\n")
+    git("add", "."), git("commit", "-qm", "init")
+    (folder / ".git" / "info" / "exclude").write_text(".sdlc/\n")
+    (folder / ".sdlc").mkdir()
+    subprocess.run([sys.executable, str(SCRIPTS / "state.py"), "base"], cwd=folder, check=True, capture_output=True, env=ENV)
+
+
 class PerfRepo(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        self.git("init", "-q", "-b", "main"), self.git("config", "user.email", "t@t.t"), self.git("config", "user.name", "t")
-        (self.dir / "a.txt").write_text("a\n")
-        self.git("add", "."), self.git("commit", "-qm", "init")
-        (self.dir / ".git" / "info" / "exclude").write_text(".sdlc/\n")
-        (self.dir / ".sdlc").mkdir()
-        self.script("state.py", "base")
+        fixtures.copy_of("webq_perf.repo", build_repo, self.dir)
 
     def git(self, *args: str) -> str:
         return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True, text=True).stdout
