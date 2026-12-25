@@ -164,6 +164,14 @@ ISOLATION = FIRST_SIX + (
     f"python3 tool.py <<'EOF' | python3\n{WRITE}\nEOF",
     "cp <other>/conf.js .",
     "cp <other>/conf.* .",
+    "cd <other> && sed -i '' -e's/a/b/' models.js <own>/docs/x",
+    "cd <other> && sed -i '' -es/a/b/ models.js <own>/docs/x",
+    "cd <other> && sed -i '' --expression=s/a/b/ models.js <own>/docs/x",
+    "cd <other> && git ls-files | xargs sed -i '' 's/a/b/' <own>/docs/x",
+    "cp -R <other>/docs sub",
+    "cd <other> && cp -R . <own>/sub",
+    f"python3 tool.py \"shell\" <<'EOF'\n{WRITE}\nEOF",
+    f"python3 tool.py <<'EOF' > >(python3)\n{WRITE}\nEOF",
     "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('//')\nEOF",
 )
 
@@ -225,6 +233,8 @@ class Fleet(unittest.TestCase):
             (self.own / ".sdlc" / name).write_text("{}")
         (self.own / "peer-docs").symlink_to(self.other / "docs")
         (self.own / "conf.js").symlink_to(self.other / "models.js")
+        (self.own / "sub" / "docs").mkdir(parents=True)
+        (self.own / "sub" / "docs" / "x.md").symlink_to(self.other / "docs" / "x.md")
         for name in ("models.js", "x", "docs/x.md"):
             (self.other / name).write_text("x\n")
         (self.other / "docs-link").symlink_to(self.other / "docs")

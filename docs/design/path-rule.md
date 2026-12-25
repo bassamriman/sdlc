@@ -23,10 +23,10 @@ written by a redirect or by code, are refused. Closing this is a new kind of ref
   in `perl` and `ruby`). Any other flag, a backslash, a script inside an installed library, `PYTHONINSPECT`, `-` or no file
   keeps it code. So does a script that reads code (`manage.py`, a `shell` or `console` argument) or output piped onward.
   A script that runs its input under another name is not recognised.
-- `sed -i ''` (macOS): the empty suffix is skipped only when every file is named absolutely, else the command is judged as
-  writing in the folder it runs in.
+- `sed -i ''` (macOS): the empty suffix is skipped only for the exact form with a plain script and absolute files, else the
+  command is judged as writing in the folder it runs in.
 
-A copy into a folder that already holds a link under a name it writes is not narrowed.
+A copy into a folder that already holds a link it could write through is not narrowed.
 
 ### Still refused
 A write by code whose body holds a relative literal that climbs out (a link target such as `../x`) is refused: which

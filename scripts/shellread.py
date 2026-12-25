@@ -177,7 +177,8 @@ def heredoc_opening(line: str, inspected: bool = False):
         if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
             continue
         command = re.split(r"&&|\|\||;|\||\$\(", QUOTED.sub(as_word, line[:found.start()]))[-1].strip()
-        script = SCRIPT_SINK.search(command) and not (inspected or "\\" in line or READS_CODE.search(command) or "|" in mask(line[found.end():]))
+        piped = "|" in mask(line[found.end():]) or ">(" in line
+        script = SCRIPT_SINK.search(command) and not (inspected or piped or "\\" in line or READS_CODE.search(re.sub("[\"']", "", line[:found.start()])))
         if DATA_SINK.search(command) or script:
             return found, "data"
         return (found, "code") if CODE_SINK.search(command) else None

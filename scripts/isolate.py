@@ -203,18 +203,31 @@ def copy_destination(command: str, args: list[str], cwd: str) -> list[str] | Non
     if not safe or len(operands) < 2 or not all(safe.fullmatch(o) for o in options):
         return None
     remote = command == "rsync" and any(re.match(r"[^/]*:", shellread.unquoted(w)) for w in operands)
-    if remote or writes_through_link(operands[:-1], operands[-1], cwd):
+    recursive = command == "rsync" or any(re.search("[aRr]", o) for o in options)
+    if remote or writes_through_link(operands[:-1], operands[-1], cwd, recursive=recursive):
         return None
     return None if may_bring_more(command, args, operands[:-1], operands[-1], cwd) else operands[-1:]
 
 
-def writes_through_link(sources: list[str], target: str, cwd: str) -> bool:
-    """A folder destination already holds a link under a name the copy will write, so the write lands wherever it points."""
+def holds_link(folder: str, limit: int = 2000) -> bool:
+    """A link anywhere below the folder; a tree too large to look through counts as holding one."""
+    seen = 0
+    for base, folders, files in os.walk(folder):
+        seen += len(folders) + len(files)
+        if seen > limit or any(os.path.islink(os.path.join(base, name)) for name in folders + files):
+            return True
+    return False
+
+
+def writes_through_link(sources: list[str], target: str, cwd: str, *, recursive: bool) -> bool:
+    """A folder destination already holds a link the copy could write through, so the write lands wherever it points."""
     folder = resolve(shellread.unquoted(target), cwd)
     if not os.path.isdir(folder):
         return False
+    if recursive:
+        return holds_link(folder)
     names = [shellread.unquoted(s) for s in sources]
-    if any(n.endswith(("/", "/.")) or re.search(r"[*?\[]", n) for n in names):  # which names arrive is not on the line
+    if any(n.endswith(("/", "/.", "..")) or n == "." or re.search(r"[*?\[]", n) for n in names):  # which names arrive is not on the line
         return any(entry.is_symlink() for entry in os.scandir(folder))
     return any(os.path.islink(os.path.join(folder, os.path.basename(n))) for n in names)
 
@@ -325,6 +338,10 @@ def walk(line: str, cwd: str):
             cwd = outer.pop() if outer else cwd
 
 
+# the one macOS form whose empty backup suffix is skipped: a plain script, then files named absolutely, and nothing else
+MAC_SED = re.compile(r"""\s*sed\s+-i\s+(?:''|"")\s+(?:-e\s+)?(?:'[^']*'|(?!-)[\w./#|,:=+]+)(?:\s+[/~][\w./@%+=:,-]*)+\s*""")
+
+
 def written_names(segment: str, shown: str) -> list[str]:
     """The words a redirect or write verb writes to: a copy writes its last word, and sed, perl, chmod and chown take a script or mode first."""
     names = [segment[m.start(1):m.end(1)] for m in REDIRECT.finditer(shown)]
@@ -333,8 +350,8 @@ def written_names(segment: str, shown: str) -> list[str]:
         return names
     words = [w for w in WORD.findall(REDIRECT.sub(" ", segment[verb.end():])) if not w.startswith("-")]
     command = verb.group(1).split()[0].strip("\"'")
-    if command == "sed" and words[:1] in (["''"], ['""']) and len(words) > 2 and all(w.lstrip("\"'").startswith(("/", "~")) for w in words[2:]):
-        words = words[1:]  # macOS: the empty backup suffix comes first; dropped only when every file is named absolutely
+    if MAC_SED.fullmatch(segment):
+        words = words[1:]  # the empty backup suffix of macOS
     if command in ("cp", "ln", "rsync", "install"):
         return names + words[-1:]
     return names + (words[1:] if command in ("sed", "perl", "chmod", "chown") else words)
