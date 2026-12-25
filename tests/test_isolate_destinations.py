@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-from test_false_stops import Hook
+from test_false_stops import Hook, isolate
 
 
 @unittest.skipIf(os.path.realpath(tempfile.gettempdir()).startswith(("/tmp", "/private/tmp")), "every session may write below /tmp")
@@ -55,6 +55,25 @@ class Destinations(TwoClones):
             "sed -i 's#/usr/x#/etc/y#' notes.md", "perl -pi -e 's#/etc/a#b#' notes.md", "cp <resources>/spec.md docs/; ls",
             "cp <resources>/spec.md docs/ && cp <resources>/spec.md docs/", "cp <resources>/spec.md docs/\u202fx",
             "cp <resources>/spec.md docs/ > out", "ln -s <other>/docs alias", "cp -t docs <other>/x", "cp <resources>/spec.md .claude/")
+
+    def test_a_library_script_stays_code_however_it_is_spelled(self) -> None:
+        library = self.home / "lib" / "python3"
+        library.mkdir(parents=True)
+        body = f"<<'EOF'\nopen('{self.other}/x','w')\nEOF"
+        self.assert_asks(f"cd {library} && python3 code.py {body}", f"python3 {self.home}/lib/./python3/code.py {body}",
+                         f"python3 {self.home}/LIB/Python3/code.py {body}")
+
+    def test_one_copy_cannot_make_a_link_and_write_through_it(self) -> None:
+        for name in ("a", "b"):
+            (self.other / name).mkdir()
+        (self.other / "a" / "l").symlink_to(self.other / "victim")
+        (self.other / "b" / "l").write_text("x")
+        self.assert_asks("cp -P <other>/a/l <other>/b/l docs/", "cp -R <other>/a/ <other>/b/ docs/", "rsync -a <other>/a/l <other>/b/l docs/",
+                         "cp -P <other>/*/l docs/")
+
+    def test_each_file_copied_into_a_folder_is_judged(self) -> None:
+        self.assertEqual(isolate.narrowed("cp notes.md docs/", str(self.work / "repo")),
+                         [os.path.realpath(self.work / "repo" / name) for name in ("docs", "docs/notes.md")])
 
 
 if __name__ == "__main__":

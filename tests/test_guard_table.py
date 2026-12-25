@@ -176,6 +176,7 @@ ISOLATION = FIRST_SIX + (
     "cp notes.md <other>/docs/Screen\u202fShot.png",
     "cp <other>/models.js <own>/peer-docs/x.md",
     "cp notes.md <own>/conf.js",
+    "cp <other>/models.js =sometool",
     "cd .sdlc && cp <other>/models.js state.json",
     "cd .GIT && cp <other>/models.js config",
     "cd docs && rsync -a <other>/ <own>/",

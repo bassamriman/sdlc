@@ -164,12 +164,14 @@ PLAIN_NAME = re.compile(r"(?:~(?=/))?[\w./@%+=:,^-]+")
 GLOB = re.compile(r"(?!.*(?:^|/)\.[^/]*[*?\[])[\w./@%+=:,^-]*/[\w./@%+=:,^*?\[\]-]*")  # under a folder, never matching hidden files
 CONTROL_FOLDERS = {".git", ".claude", ".sdlc"}
 CONTROL = re.compile(r"\.claude|\.git(?![\w-])|\.sdlc|settings(?:\.local)?\.json|sdlc\.check\.json", re.IGNORECASE)
+LIBRARY = re.compile(r"lib/python|site-packages|/manage\.py$", re.IGNORECASE)
 HARMLESS = {"ls", "cat", "head", "tail", "grep", "wc", "echo", "pwd", "true"}  # none changes a variable, a folder or a file
 SAFE_OPTIONS = {  # options of a copy that take no value, write nothing else and leave every source as it is
     "cp": re.compile(r"-[afinprRvLPHXc]+"),
     "rsync": re.compile(r"-[avzrhnqculptgoDP]+|--(?:delete|verbose|archive|recursive|dry-run)"),
     "install": re.compile(r"-[Ccpv]+"),
 }
+
 
 def straight(name: str, base: str) -> str | None:
     """The absolute path `name` means from `base`, only when it climbs nowhere and passes through no link."""
@@ -204,6 +206,18 @@ def lands_elsewhere(sources: list[str], folder: str, *, recursive: bool) -> bool
     return any(os.path.islink(os.path.join(folder, os.path.basename(shellread.unquoted(s).rstrip("/")))) for s in sources)
 
 
+def brings_link(source: str, folder: str) -> bool:
+    path = os.path.join(folder, os.path.expanduser(shellread.unquoted(source)))
+    return os.path.islink(path.rstrip("/")) or os.path.isdir(path) and risky_tree(path)
+
+
+def writes_through_own_link(options: list[str], sources: list[str], folder: str) -> bool:
+    """One copy of several sources can create a link from one and write the next through it."""
+    if not any(o.startswith("--") or re.search("[aPRr]", o) for o in options):
+        return False
+    return any(re.search(r"[*?\[]", s) for s in sources) or len(sources) > 1 and any(brings_link(s, folder) for s in sources)
+
+
 def copy_targets(words: list[str], folder: str) -> list[str] | None:
     safe = SAFE_OPTIONS[words[0]]
     options = [w for w in words[1:] if w.startswith("-")]
@@ -214,10 +228,13 @@ def copy_targets(words: list[str], folder: str) -> list[str] | None:
     if any(words[0] == "rsync" and re.match(r"[^/]*:", n) or re.search(r"[*?\[]", w) and not GLOB.fullmatch(w) for n, w in zip(names, operands)):
         return None  # a remote host, or a pattern that could bring an option or a hidden file
     target = plain_target(operands[-1], folder)
+    if writes_through_own_link(options + ["--rsync"] * (words[0] == "rsync"), operands[:-1], folder):
+        return None
     recursive = words[0] == "rsync" or any(re.search("[aRr]", o) for o in options)
     if not target or os.path.isdir(target) and lands_elsewhere(operands[:-1], target, recursive=recursive):
         return None
-    return [target]
+    inside = [os.path.join(target, os.path.basename(n)) for n in names[:-1]] if os.path.isdir(target) else []
+    return [target, *(p.rstrip("/") for p in inside)]
 
 
 def edit_targets(words: list[str], folder: str) -> list[str] | None:
@@ -259,6 +276,11 @@ def after_cd(line: str, commands: list, cwd: str) -> tuple[str, list] | None:
     return (folder, commands[1:]) if folder and os.path.isdir(folder) else None
 
 
+def in_library(script: str, folder: str) -> bool:
+    """An installed module can run its input as code, however its path is spelled."""
+    return bool(LIBRARY.search(os.path.realpath(os.path.join(folder, shellread.unquoted(script)))))
+
+
 def narrowed(command: str, cwd: str) -> list[str] | None:
     """What a line of one of the four shapes writes; None for every other line."""
     if any(c.isspace() and c not in " \t\n" for c in command) or os.environ.get("CDPATH"):
@@ -271,7 +293,7 @@ def narrowed(command: str, cwd: str) -> list[str] | None:
         return None
     folder, commands = moved
     if fed:
-        return [] if shellread.script_input(commands, fed) else None
+        return [] if shellread.script_input(commands, fed) and not in_library(commands[0][0][1], folder) else None
     if into_temp(commands):
         return []
     (words, _), followers = commands[0], commands[1:]

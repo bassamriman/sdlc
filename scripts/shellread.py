@@ -203,7 +203,7 @@ TOKEN = re.compile(rf"""(?P<gap>[ \t]+)|(?P<join>&&|\|(?!\|))|(?P<quiet>2>&1|2?>
 SED_COMMAND = re.compile(r"s([/|#,])(?:(?!\1)[^\\\n\[]|\\.)*\1(?:(?!\1)[^\\\n\[]|\\.)*\1[gIip0-9]*"
                          r"|y([/|#,])(?:(?!\2)[^\\\n]|\\.)*\2(?:(?!\2)[^\\\n]|\\.)*\2|(?:\d+|\$)(?:,(?:\d+|\$))?[dp]")
 SCRIPT_INPUT = re.compile(r"""\n*(?P<line>[^\n]*?)[ \t]*<<(?P<quote>['"]?)(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end)\n*""")
-SCRIPT_FILE = re.compile(r"(?!-)(?!.*(?:lib/python|site-packages|manage\.py))[\w./ @+-]+\.(?:py|mjs|cjs|js|pl|rb)")
+SCRIPT_FILE = re.compile(r"(?!-)[\w./ @+-]+\.(?:py|mjs|cjs|js|pl|rb)")
 READS_CODE = {"shell", "shell_plus", "dbshell", "console", "repl"}  # arguments under which a script runs its input
 
 
@@ -214,7 +214,7 @@ def commands_of(line: str) -> list[tuple[list[str], list[str]]] | None:
         token = TOKEN.match(line, at)
         kind = token.lastgroup if token else None
         stuck = kind in ("word", "quiet", "to") and not apart or pending and kind not in ("gap", "word")
-        if not token or stuck or token.group().startswith("#"):
+        if not token or stuck or token.group().startswith(("#", "=")):  # zsh: =name is a path
             return None
         if kind == "join":
             found.append(([], []))

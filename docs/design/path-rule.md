@@ -11,7 +11,8 @@ outside every temp folder; the first six rows run again with the whole fleet ins
 `SDLC_FLEET_ROOT`.
 
 ## The narrowed shapes
-A line is narrowed only when the whole of it has one of these shapes. Every other line is judged in full, as before.
+A line is narrowed only when the whole of it has one of these shapes. A word starting with `=` (which zsh turns into a
+command's path) or `#` never fits one. Every other line is judged in full, as before.
 
 ```mermaid
 flowchart TD
@@ -27,12 +28,14 @@ flowchart TD
 
 1. **Copy.** `[cd <folder> &&] cp|rsync|install <listed options> <sources> <destination>`, then at most one `&&` or `|` with a
    reader (`ls cat head tail grep wc echo pwd true`).
+   A copy that keeps links takes several sources only when none is a pattern, is a link or holds one, so that it cannot
+   create a link and write through it. Each file copied into a folder is judged, not only the folder.
 2. **Edit.** `[cd <folder> &&] sed -i '' <script> <files>`, or `-i.bak`, or `-e <script>`. The script holds only `s` or `y` with
    the delimiters `/ | # ,`, and line-number `d` or `p`. A bare `-i` needs `''` or `-e` next, because macOS `sed` takes the
    next word as the backup suffix.
 3. **Script input.** `[cd <folder> &&] <interpreter> <script file> <plain words> <<WORD`, nothing before or after. With an
-   unquoted word the body holds no `$`, backtick or backslash. A script inside an installed library, `manage.py` and a
-   `shell` or `console` argument keep it code.
+   unquoted word the body holds no `$`, backtick or backslash. A script inside an installed library (judged on its resolved
+   path), `manage.py` and a `shell` or `console` argument keep it code.
 4. **Temp folder.** A redirect to `$TMPDIR/<plain name>` on a line whose commands are all readers, only where the real path
    lies below `/var/folders/` and outside the fleet, case ignored.
 
