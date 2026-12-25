@@ -15,8 +15,8 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import clone, is_worktree, remove_workspace
-from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
+from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_locked, refuse_unheld, remove_workspace, save_branch
+from fleet_sessions import alive, listed_sessions, listing_or_none, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
 def pause(root: Path, args: list[str]) -> int:
@@ -59,7 +59,10 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
     merge), or each file the branch changed is byte-identical on the base (squash merge). Anything unproven is not landed."""
     if not git_out(repo, "rev-parse", "--verify", "-q", base):
         return False
-    if not any(line.startswith("+") for line in git_out(repo, "cherry", base, branch).splitlines()):
+    answered, cherry, _ = git_try(repo, "cherry", base, branch)
+    if not answered:
+        return False
+    if not any(line.startswith("+") for line in cherry.splitlines()):
         return True
     point = git_out(repo, "merge-base", base, branch)
     listed = git_out(repo, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", point, branch) if point else ""
@@ -67,57 +70,84 @@ def landed_on(repo: Path, branch: str, base: str) -> bool:
     return bool(files) and subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "diff", "--quiet", base, branch, "--", *files]).returncode == 0
 
 
-def unpushed(repo: Path, base: str | None = None) -> list[str]:
-    """Local commits or changes that would be lost with the clone: uncommitted files and commits on no remote branch, minus
-    branches whose work already landed on origin/<base> through a squash or rebase merge."""
-    lost = git_out(repo, "status", "--porcelain").splitlines()
+def at_risk(repo: Path, base: str | None) -> tuple[list[str], list[str], list[str]]:
+    """(why git could not answer, stashes, uncommitted files and commits on no remote branch). After one question goes
+    unanswered no more are asked: the answer is already "keep"."""
+    unknown: list[str] = []
+
+    def ask(*args: str) -> list[str]:
+        if unknown:
+            return []
+        answered, out, error = git_try(repo, *args)
+        if not answered:
+            unknown.append(f"git could not answer in {repo}: {error}")
+        return out.splitlines() if answered else []
+
+    top = ask("rev-parse", "--show-toplevel")
+    if top and not os.path.samefile(top[0], repo):  # a folder that lost its .git is answered by the repository around it
+        unknown.append(f"git could not answer in {repo}: it answers for {top[0]}")
+    lost, stashes = ask("status", "--porcelain"), []
     if is_worktree(repo):  # the store's other branches are other agents' work, and they stay in the store either way
         branches = ["HEAD"]
     else:
-        branches = git_out(repo, "for-each-ref", "--format=%(refname:short)", "refs/heads").splitlines()
+        branches = ask("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        stashes = ask("stash", "list")  # it goes with a full clone; a worktree's stash is the store's and outlives the folder
     for branch in branches:
-        commits = git_out(repo, "log", "--oneline", branch, "--not", "--remotes").splitlines()
+        commits = ask("log", "--oneline", branch, "--not", "--remotes")
         if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
             lost += commits
-    return list(dict.fromkeys(lost))
+    return unknown, stashes, lost
 
 
-def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
-    repo, sid = repo_dir(root, agent), session_id(root, agent["name"])
+def unpushed(repo: Path, base: str | None = None) -> list[str]:
+    """Local commits or changes that would be lost with the clone: uncommitted files, stashes and commits on no remote branch,
+    minus branches whose work already landed on origin/<base> through a squash or rebase merge. A git that cannot answer
+    counts as work."""
+    unknown, stashes, lost = at_risk(repo, base)
+    return list(dict.fromkeys([*unknown, *stashes, *lost]))
+
+
+def retire_plan(root: Path, agent: dict, args: list[str], listing: list[dict] | None = None) -> dict:
+    repo, sid = repo_dir(root, agent), session_id(root, agent["name"], listing)
     lost = unpushed(repo, load_fleet(root).get("base")) if repo.exists() and "--delete-clone" in args else []
     keep = "--delete-clone" not in args or bool(lost)
     size = clean_clone(repo, clean_names(root), run=False) if keep else {"freed_bytes": tree_bytes(repo.parent) if repo.exists() else 0}
-    return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost,
+    return {"agent": agent["name"], "session": sid[:8] if sid else None, "delete": "--delete-clone" in args, "clone": "kept" if keep else str(repo), "unpushed": lost,
             "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
 
 
-def keep_reasons(root: Path, agent: dict) -> list[str]:
+def keep_reasons(root: Path, agent: dict, listing: list[dict] | None = None) -> list[str]:
     """Why this agent's session still has something to do. A self-retiring agent is busy by definition."""
     name = agent["name"]
     saved, unread = agent_saved(root, agent), bus.unread_count(root, name)
     reasons = [] if saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
     if unread:
         reasons.append(f"it has {unread} unread message(s)")
-    if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name)) in ("busy", "waiting"):
+    if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name, listing)) in ("busy", "waiting"):
         reasons.append("it is busy" if state == "busy" else "it is waiting on a human")
     return reasons
 
 
-def retire_run(root: Path, plan: dict) -> None:
-    """End the session's process; the session itself stays listed (only `prune --done` removes it)."""
+def retire_run(root: Path, plan: dict) -> str | None:
+    """End the session's process; the session itself stays listed (only `prune --done` removes it). Why the folder was kept
+    and the agent not marked retired, else None."""
     if plan["session"] and os.environ.get("SDLC_AGENT_NAME") == plan["agent"]:
         later = f"sleep 20; claude stop {plan['session']}"  # retiring itself: let this turn end first
         subprocess.Popen(["sh", "-c", later], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    elif plan["session"]:
-        stop_and_wait(root, plan["agent"])
+    elif plan["session"] and not stop_and_wait(root, plan["agent"]) and plan["delete"]:
+        return "its process did not stop"
     if plan["clone"] != "kept":
         folder = Path(plan["clone"]).parent
-        remove_workspace(Path(plan["clone"]))
+        try:
+            remove_workspace(Path(plan["clone"]))
+        except NotRemoved as e:
+            return str(e)
         if folder.is_dir() and {p.name for p in folder.iterdir()} <= {"BRIEF.md"}:  # an outbox or notes stay
             shutil.rmtree(folder)
     elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
         clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
     _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
+    return None
 
 
 def retire(root: Path, args: list[str]) -> int:
@@ -128,26 +158,34 @@ def retire(root: Path, args: list[str]) -> int:
     if name is None:
         return 2
     agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
-    reasons = [] if "--force" in args else keep_reasons(root, agent)
+    listing = None
+    if "--delete-clone" in args and "--run" in args and (listing := listing_or_none()) is None:  # also with --force
+        print(f"{name} is not retired: the sessions could not be listed (claude agents); nothing was changed")
+        return 2
+    reasons = [] if "--force" in args else keep_reasons(root, agent, listing)
     if reasons:
         print(f"{name} is not retired: {'; '.join(reasons)}. Pass --force to retire it anyway.")
         return 2
-    plan = retire_plan(root, agent, args)
-    if "--run" in args:
-        retire_run(root, plan)
+    plan = retire_plan(root, agent, args, listing)
+    if "--run" in args and (why := retire_run(root, plan)):
+        print(json.dumps({"not_retired": {**plan, "clone": "kept", "freed_bytes": 0, "freed": human(0), "kept_because": why}}, indent=2))
+        return 1
     print(json.dumps({("retired" if "--run" in args else "would_retire"): plan}, indent=2))
     return 0
 
 
-def backup_work(repo: Path, name: str) -> str | None:
-    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep."""
-    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
-    if not unpushed(repo):
+def backup_work(repo: Path, name: str, also: str) -> str | None:
+    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep. NotSaved
+    when that cannot be confirmed, or the agent branch `also` holds more. Stashes stay in the clone a reset keeps."""
+    unknown, _, lost = at_risk(repo, None)
+    if unknown:
+        raise NotSaved(unknown[0])
+    refuse_locked(repo)
+    if not lost:
+        refuse_unheld(repo, also, "HEAD")
         return None
     branch = f"backup/{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-    git("switch", "-c", branch)
-    git("add", "-A", "--", ".", ":(exclude).sdlc")
-    git("commit", "-q", "--no-verify", "-m", f"backup of {name} before fleet reset")
+    save_branch(repo, branch, f"backup of {name} before fleet reset", also)
     return branch
 
 
@@ -155,17 +193,21 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     repo, name = repo_dir(root, agent), agent["name"]
     if refused := reset_refusal(root, name):
         raise SystemExit(f"{refused}; nothing was reset")
-    if sid := session_id(root, name):
-        if not stop_and_wait(root, name):  # before the tree is touched: a session still runs in it
-            raise SystemExit(f"{name}: its process did not stop; nothing was reset")
-        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    sid = session_id(root, name)
+    if sid and not stop_and_wait(root, name):  # before the tree is touched: a session still runs in it
+        raise SystemExit(f"{name}: its process did not stop; nothing was reset")
     if not repo.exists():
         try:
             clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
         except subprocess.CalledProcessError as e:
             raise SystemExit(f"{name}: could not recreate the workspace, nothing was reset: {e}")
+    try:
+        kept = backup_work(repo, name, agent["branch"])
+    except NotSaved as e:
+        raise SystemExit(f"{name}: its work could not be backed up, nothing was reset: {e}") from e
+    if sid:  # only now: the work is on the backup branch
+        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
     _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
-    kept = backup_work(repo, name)
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
     subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
@@ -234,7 +276,7 @@ def rename(root: Path, args: list[str]) -> int:
 
 
 def reset(root: Path, args: list[str]) -> int:
-    """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
+    """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch (no backup, no reset), put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
     name = known_agent(root, args)
     if name is None:

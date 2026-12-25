@@ -13,7 +13,7 @@ from fleet_deps import provide_all, specs_for
 from fleet_disk import allocated, log_freed
 from fleet_launch import write_settings
 from fleet_lifecycle import unpushed
-from fleet_sessions import session_state
+from fleet_sessions import listing_or_none, session_state
 from state import exclude_file
 from fleet_store import add_worktree, ensure_store, remove_workspace, run_git, store_dir
 
@@ -22,7 +22,10 @@ CARRIED = (".sdlc", ".claude")
 
 def blocker(root: Path, fleet: dict, agent: dict) -> str | None:
     repo, name = repo_dir(root, agent), agent["name"]
-    if name == os.environ.get("SDLC_AGENT_NAME") or session_state(root, name) not in ("stopped", "absent"):
+    listing = listing_or_none()
+    if listing is None:
+        return "sessions could not be listed"
+    if name == os.environ.get("SDLC_AGENT_NAME") or session_state(root, name, listing) not in ("stopped", "absent"):
         return "its session is alive; stop it first (claude stop) and migrate again"
     if (repo / ".gitmodules").exists() or run_git(repo, "worktree", "list", "--porcelain").stdout.count("worktree ") > 1:
         return "it has submodules or worktrees of its own"
@@ -69,6 +72,19 @@ def take_excludes(store: Path, repo: Path) -> None:
     theirs.write_text("\n".join(have + added) + "\n")
 
 
+def clear_links(old: Path, new: Path, rel: Path) -> None:
+    """Archiving again writes here, never through a link an earlier pass left: unlink each link at, above or under new/rel
+    that the copy would write to."""
+    for part in [*reversed(list(rel.parents)[:-1]), rel]:
+        if (new / part).is_symlink():
+            (new / part).unlink()
+    if (old / rel).is_dir() and not (old / rel).is_symlink():
+        for link in [p for p in (new / rel).rglob("*") if p.is_symlink()]:
+            source = old / link.relative_to(new)
+            if source.exists() or source.is_symlink():
+                link.unlink()
+
+
 def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
     """Ignored files a checkout cannot bring back (env files, saved state), skipping what is rebuilt."""
     listed = run_git(old, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout.split("\0")
@@ -77,6 +93,7 @@ def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
         source, target = old / rel, new / rel
         if set(Path(rel).parts) & set(skip) or not source.exists() and not source.is_symlink():
             continue
+        clear_links(old, new, Path(rel))
         target.parent.mkdir(parents=True, exist_ok=True)
         if source.is_dir() and not source.is_symlink():
             shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)

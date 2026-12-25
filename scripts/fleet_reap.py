@@ -17,9 +17,12 @@ from fleet_deps import unused_keys
 from fleet_disk import allocated, log_freed, log_usage, shared_copies
 from fleet_lifecycle import unpushed
 from fleet_migrate import carry
-from fleet_sessions import listed_sessions, row_of, session_id, session_state
-from fleet_store import is_worktree, remove_workspace, run_git
+from fleet_sessions import listing_or_none, row_of, session_id, session_state
+from fleet_store import NotRemoved, is_worktree, remove_workspace, run_git
 from fleet_waves import pr_merged
+
+
+UNLISTED = "sessions could not be listed"
 
 
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
@@ -34,12 +37,12 @@ def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     return f"unpushed work: {'; '.join(lost[:3])}" if lost else None
 
 
-def candidates(root: Path, fleet: dict) -> list[dict]:
-    """Done agents with a worktree nobody is in. Full clones are left to retire --delete-clone, which is its own gate."""
+def candidates(root: Path, fleet: dict, listing: list[dict] | None) -> list[dict]:
+    """Done agents with a worktree nobody is in (with no listing: nobody can be ruled out, and the caller keeps them all).
+    Full clones are left to retire --delete-clone, which is its own gate."""
     gone = held(root) | {os.environ.get("SDLC_AGENT_NAME", "")}
-    listing = listed_sessions()
     return [a for a in fleet["agents"] if a["name"] not in gone and is_worktree(repo_dir(root, a))
-            and saved_status(repo_dir(root, a)) == "done" and not occupied(root, a["name"], listing)]
+            and saved_status(repo_dir(root, a)) == "done" and (listing is None or not occupied(root, a["name"], listing))]
 
 
 def occupied(root: Path, name: str, listing: list[dict]) -> bool:
@@ -61,8 +64,8 @@ def remove(root: Path, agent: dict) -> None:
     archive = root / ".sdlc" / "archive" / name
     shutil.copytree(repo / ".sdlc", archive, dirs_exist_ok=True)
     carry(repo, archive / "ignored", skip={*CLEAN_DEFAULT, ".venv", ".sdlc", ".claude"})  # env files and the like
-    _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": pr}})
     remove_workspace(repo)
+    _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": pr}})  # only what really went is cleaned
 
 
 def drop_shared(root: Path, *, finished: bool, run: bool) -> int:
@@ -79,7 +82,11 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
     fleet = load_fleet(root)
     act = run and gates.parse(gates.encode(fleet))["cleanup"] == "auto"
     removed, kept, freed = [], [], 0
-    found = candidates(root, fleet)
+    listing = listing_or_none()
+    found = candidates(root, fleet, listing)
+    if listing is None:  # anyone may be at work: keep every workspace and shared install
+        return {"removed" if act else "would_remove": [], "kept": [{"agent": a["name"], "why": UNLISTED} for a in found],
+                "freed_bytes": 0, "freed": human(0), "unlisted": UNLISTED}
     if act and found:
         log_usage(root)
     for agent in found:
@@ -89,7 +96,11 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
             continue
         size = workspace_bytes(repo_dir(root, agent))
         if act:
-            remove(root, agent)
+            try:
+                remove(root, agent)
+            except (NotRemoved, OSError, shutil.Error) as e:  # one workspace that cannot go must not end the pass
+                kept.append({"agent": agent["name"], "why": str(e)})
+                continue
             log_freed(root, agent["name"], size, "worktree")
         removed.append({"agent": agent["name"], "freed_bytes": size})
         freed += size
