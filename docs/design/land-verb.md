@@ -116,6 +116,10 @@ the owner had set higher. `skills/orchestrate/references/land.md` holds the exit
 | A PR into a side branch brings its own definition, is judged green, then is retargeted | `fleet_land.run`, `fleet_land.unmoved` | fixed, verified |
 | A retarget after the run | GitHub pins only the head | deferred: settle reports it |
 | A hung or prompting fetch holds the repository's lock | `land_tree.git` | fixed, verified |
+| A forced `GIT_SSH_COMMAND` overrides the owner's `core.sshCommand` | `land_tree.ssh_env` | fixed, verified |
+| A file name that is not UTF-8 jams the worktree | `land_tree.git` | fixed, verified |
+| A slow ref cleanup replaces the run's answer | `land_tree.fetched` | fixed, verified |
+| Another owner's PR of the same name revokes a verdict | `fleet_land.job_of` | fixed, verified |
 | A killed run, or a lost store, leaves the worktree unusable | `land_tree.reuse` | fixed, verified |
 | A file one PR tracked under a dependency folder reaches the next | `land_tree.forget_tracked` | fixed, verified |
 | Installed dependencies can be older than the merged lockfile | `land_tree.clean` | deferred: land does not install |

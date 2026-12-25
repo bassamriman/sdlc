@@ -261,15 +261,16 @@ def run(job: Job) -> int:
 
 def job_of(root: Path, found: re.Match) -> Job:
     slug, number = f"{found[1]}/{found[2]}".lower(), int(found[3])
-    path = land_dir(root) / f"{found[2].lower()}-{number}.json"
+    url, path = f"https://github.com/{slug}/pull/{number}", land_dir(root) / f"{found[2].lower()}-{number}.json"
     try:
         agent = next((a for a in load_fleet(root)["agents"] if source_slug(a) == slug), None)
         if not agent:
             raise Stop(2, f"no agent in fleet.json works on github.com/{slug}: land checks only the fleet's own repositories")
     except BaseException:  # nothing was asked yet, so nothing older stays green
-        revoke(path)
+        if (read(path) or {}).get("url") == url:  # the file name has no owner: another's verdict is not this PR's
+            revoke(path)
         raise
-    return Job(root, f"https://github.com/{slug}/pull/{number}", slug, number, agent, path)
+    return Job(root, url, slug, number, agent, path)
 
 
 def land(root: Path, args: list[str]) -> int:

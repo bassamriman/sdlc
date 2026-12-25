@@ -18,6 +18,7 @@ from typing import Any, ClassVar
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import fleet_land
 import fleetpatch
+import land_tree
 
 SLUG = "o/app"
 GITHUB = f"git@github.com:{SLUG}.git"
@@ -410,6 +411,36 @@ class FailsClosed(Land):
         with unittest.mock.patch("subprocess.run", slow):
             code, out = self.land()
         self.assertEqual((code, self.verdict()), (2, None), out)
+
+    def test_the_owners_own_ssh_command_is_not_overridden(self) -> None:
+        os.environ.pop("GIT_SSH_COMMAND", None)
+        os.environ.pop("GIT_SSH", None)
+        git(self.work, "config", "core.sshCommand", "ssh -i /the/owners/key")
+        self.assertEqual(land_tree.ssh_env(self.work), {})
+        git(self.work, "config", "--unset", "core.sshCommand")
+        self.assertEqual(land_tree.ssh_env(self.work), {"GIT_SSH_COMMAND": "ssh -oBatchMode=yes"})
+
+    def test_a_file_name_that_is_not_utf8_does_not_jam_the_worktree(self) -> None:
+        self.assertEqual(land_tree.git(self.work, "log", "-1", "--format=%x80").returncode, 0)
+
+    def test_another_owners_pull_request_of_the_same_name_revokes_nothing(self) -> None:
+        self.green(1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fleet_land.land(self.root, ["https://github.com/other/app/pull/1"]), 2)
+        self.assertTrue(self.verdict()["green"])
+
+    def test_a_cleanup_that_times_out_keeps_the_runs_answer(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        real = subprocess.run
+
+        def slow(command, *args, **kwargs):
+            if "update-ref" in command and "-d" in command:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return real(command, *args, **kwargs)
+
+        with unittest.mock.patch("subprocess.run", slow):
+            code, out = self.land()
+        self.assertEqual((code, self.verdict()["green"]), (0, True), out)
 
     def test_a_closed_pull_request_loses_its_green(self) -> None:
         self.green(1)

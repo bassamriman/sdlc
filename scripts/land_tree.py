@@ -29,13 +29,23 @@ class Stop(Exception):
         self.code = code
 
 
+def ssh_env(repo: Path) -> dict:
+    """ssh that never asks for a password, unless the owner chose their own ssh: the variable would override that choice."""
+    given = os.environ.get("GIT_SSH_COMMAND")
+    if not given:
+        chosen = subprocess.run(["git", "-C", str(repo), "config", "--get", "core.sshCommand"], capture_output=True, check=False).stdout
+        if chosen or os.environ.get("GIT_SSH"):
+            return {}
+    return {"GIT_SSH_COMMAND": f"{given or 'ssh'} -oBatchMode=yes"}
+
+
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     """No hook runs: an earlier pull request's code ran beside this store and must not run again as the orchestrator. Nothing
-    asks for a password, and nothing waits for ever: the repository's lock is held meanwhile."""
-    quiet = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": f"{os.environ.get('GIT_SSH_COMMAND', 'ssh')} -oBatchMode=yes"}
+    asks for a password, and nothing waits for ever: the repository's lock is held meanwhile. A file name need not be UTF-8."""
+    quiet = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **ssh_env(repo)}
     try:
         return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
-                              check=False, env=quiet, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
+                              errors="surrogateescape", check=False, env=quiet, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise Stop(2, f"git {args[0]} took more than {GIT_TIMEOUT_S} seconds in {repo}: run it again") from None
 
@@ -81,7 +91,8 @@ def fetched(store: Path, remote: str, pr: dict):
         yield tuple(must(store, "rev-parse", ref) for ref in refs)
     finally:
         for ref in refs:
-            git(store, "update-ref", "-d", ref)
+            with contextlib.suppress(Stop):  # a slow cleanup must not replace the run's answer
+                git(store, "update-ref", "-d", ref)
 
 
 def commit_tree_on_github(store: Path, remote: str, commit: str) -> str:
