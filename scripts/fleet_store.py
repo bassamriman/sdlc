@@ -155,7 +155,7 @@ def refuse_unheld(repo: Path, branch: str, holder: str) -> None:
     if not answered:
         raise NotSaved(error)
     if commits:
-        raise NotSaved(f"{branch} has commits the backup would not hold; push or delete it first")
+        raise NotSaved(f"{branch} has commits the backup would not hold; push or merge it first")
 
 
 def save_branch(repo: Path, branch: str, message: str, also: str) -> None:

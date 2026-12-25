@@ -210,6 +210,21 @@ class OneGitCommandDoesNotAnswer(Hermetic):
                 self.assertIn("git could not answer", fleet.unpushed(a, "main")[0])
 
 
+class ArchivingAgain(Hermetic):
+    def test_an_earlier_archived_link_is_replaced_and_never_followed(self) -> None:
+        root = make_fleet(names=("a",))
+        a, archive, outside = clone_of(root, "a"), root.parent / "archive", root.parent / "outside"
+        (a / ".env").mkdir()
+        (a / ".env" / "link").symlink_to("x")
+        outside.mkdir()
+        (outside / "link").symlink_to("x")
+        archive.mkdir()
+        (archive / ".env").symlink_to(outside)  # an earlier pass saw a link where there is now a folder
+        fleet_migrate.carry(a, archive, skip=set())
+        self.assertTrue((outside / "link").is_symlink())
+        self.assertFalse((archive / ".env").is_symlink())
+
+
 class ListingDoesNotAnswer(Hermetic):
     def test_the_reaper_removes_nothing_not_even_shared_installs(self) -> None:
         root = make_fleet(names=("a",))
@@ -396,7 +411,8 @@ class ResetSavesFirst(Hermetic):
         events, why = self.reset(root)
         self.assertEqual((events, git(a, "rev-parse", "feat-a")), (["stop"], tip))
         self.assertIn("feat-a has commits", str(why))
-        self.assertIn("push or delete it", str(why))
+        self.assertIn("push or merge it", str(why))
+        self.assertNotIn("delete", str(why))
 
     def test_the_backup_of_a_merge_in_progress_keeps_both_parents(self) -> None:
         root, a = self.working()

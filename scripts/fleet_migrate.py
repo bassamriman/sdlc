@@ -81,13 +81,13 @@ def carry(old: Path, new: Path, skip: set = frozenset(CLEAN_DEFAULT)) -> None:
         if set(Path(rel).parts) & set(skip) or not source.exists() and not source.is_symlink():
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.is_symlink():
+            target.unlink()  # archived again: write here, never through an earlier pass's link
         if source.is_dir() and not source.is_symlink():
             for link in [p for p in target.rglob("*") if p.is_symlink() and (source / p.relative_to(target)).is_symlink()]:
                 link.unlink()  # copytree cannot write over a link from an earlier pass
             shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
         else:
-            if source.is_symlink() and target.is_symlink():
-                target.unlink()  # a kept workspace is archived again on the next pass
             shutil.copy2(source, target, follow_symlinks=False)
 
 
