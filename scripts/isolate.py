@@ -15,6 +15,8 @@ import shellread
 
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
+TEMP_ROOTS = ("/var/folders/", "/private/var/folders/")  # where the user's own $TMPDIR lies on macOS
+TEMP_NAMED = re.compile(r"(?<![$\w])(?<!\$\{)TMPDIR\b")  # the variable named other than read: the line may point it elsewhere
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
@@ -48,8 +50,27 @@ def inside(path: str, allowed: list[str], *, system_ok: bool = False) -> bool:
 
 
 def real_place(path: str) -> bool:
-    """A path worth judging: it exists, or its parent does (a file about to be created)."""
-    return os.path.exists(path) or os.path.isdir(os.path.dirname(path.rstrip("/")) or "/") and path.count("/") > 1
+    """A path worth judging: it exists, or its parent does (a file about to be created). A name straight under the root that
+    does not exist is a route or a web address in prose, not a place."""
+    parent = os.path.dirname(path.rstrip("/"))
+    return os.path.exists(path) or bool(parent.strip("/")) and os.path.isdir(parent)
+
+
+def own_temp(command: str) -> str | None:
+    """The user's own temp folder, when this line can be trusted to mean the same one; else None."""
+    value = os.environ.get("TMPDIR", "")
+    real = os.path.realpath(value) + os.sep if value else ""
+    return real if real.startswith(TEMP_ROOTS) and real not in TEMP_ROOTS and not TEMP_NAMED.search(command) else None
+
+
+def scratch(path: str, temp: str | None) -> bool:
+    """A shell write inside the temp folder that neither lies in the fleet nor holds it."""
+    if not temp or "$" in path:
+        return False
+    real = os.path.realpath(path) + os.sep
+    fleet = (os.path.dirname(os.path.realpath(os.environ["SDLC_AGENT_WORKSPACE"])), os.environ.get("SDLC_FLEET_ROOT"))
+    kept = [os.path.join(os.path.realpath(folder), "") for folder in fleet if folder]
+    return real.startswith(temp) and not any(real.startswith(folder) or folder.startswith(real) for folder in kept)
 
 
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
@@ -85,7 +106,7 @@ def bare_words(segment: str, shown: str) -> list[str] | None:
     for noise in NOISE:
         for found in list(noise.finditer(shown)):
             segment, shown = (t[:found.start()] + " " * len(found.group(0)) + t[found.end():] for t in (segment, shown))
-    text = segment[shellread.AT_COMMAND.match(shown).end():]
+    text = segment[shellread.command_start(shown):]
     if re.search(r"[<>`]|\$\(", shown) or SHELL_WORD.sub("", text).strip(" \t\n(){}"):
         return None
     return SHELL_WORD.findall(text)
@@ -93,8 +114,7 @@ def bare_words(segment: str, shown: str) -> list[str] | None:
 
 def script_and_operands(command: str, args: list[str]) -> tuple[list[str], list[str]] | None:
     """(scripts given by -e, the other operands); None for a flag not known here."""
-    flags = {"sed": SED_FLAGS, "perl": PERL_FLAGS}.get(command, MODE_FLAGS)
-    scripts, operands, rest = [], [], iter(args)
+    flags, scripts, operands, rest = {"sed": SED_FLAGS, "perl": PERL_FLAGS}.get(command, MODE_FLAGS), [], [], iter(args)
     for word in rest:
         bare = shellread.unquoted(word)
         if (command == "sed" and bare == "-e") or (command == "perl" and re.fullmatch(r"-[pnlw]*e", bare)):
@@ -142,11 +162,11 @@ def leaves_by_name(word: str, cwd: str) -> bool:
 
 def destinations(segment: str, shown: str, cwd: str) -> list[str] | None:
     """The words this write verb writes to. None: not read with certainty, so every path in the segment is judged."""
-    at = shellread.AT_COMMAND.match(shown).end()
-    command = VERB.match(shown, at).group(1).split()[0].strip("\"'")
-    words = bare_words(segment, shown)
-    if words is None:
+    at = shellread.command_start(shown)
+    verb, words = VERB.match(shown, at), bare_words(segment, shown)
+    if words is None or not verb:
         return None
+    command = verb.group(1).split()[0].strip("\"'")
     if command not in ("cp", "ln", "rsync", "install", "sed", "perl", "chmod", "chown"):
         return words  # tee, mv, rm, mkdir, touch, truncate: every word, and mv changes its source too
     args = words[1:]
@@ -262,7 +282,8 @@ def write_targets(command: str, cwd: str) -> list[str]:
     line, codes = shellread.without_heredocs(command)
     targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd)]
     for _, body in codes:
-        targets += segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
+        written = segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
+        targets += [p for p in written if p.strip("/")]  # "//" alone is a comment in that language
     for segment, shown, here in walk(line, cwd):
         targets += command_targets(segment, shown, here)
         if here != cwd and writes_files(segment, shown):
@@ -356,6 +377,12 @@ def message_decision(tool_input: dict, event: dict) -> None:
                                              "permissionDecisionReason": text + gates.next_step("message")}}))
 
 
+def outside(targets: list[str], allowed: list[str], command: str) -> list[str]:
+    """The targets neither the workspace, a system folder nor the user's temp folder covers."""
+    temp = own_temp(command)
+    return [t for t in targets if not inside(t, allowed, system_ok=True) and not scratch(t, temp)]
+
+
 def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
     command = tool_input.get("command", "")
     if overrides_fleet(command):
@@ -372,7 +399,7 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
     plugin = next((t for t in targets if "$" not in t and os.path.realpath(t).startswith(PLUGIN)), None)
     if plugin:
         return decide("deny", f"sdlc fleet: write into the plugin denied: {plugin}")
-    strays = [t for t in targets if not inside(t, allowed, system_ok=True)]
+    strays = outside(targets, allowed, command)
     if strays:
         return decide("ask", f"sdlc fleet: command writes or changes git state outside the workspace: {strays[0]}")
     shell_process_gate(targets)

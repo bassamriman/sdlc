@@ -148,6 +148,53 @@ class ProtectedFromCode(Hook):
         self.assertIn("fleet.py sync", isolate.PROTECTED_ROUTE)
 
 
+class Misreads(Hook):
+    """A route in prose, a web address and a heredoc that a script reads are not writes."""
+
+    def test_a_route_or_a_web_address_is_not_a_place(self) -> None:
+        for body in ("open('a','w').write('/about/')", "open('a','w').write('see https://example.com')",
+                     "open('a','w').write('//about')", "// a comment\nopen('a','w')"):
+            self.assertIsNone(self.bash(f"python3 - <<'EOF'\n{body}\nEOF"), body)
+
+    def test_a_doubled_slash_before_a_real_folder_stays_judged(self) -> None:
+        for command in ("echo x > //etc/new", "rm -rf //etc", "rm -rf //"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+    def test_a_heredoc_fed_to_a_script_is_data(self) -> None:
+        for command in ("python3 /p/scripts/state.py context set progress - <<'EOF'\nrm -rf /etc/x\nEOF",
+                        "python3 \"/p q/scripts/bus.py\" send orchestrator <<'EOF'\nopen('/etc/x','w') > /etc/y\nEOF",
+                        "uv run python -u tools/gen.py <<EOF\necho x > /etc/x\nEOF", "node build.mjs <<'EOF'\nrm /etc/x\nEOF"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_a_heredoc_an_interpreter_runs_stays_code(self) -> None:
+        body = "<<'EOF'\nopen('/etc/x','w').write('1')\nEOF"
+        for head in ("python3 -", "python3", "python3 -u", "python3 -W ignore", "python3 -i x.py", "python3 -m code",
+                     "PYTHONINSPECT=1 python3 x.py", "python3 -c 'exec(input())' x.py", "node -r ./x.js"):
+            self.assertEqual(self.bash(f"{head} {body}"), "ask", head)
+
+    def test_a_substitution_in_an_unquoted_data_heredoc_still_runs(self) -> None:
+        self.assertEqual(self.bash("python3 x.py <<EOF\n$(rm /etc/x)\nEOF"), "ask")
+
+
+@unittest.skipUnless(os.path.realpath(tempfile.gettempdir()).startswith("/private/var/folders/"), "the temp folder is not the user's own")
+class OwnTempFolder(Hook):
+    """The user's $TMPDIR is scratch space, except where it holds the fleet; this test's fleet lies inside it."""
+
+    def test_a_shell_write_there_passes(self) -> None:
+        for command in ("echo hi > $TMPDIR/x", "mkdir -p ${TMPDIR}/build", f"rm -rf {tempfile.gettempdir()}/scratch"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_the_fleet_inside_it_is_not_excused(self) -> None:
+        for command in (f"echo x > {self.home}/peer", f"rm -rf {self.home}", "echo x > $TMPDIR/../x", f"rm -rf {tempfile.gettempdir()}", "rm -rf $TMPDIR/*",
+                        f"TMPDIR={self.home}; echo x > $TMPDIR/peer", "unset TMPDIR && rm -rf $TMPDIR/x", "read TMPDIR; rm -rf $TMPDIR/x"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+    def test_file_tools_stay_strict(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            code = isolate.edit_decision({"file_path": f"{tempfile.gettempdir()}/x"}, [f"{self.work}/"], str(self.work))
+        self.assertEqual(code, 2)
+
+
 class OwnSubagents(Hook):
     def setUp(self) -> None:
         super().setUp()

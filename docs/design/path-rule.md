@@ -14,6 +14,18 @@ A relative name given to a write verb is not judged while the command runs in th
 files, or out of the workspace through `..`, get through when they are spelled that way. The same files named absolutely, or
 written by a redirect or by code, are refused. Closing this is a new kind of refusal and is left to a later change.
 
+## Three smaller misreads
+- A first-level name that does not exist (`/about/`, `//host`) is not a place. A doubled slash before a real folder still is.
+- A shell write into the user's own `$TMPDIR` passes, only where its real path lies below `/var/folders/`, only on a line that
+  reads the variable and never names it otherwise, and never for a path that lies in the fleet's folder or holds it. File
+  tools stay as strict as before.
+- A heredoc fed to an interpreter that was given a script file is data. Any other flag, `PYTHONINSPECT`, `-` or no file
+  keeps it code.
+
+### Still refused
+A write by code whose body holds a relative literal that climbs out (a link target such as `../x`) is refused: which
+literal is written cannot be told from the text.
+
 ## What a write verb writes
 ```mermaid
 flowchart TD
