@@ -554,14 +554,26 @@ def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     return None
 
 
+def command_lines(command: str) -> list[str]:
+    """The command with continued lines joined, cut at the newlines the shell acts on."""
+    lines, start, joined = [], 0, command.replace("\\\n", "")
+    for newline in re.finditer("\n", shellread.mask(joined)):
+        lines.append(joined[start:newline.start()])
+        start = newline.end()
+    return [*lines, joined[start:]]
+
+
 def pushes(command: str) -> list[str]:
-    """The arguments of every push on every line."""
-    return [found.group("rest") for line in shellread.command_lines(command) for found in PUSH.finditer(line)]
+    """The arguments of every push, read twice: each as written, up to its newline, and line by line with continued lines joined.
+    A join can hide a push behind a comment, and a line cut can hide an argument; neither hides it from both readings."""
+    written = [found.group("rest").split("\n", 1)[0] for found in PUSH.finditer(command)]
+    return written + [found.group("rest") for line in command_lines(command) for found in PUSH.finditer(line)]
 
 
 def forced(command: str) -> bool:
-    bare = [LEASE.sub(" ", rest) for rest in pushes(command)]
-    return any(FORCE.search(rest) or allow.forcing(rest) for rest in bare)
+    if any(FORCE.search(LEASE.sub(" ", found.group("rest"))) for found in PUSH.finditer(command)):
+        return True  # as written, to the next operator: a continued argument on a later line counts
+    return any(FORCE.search(rest) or allow.forcing(rest) for rest in (LEASE.sub(" ", r) for r in pushes(command)))
 
 
 def confirmations(command: str, mode: str | None, cwd: str) -> None:

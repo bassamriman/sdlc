@@ -37,7 +37,7 @@ class Call(NamedTuple):
 
 
 def calls(command: str, cwd: str | None, nested: bool = False) -> list:
-    text = shellread.without_heredocs("\n".join(shellread.command_lines(command)))[0]
+    text = shellread.without_heredocs(command.replace("\\\n", " "))[0]
     found, folder = [], cwd
     for segment, shown in shellread.segments(text):
         named = shellread.AT_COMMAND.match(shown)

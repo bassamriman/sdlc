@@ -158,16 +158,6 @@ def mask(command: str) -> str:
 COMMENT = re.compile(r"(?<![^ \t\n;&|(])#[^\n]*")
 
 
-def command_lines(command: str) -> list[str]:
-    """The command cut at the newlines the shell acts on, each with its continued lines joined. A backslash in a comment, or one
-    that is itself escaped, continues nothing."""
-    lines, start = [], 0
-    for newline in re.finditer("\n", mask(command)):
-        lines.append(command[start:newline.start()])
-        start = newline.end()
-    return [line.replace("\\\n", "") for line in [*lines, command[start:]]]
-
-
 def without_comments(command: str) -> str:
     """The command less its comments: a `#` inside a word starts none."""
     out, kept = [], 0

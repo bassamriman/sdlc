@@ -3,6 +3,7 @@ them that must keep passing. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import unittest
@@ -140,7 +141,7 @@ SLICE3 = (
 REVIEWED3 = rows(
     "refused", "guard", "outside",
     "git push origin x#y \"+main\"", "# note \\\ngit push --force origin x", "echo a \\\\\ngit push -f origin x",
-    "git push origin x --fo\\\nrce",
+    "git push origin x --fo\\\nrce", "bash -c 'echo # \\\ngit push --force origin x'",
 )
 KEEP3 = (
     rows("passes", "guard", "outside",
@@ -242,6 +243,38 @@ class Reviewed(Hooks):
             out = subprocess.run([sys.executable, str(ROOT / "scripts" / "isolate.py")], input=json.dumps(event), capture_output=True,
                                  text=True, env=self.role("agent"), check=False)
             self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
+
+
+class Arrivals(Hooks):
+    """Folders that bring control files, and more names than are judged one by one."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name in ("src/.claude/settings.json", "src/.sdlc/state.json", "src/.git/config", "set/settings.json/x", "set/settings.json.d"):
+            (self.own / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.own / name).write_text("{}")
+        for folder in (".aaa", "many"):
+            (self.own / folder).mkdir()
+            for number in range(150):
+                (self.own / folder / f"f{number:03}").write_text("")
+        shutil.rmtree(self.own / ".claude")
+        (self.own / "sub" / ".claude").mkdir()
+
+    def test_what_arrives_or_is_removed_is_still_judged(self) -> None:
+        words = ",".join(f"a{number}" for number in range(101))
+        self.assert_table(rows(
+            "refused", "isolate", "agent",
+            "cp -R src/.claude .", "cp -r src/.claude src/.sdlc .", "rm -rf .[a-z]*/*", "rm -rf <own>/../*",
+            "rsync -a --include='.git/***' --exclude='*' src/ .", "rsync -a --include=.git --exclude=.git src/ .",
+            "rsync -a --exclude=.git/ src/ .", "rsync -a --exclude=settings.json/ src/.claude/ sub/.claude/", f"cp set/{{settings.json,{words}}} docs/",
+            f"rm -rf {{.git,{words}}} x",
+        ))
+
+    def test_neighbours_keep_their_answer(self) -> None:
+        self.assert_table(rows(
+            "passes", "isolate", "agent",
+            "rm -f many/*", "rm -rf many/* .aaa/*", "rsync -a --exclude=.git/ src/ docs/", "rsync -a --exclude=/.git src/ docs/", "cp many/* docs/", "rsync -a --exclude .git src/ docs/", "cp -R src/.claude docs/",
+        ))
 
 
 class SharedRepository(Hooks):

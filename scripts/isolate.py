@@ -398,6 +398,12 @@ INTERNALS = re.compile(r"/(\.git(/|$)|\.claude/settings(\.local)?\.json$|\.sdlc/
 CONTROL_ITSELF = re.compile(r"/\.(git|claude|sdlc)$", re.IGNORECASE)
 MANY = 100
 CONTROL_NAMES = {".git", ".claude", ".sdlc", "settings.json", "settings.local.json", "state.json", "fleet.json", "stack.json"}
+
+
+class Unreadable(Exception):
+    """A line that names more than the hook will read: refused."""
+
+
 FIND_ACTS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
 
@@ -437,10 +443,15 @@ def brace_count(word: str) -> int:
 
 
 def telling(paths: list[str]) -> list[str]:
-    """Of very many paths, only a link or a control name can change the answer; the first stands for their folder."""
+    """Of very many files only a link, a folder, a control name or a protected place can change the answer, and one more stands
+    for the other files of each folder."""
     if len(paths) <= MANY:
         return paths
-    return [paths[0], *(p for p in paths[1:] if os.path.basename(p).lower() in CONTROL_NAMES or os.path.islink(p))]
+    first: dict = {}
+    for path in paths:
+        first.setdefault(os.path.dirname(path), path)
+    return [p for p in paths if p == first[os.path.dirname(p)] or os.path.basename(p).lower() in CONTROL_NAMES or INTERNALS.search(p)
+            or os.path.islink(p) or os.path.isdir(p)]
 
 
 def expanded(word: str, here: str) -> list[str]:
@@ -448,7 +459,7 @@ def expanded(word: str, here: str) -> list[str]:
     braces = re.search(r"\{([^{}]*,[^{}]*)\}", word)
     if braces:
         if brace_count(word) > MANY:
-            return ["/"]  # too many to read: judged as the whole disk
+            raise Unreadable(f"one word names more than {MANY} files through braces; write the command in smaller parts")
         return [p for part in braces.group(1).split(",") for p in expanded(word[:braces.start()] + part + word[braces.end():], here)]
     path = os.path.expandvars(os.path.expanduser(word))
     if not path or "$" in path:
@@ -496,17 +507,32 @@ def script_left_out(command: str, args: list[str], operands: list[str]) -> list[
     return operands
 
 
-def arriving(source: str, folder: str, excluded: list[str]) -> list[str]:
+def arriving(source: str, folder: str, excluded: set) -> list[str]:
     """The names a copy of this folder's contents brings."""
-    from fnmatch import fnmatch
-
-    names = [n for n in os.listdir(source) if not any(fnmatch(n, p.strip("/")) for p in excluded)]
+    names = [n for n in os.listdir(source) if n not in excluded and not (f"{n}/" in excluded and os.path.isdir(os.path.join(source, n)))]
     if len(names) <= MANY:
         return names
-    return [names[0], *(n for n in names[1:] if n.lower() in CONTROL_NAMES or os.path.islink(os.path.join(folder, n)))]
+    return [names[0], *(n for n in names[1:] if n.lower() in CONTROL_NAMES or os.path.islink(os.path.join(folder, n))
+                        or os.path.isdir(os.path.join(source, n)))]
 
 
-def arrivals(sources: list[str], dest: str, here: str, *, contents: bool, excluded: list[str]) -> list[Write]:
+def left_behind(args: list[str]) -> set:
+    """The names rsync surely skips: excluded by their plain name, on a line with no rule that could bring them back."""
+    if any(a.startswith(("--include", "--filter", "-f")) for a in args):
+        return set()
+    named = [w.partition("=")[2] for w in args if w.startswith("--exclude=")]
+    named += [args[i + 1] for i, w in enumerate(args[:-1]) if w == "--exclude"]
+    return {n.removeprefix("/") for n in named if "/" not in n.removeprefix("/").removesuffix("/")}
+
+
+def replaces(source: str, landed: str, here: str) -> bool:
+    """A folder lands on one that is there, or where it becomes the repository's own control folder."""
+    if not os.path.isdir(source):
+        return False
+    return os.path.lexists(landed) or os.path.dirname(landed) == os.path.realpath(here)
+
+
+def arrivals(sources: list[str], dest: str, here: str, *, contents: bool, excluded: set) -> list[Write]:
     """Where each copied file lands. A folder copied over a folder can replace what it holds."""
     folder = os.path.realpath(dest)
     if not os.path.isdir(folder):
@@ -517,7 +543,7 @@ def arrivals(sources: list[str], dest: str, here: str, *, contents: bool, exclud
         names = arriving(source, folder, excluded) if inner and os.path.isdir(source) else [os.path.basename(source.rstrip("/"))]
         brought = source if inner else os.path.dirname(source)
         landed = [(os.path.join(folder, n), os.path.join(brought, n)) for n in names if n]
-        found += [Write(os.path.realpath(to), os.path.isdir(of) and os.path.lexists(to), here) for to, of in landed]  # a new folder replaces none
+        found += [Write(os.path.realpath(to), replaces(of, to, here), here) for to, of in landed]
     return found
 
 
@@ -531,7 +557,7 @@ def copy_writes(command: str, args: list[str], operands: list[str], target: str 
     sources = [p for w in operands for p in expanded(w, here)]
     moved = [Write(landing(p, follow=False), True, here) for p in sources] if command == "mv" else []
     swept = command == "rsync" and any(a.startswith("--del") for a in args)
-    excluded = [w.partition("=")[2] for w in args if w.startswith("--exclude=")] + [args[i + 1] for i, w in enumerate(args[:-1]) if w == "--exclude"]
+    excluded = left_behind(args) if command == "rsync" else set()
     for dest in expanded(target, here):
         moved += arrivals(sources, dest, here, contents=command in ("cp", "rsync"), excluded=excluded)
         moved += [Write(os.path.realpath(dest), True, here)] if swept else []
@@ -760,8 +786,11 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
         return decide("deny", "sdlc fleet: this repository is shared by several worktrees, and so is its stash: another agent's work could be "
                       "taken. Commit on your own branch instead (git add -A, then git commit); git stash list and show still work")
     only = narrowed(command, cwd)
-    found = [searched_refusal(command, allowed, cwd),
-             landing_refusal(command, allowed, cwd) if only is None else None]  # an exact shape names each file it writes
+    try:
+        found = [searched_refusal(command, allowed, cwd),
+                 landing_refusal(command, allowed, cwd) if only is None else None]  # an exact shape names each file it writes
+    except Unreadable as why:
+        return decide("deny", f"sdlc fleet: {why}")
     refused = min(filter(None, found), key=lambda r: r[0] != "deny", default=None)
     if refused and refused[0] == "deny":
         return decide(*refused)
