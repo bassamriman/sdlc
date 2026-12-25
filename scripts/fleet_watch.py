@@ -30,18 +30,24 @@ OUTSIDE = "fleet-watch"  # the bus sender of what only the watcher saw: the orch
 
 
 def tell_owner(root: Path, text: str) -> None:
-    """Reach the human: a desktop notification where there is one, always the log and the orchestrator's inbox."""
+    """Reach the human and the orchestrator: log_for_owner, and the orchestrator's inbox. For a notice about the
+    orchestrator's own session use log_for_owner alone: on its bus it would wake the very session that waits."""
+    log_for_owner(root, text)
+    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, text)  # not as the orchestrator: a reader never sees its own messages
+
+
+def log_for_owner(root: Path, text: str) -> None:
+    """The log, and a desktop notification where there is one."""
     log = root / bus.ORCHESTRATOR / "stalls.log"
     log.parent.mkdir(exist_ok=True)
     with log.open("a") as f:
         f.write(f"{dt.datetime.now(dt.timezone.utc).isoformat()} {text}\n")
-    bus.send((root, bus.ORCHESTRATOR), bus.ORCHESTRATOR, text)
     if shutil.which("osascript"):
         script = f"display notification {json.dumps(text)} with title \"sdlc fleet: blocked on you\""
         try:
             subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10)
         except (OSError, subprocess.TimeoutExpired):
-            pass  # the log and the inbox already carry it
+            pass  # the log already carries it
 
 
 def stall(root: Path, name: str, row: dict) -> tuple[str, str] | None:
@@ -83,7 +89,7 @@ def stall_alarms(root: Path, listing: list[dict]) -> list[str]:
         if told.get(name) != key:
             if key.startswith("stuck:"):
                 stamps[key] = time.time()
-            tell_owner(root, text)
+            (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, text)
             sent.append(name)
     _store(path, current)
     _store(stamps_file, stamps)

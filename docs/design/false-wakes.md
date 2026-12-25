@@ -17,3 +17,16 @@ is always for a message, so it carries the second ending. The base-moved broadca
 `orchestrate` marks the orchestrator's mail read only for a real step (`--run`, not the watcher's `read=False`) whose
 `SDLC_AGENT_NAME` is `orchestrator`, which the launcher sets; every other caller lists it with `bus.pending`. `base.sha`
 is written only on a real step, so a dry run still reports the move and the next real step still broadcasts it.
+
+## Item 4: the owner's notices arrive, once
+They were sent by the orchestrator to itself, and the bus drops a reader's own messages. `tell_owner` now sends as
+`fleet-watch`. `log_for_owner` (log and desktop only) is for a notice about the orchestrator's own session, so it does not
+wake the session that waits: stall, unreachable, duplicate, fork, and its own gate refusal. A gate refusal reaches the bus
+once (from the refused agent), and the trust gate's text names the only remedy, which is the owner's.
+
+```mermaid
+flowchart LR
+  N[notice] --> O{about the orchestrator?}
+  O -->|yes| L[stalls.log and desktop]
+  O -->|no| T[stalls.log and desktop] --> B[orchestrator inbox]
+```

@@ -69,7 +69,7 @@ def ring_all(root: Path, me: str = bus.ORCHESTRATOR) -> list[str]:
 
 
 def tell_forked(root: Path, name: str) -> None:
-    from fleet_watch import tell_owner  # fleet_watch imports this module
+    from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
 
-    tell_owner(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
+    (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
                      f"Look for a live process of its session in `claude agents`.")

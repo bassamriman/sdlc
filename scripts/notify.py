@@ -66,9 +66,11 @@ def gate_blocked(gate: str, what: str) -> None:
             return
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("\n".join(told + [key]))
-        text = f"{me} is stopped at the {gate} gate (ask, nobody attached): {what[:160]}. Do it yourself, or set gates.{gate} to auto in fleet.json and run fleet.py sync."
-        notify(text)
-        fleet_watch.tell_owner(root, text)
+        remedy = (f"Do it yourself, or set gates.{gate} to auto in fleet.json and run fleet.py sync." if gate != "trust"
+                  else "Only the owner can grant trust, in their own terminal: fleet.py trust --run.")
+        text = f"{me} is stopped at the {gate} gate (ask, nobody attached): {what[:160]}. {remedy}"
+        on_the_bus = notify(text) or me == bus.ORCHESTRATOR  # sent once; the orchestrator's own refusal stays off its bus
+        (fleet_watch.log_for_owner if on_the_bus else fleet_watch.tell_owner)(root, text)
     except Exception as exc:
         print(f"sdlc: the gate refusal could not be reported ({exc})", file=sys.stderr)
 

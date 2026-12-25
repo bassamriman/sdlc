@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import fleet_delivery
+import fleet_single
 import fleet_wakes
 import notify
 from test_fleet_slices import bus, clone_dir, fleet, fleetpatch, make_root
@@ -49,7 +50,7 @@ class MergeDependencies(unittest.TestCase):
     def test_a_landed_dependency_gives_one_reason_that_is_posted_once(self) -> None:
         root = two_agents(web_needs_api=True)
         found = self.reasons(root)
-        self.assertEqual([r.key for r in found], [f"deps:{PR}"])
+        self.assertEqual(fleet_wakes.keys_of(found), [f"deps:{PR}"])
         self.assertEqual(found[0], f"your merge dependencies landed ({PR}): /sdlc:rebase, /sdlc:check, then follow the merge rule in your brief")
         with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now", return_value=False):
             for _ in range(10):
@@ -149,6 +150,65 @@ class Looking(unittest.TestCase):
     def test_the_orchestrators_own_real_step_marks_its_mail_read(self) -> None:
         root = self.step(run=True, me=bus.ORCHESTRATOR)[0]
         self.assertEqual(self.left(root), (0, "b" * 40))
+
+
+class OwnerNotices(unittest.TestCase):
+    """A notice reaches the orchestrator's bus once; one about the orchestrator's own session stays off it."""
+
+    def setUp(self) -> None:
+        self.root = make_root()
+        quiet = unittest.mock.patch.object(fleet.shutil, "which", return_value=None)  # no real desktop notification
+        quiet.start()
+        self.addCleanup(quiet.stop)
+
+    def log(self) -> str:
+        return (self.root / bus.ORCHESTRATOR / "stalls.log").read_text()
+
+    def callers(self, name: str) -> dict:
+        row = {"sessionId": "c" * 36, "id": "c" * 8, "name": f"sdlc/epic/{name}", "status": "waiting", "waitingFor": "permission"}
+
+        def stall() -> None:
+            with fleetpatch.patch("quiet_seconds", return_value=fleet.STALL_SECONDS + 1), fleetpatch.patch("active", return_value=["api"]):
+                fleet.stall_alarms(self.root, [row])
+
+        return {"waited": stall,
+                "cannot be reached": lambda: fleet_wakes.tell_unreachable(self.root, name, ["unread:1"]),
+                "more than one live session": lambda: fleet_single.tell_duplicate(self.root, name, "d" * 8, [{"sessionId": "e" * 8}], set()),
+                "forked a copy": lambda: fleet_delivery.tell_forked(self.root, name)}
+
+    def test_a_notice_about_an_agent_reaches_the_orchestrators_bus(self) -> None:
+        for said, tell in self.callers("api").items():
+            tell()
+            self.assertIn(said, bus.pending(self.root, bus.ORCHESTRATOR)[-1]["text"])
+            self.assertIn(said, self.log())
+
+    def test_a_notice_about_the_orchestrator_is_logged_and_wakes_nobody(self) -> None:
+        for said, tell in self.callers(bus.ORCHESTRATOR).items():
+            tell()
+            self.assertIn(said, self.log())
+            self.assertEqual(bus.unread_count(self.root, bus.ORCHESTRATOR), 0, said)
+
+    def refuse(self, gate: str, me: str) -> list[str]:
+        env = {"SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_NAME": me, "SDLC_AGENT_WORKSPACE": str(self.root / me)}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(notify, "wake_orchestrator"):
+            notify.gate_blocked(gate, "git push origin f")
+        return [r["text"] for r in bus.pending(self.root, bus.ORCHESTRATOR)]
+
+    def test_one_refused_action_leaves_one_message(self) -> None:
+        said = self.refuse("push", "api")
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("set gates.push to auto", said[0])
+        self.assertIn(said[0], self.log())
+
+    def test_the_orchestrators_own_refusal_is_only_logged(self) -> None:
+        self.assertEqual(self.refuse("push", bus.ORCHESTRATOR), [])
+        self.assertIn("push gate", self.log())
+
+    def test_a_trust_refusal_names_what_only_the_owner_can_do(self) -> None:
+        said = self.refuse("trust", "api")[0]
+        self.assertNotIn("to auto", said)
+        self.assertIn("Only the owner can grant trust", said)
+        self.assertIn("fleet.py trust --run", said)
 
 
 if __name__ == "__main__":
