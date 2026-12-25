@@ -3,11 +3,17 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 import unittest.mock
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import fleet_delivery
+import fleet_wakes
+import notify
 from test_fleet_slices import bus, clone_dir, fleet, fleetpatch, make_root
 
 PR = "https://github.com/o/api/pull/7"
@@ -53,6 +59,63 @@ class MergeDependencies(unittest.TestCase):
 
     def test_a_dependency_that_has_not_landed_gives_none(self) -> None:
         self.assertEqual(self.reasons(two_agents(web_needs_api=True, api="pr-open")), [])
+
+
+GO_ON = "Then continue your brief and /sdlc:save."
+QUIET = "Save only if your status changed."
+
+
+class Endings(unittest.TestCase):
+    """A wake that gives the agent nothing to report must not ask it to save again."""
+
+    def both(self, root: Path, state: str) -> tuple[list[str], list[str]]:
+        """(the resume texts, the texts posted on the bus) of one step over a running agent."""
+        running = {"running": [{"name": "api", "status": state, "cannot_land_until": []}]}
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now", return_value=False) as woke:
+            fleet.wake_waiting(root, running, run=True)
+        return [c.args[2] for c in woke.call_args_list], [r["text"] for r in bus.all_messages(root) if r["from"] == "orchestrator" and r["text"].startswith("Fleet:")]
+
+    def test_a_stopped_session_is_told_to_continue_and_save(self) -> None:
+        resumed, posted = self.both(make_root(), "in-progress")
+        self.assertTrue(resumed[0].endswith(GO_ON), resumed)
+        self.assertTrue(posted[0].endswith(GO_ON), posted)
+
+    def test_an_opened_gate_is_told_to_continue_and_save(self) -> None:
+        self.assertTrue(fleet_delivery.ending([fleet_wakes.Reason("r", "gate:push:abc")]) == GO_ON)
+
+    def test_unread_messages_ask_for_no_save(self) -> None:
+        root = make_root()
+        bus.send((root, bus.ORCHESTRATOR), "api", "hi")
+        resumed, _ = self.both(root, "pr-open")
+        self.assertTrue(resumed[0].endswith(QUIET), resumed)
+
+    def test_a_landed_branch_is_posted_with_no_extra_save(self) -> None:
+        root = make_root()
+        with fleetpatch.patch("landed", return_value=True):
+            resumed, posted = self.both(root, "pr-open")
+        self.assertTrue(resumed[0].endswith(QUIET) and posted[0].endswith(QUIET), (resumed, posted))
+
+    def test_the_wake_the_bus_sends_ends_the_same_way(self) -> None:
+        root = make_root()
+        with unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_NAME": "orchestrator"}), \
+                unittest.mock.patch.object(bus.subprocess, "Popen") as popen:
+            bus.wake_recipient("api")
+        text = popen.call_args.args[0][4]
+        self.assertTrue(text.startswith("Fleet:") and text.endswith(QUIET), text)
+
+    def test_the_orchestrator_wake_after_a_report_is_one_command(self) -> None:
+        with fleetpatch.patch("session_state", return_value="idle"), unittest.mock.patch.object(notify.subprocess, "Popen") as popen:
+            notify.wake_orchestrator(make_root())
+        self.assertIn("Fleet: an agent reported; run fleet.py orchestrate --run.", popen.call_args.args[0])
+
+    def test_a_moved_base_is_information_not_an_order(self) -> None:
+        root = make_root()
+        (root / bus.ORCHESTRATOR).mkdir()
+        (root / bus.ORCHESTRATOR / "base.sha").write_text("a" * 40)
+        with fleetpatch.patch("base_sha", return_value="b" * 40):
+            fleet.base_moved(root, fleet.load_fleet(root), run=True)
+        self.assertEqual(bus.pending(root, "api")[0]["text"],
+                         f"base main moved to {'b' * 12}. For information: act only on a rebase order addressed to you (/sdlc:rebase).")
 
 
 if __name__ == "__main__":

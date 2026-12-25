@@ -23,7 +23,7 @@ def wake_orchestrator(root: Path) -> None:
 
     if fleet.session_state(root, bus.ORCHESTRATOR) not in fleet.WAKEABLE:
         return
-    text = "Fleet: an agent reported; run fleet.py orchestrate --run, read your inbox, update context.md."
+    text = "Fleet: an agent reported; run fleet.py orchestrate --run."
     subprocess.Popen([sys.executable, str(Path(__file__).with_name("fleet.py")), "wake", bus.ORCHESTRATOR, text, "--once", "--run"],
                      cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from fleet_clean import prune
-from fleet_delivery import post
+from fleet_delivery import ending, post
 from fleet_manual import wake, wake_active, wake_unread  # noqa: F401  (fleet re-exports them)
 from fleet_disk import refusal
 from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrusted_agents  # noqa: F401  (fleet re-exports them)
@@ -99,7 +99,7 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
             reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason",
                                   f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
-        text = "Fleet orchestrator: " + "; ".join(reasons) + ". Then continue your brief and /sdlc:save."
+        text = "Fleet orchestrator: " + "; ".join(reasons) + ". " + ending(reasons)
         if run and state == "idle":
             post(root, name, reasons)
         if reasons and state in WAKEABLE and (wake_now(root, name, text, keys_of(reasons)) if run else True):
@@ -136,8 +136,8 @@ def base_moved(root: Path, fleet: dict, *, run: bool) -> str | None:
     marker.parent.mkdir(exist_ok=True)
     marker.write_text(now)
     if before is not None and run:
-        bus.send((root, bus.ORCHESTRATOR), "all", f"base {fleet.get('base', 'main')} moved to {now[:12]}: /sdlc:load (your PR may be merged), "
-                 "then /sdlc:rebase, /sdlc:check, and re-read your brief against what landed; /sdlc:save.", quiet=True)
+        bus.send((root, bus.ORCHESTRATOR), "all", f"base {fleet.get('base', 'main')} moved to {now[:12]}. "
+                 "For information: act only on a rebase order addressed to you (/sdlc:rebase).", quiet=True)
     return now
 
 

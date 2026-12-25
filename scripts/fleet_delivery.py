@@ -47,11 +47,17 @@ def log(root: Path, name: str, kind: str, result: str, why: str) -> None:
         handle.write(f"{dt.datetime.now().astimezone().isoformat()} {name} {kind} {result}: {why}\n")
 
 
+def ending(reasons: list) -> str:
+    """A stopped session and an opened gate leave work to pick up; any other wake must not make an agent save again."""
+    work = any((getattr(r, "key", None) or "").startswith(("stalled:", "gate:")) for r in reasons)
+    return "Then continue your brief and /sdlc:save." if work else "Save only if your status changed."
+
+
 def post(root: Path, name: str, reasons: list) -> None:
     """A live session hears a reason that is no message yet on its bus, once per key; the message then delivers it."""
     seen = _load(fleet_wakes.ledger_file(root, name), {})
     for reason in (r for r in reasons if r.key and not r.key.startswith("unread:") and f"posted:{r.key}" not in seen):
-        bus.send((root, bus.ORCHESTRATOR), name, f"Fleet: {reason}. Then continue your brief and /sdlc:save.")
+        bus.send((root, bus.ORCHESTRATOR), name, f"Fleet: {reason}. {ending([reason])}")
         fleet_wakes.record(root, name, [f"posted:{reason.key}"], "posted")
 
 
