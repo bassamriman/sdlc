@@ -5,7 +5,9 @@ import contextlib
 import io
 import os
 import shutil
+import subprocess
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from test_store_reap import (
@@ -184,6 +186,85 @@ class RetireDeleteClone(Hermetic):
     def test_an_empty_listing_that_succeeded_removes_as_before(self) -> None:
         root, code, _ = self.retire(listing=[])
         self.assertEqual((code, fleet.retired(root), clone_of(root, "a").exists()), (0, {"a"}, False))
+
+
+class ResetSavesFirst(Hermetic):
+    def reset(self, root: Path) -> tuple[list[str], str | None]:
+        """reset agent `a`, which has a session; returns the order of stop, backup and remove, and why it was refused."""
+        events, real, fleet_spec = [], subprocess.run, fleet.load_fleet(root)
+
+        def run(command, *args, **kwargs):
+            if command[0] == "claude":
+                events.append("remove" if command[1] == "rm" else command[1])
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if "update-ref" in command:
+                events.append("backup")
+            return real(command, *args, **kwargs)
+
+        with fleetpatch.patch("listing_or_none", return_value=[]), fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("session_id", return_value="0" * 36), \
+                fleetpatch.patch("stop_and_wait", side_effect=lambda *a: events.append("stop") or True), \
+                unittest.mock.patch.object(subprocess, "run", side_effect=run):
+            try:
+                fleet.reset_run(root, fleet_spec["agents"][0], fleet_spec)
+            except SystemExit as e:
+                return events, str(e)
+        return events, None
+
+    def working(self) -> tuple[Path, Path]:
+        root = make_fleet(names=("a",))
+        a = clone_of(root, "a")
+        save_done(a, "in-progress")
+        (a / "src.py").write_text("x = 2\n")
+        (a / "new.py").write_text("y\n")
+        return root, a
+
+    def test_a_commit_that_fails_leaves_the_files_the_state_and_the_session(self) -> None:
+        root, a = self.working()
+        folders = [next((root / ".sdlc" / "repos").iterdir()) / ".git" / "objects"]
+        folders += [p for p in folders[0].rglob("*") if p.is_dir()]
+        for folder in folders:
+            folder.chmod(0o555)
+            self.addCleanup(folder.chmod, 0o755)
+        before = git(a, "status", "--porcelain"), git(a, "branch", "--show-current")
+        events, why = self.reset(root)
+        self.assertEqual(events, ["stop"])
+        self.assertIn("nothing was reset", str(why))
+        self.assertEqual((git(a, "status", "--porcelain"), git(a, "branch", "--show-current")), before)
+        self.assertTrue((a / ".sdlc" / "context.md").is_file())
+
+    def test_the_work_is_saved_before_the_session_and_state_go(self) -> None:
+        root, a = self.working()
+        events, why = self.reset(root)
+        self.assertEqual((events, why), (["stop", "backup", "remove"], None))
+        backup = git(a, "branch", "--list", "backup/a-*", "--format=%(refname:short)")
+        self.assertEqual((git(a, "show", f"{backup}:src.py"), git(a, "show", f"{backup}:new.py")), ("x = 2", "y"))
+        self.assertEqual((git(a, "status", "--porcelain"), git(a, "branch", "--show-current")), ("", "feat-a"))
+        self.assertFalse((a / ".sdlc" / "context.md").exists() or (a / "new.py").exists())
+
+    def test_commits_the_backup_would_not_hold_refuse_the_reset(self) -> None:
+        root, a = self.working()
+        git(a, "add", "new.py")
+        git(a, "commit", "-qm", "only on feat-a")
+        git(a, "switch", "-q", "-c", "elsewhere", "HEAD~1")
+        tip = git(a, "rev-parse", "feat-a")
+        events, why = self.reset(root)
+        self.assertEqual((events, git(a, "rev-parse", "feat-a")), (["stop"], tip))
+        self.assertIn("nothing was reset", str(why))
+
+    def test_a_workspace_whose_store_is_gone_is_left_alone(self) -> None:
+        root, a = self.working()
+        lose_store(root)
+        events, why = self.reset(root)
+        self.assertEqual(events, ["stop"])
+        self.assertIn("git could not answer", str(why))
+        self.assertTrue((a / ".sdlc" / "context.md").is_file() and (a / "new.py").is_file())
+
+    def test_an_agent_with_nothing_to_keep_resets_as_before(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        self.assertEqual(self.reset(root), (["stop", "remove"], None))
+        self.assertEqual(git(clone_of(root, "a"), "branch", "--list", "backup/*"), "")
 
 
 if __name__ == "__main__":

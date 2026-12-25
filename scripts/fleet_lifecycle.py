@@ -15,7 +15,7 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import NotRemoved, clone, git_try, is_worktree, remove_workspace
+from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, remove_workspace, save_branch
 from fleet_sessions import alive, listed_sessions, listing_or_none, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
@@ -158,15 +158,16 @@ def retire(root: Path, args: list[str]) -> int:
     return 0
 
 
-def backup_work(repo: Path, name: str) -> str | None:
-    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep."""
-    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True)
-    if not unpushed(repo):
+def backup_work(repo: Path, name: str, also: str | None = None) -> str | None:
+    """Commit everything on a local backup branch, so a reset never loses work; None when there was nothing to keep.
+    NotSaved when that cannot be confirmed. Stashes are not work here: a reset keeps the clone, and they stay in it."""
+    lost = [line for line in unpushed(repo) if not line.startswith("stash@{")]
+    if not lost:
         return None
+    if lost[0].startswith("git could not answer"):
+        raise NotSaved(lost[0])
     branch = f"backup/{name}-{time.strftime('%Y%m%d-%H%M%S')}"
-    git("switch", "-c", branch)
-    git("add", "-A", "--", ".", ":(exclude).sdlc")
-    git("commit", "-q", "--no-verify", "-m", f"backup of {name} before fleet reset")
+    save_branch(repo, branch, f"backup of {name} before fleet reset", also)
     return branch
 
 
@@ -174,17 +175,21 @@ def reset_run(root: Path, agent: dict, fleet: dict) -> str | None:
     repo, name = repo_dir(root, agent), agent["name"]
     if refused := reset_refusal(root, name):
         raise SystemExit(f"{refused}; nothing was reset")
-    if sid := session_id(root, name):
-        if not stop_and_wait(root, name):  # before the tree is touched: a session still runs in it
-            raise SystemExit(f"{name}: its process did not stop; nothing was reset")
-        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
+    sid = session_id(root, name)
+    if sid and not stop_and_wait(root, name):  # before the tree is touched: a session still runs in it
+        raise SystemExit(f"{name}: its process did not stop; nothing was reset")
     if not repo.exists():
         try:
             clone(root, agent, fleet.get("base", "main"), fleet.get("workspace", "worktree"))
         except subprocess.CalledProcessError as e:
             raise SystemExit(f"{name}: could not recreate the workspace, nothing was reset: {e}")
+    try:
+        kept = backup_work(repo, name, agent["branch"])
+    except NotSaved as e:
+        raise SystemExit(f"{name}: its work could not be backed up, nothing was reset: {e}") from e
+    if sid:  # only now: the work is on the backup branch
+        subprocess.run(["claude", "rm", sid[:8]], capture_output=True)
     _store(reaped_file(root), {k: v for k, v in _load(reaped_file(root), {}).items() if k != name})
-    kept = backup_work(repo, name)
     subprocess.run(["git", "-C", str(repo), "fetch", "-q", "origin"], capture_output=True)
     subprocess.run(["git", "-C", str(repo), "switch", "-f", "-C", agent["branch"], f"origin/{fleet.get('base', 'main')}"], capture_output=True)
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
@@ -253,7 +258,7 @@ def rename(root: Path, args: list[str]) -> int:
 
 
 def reset(root: Path, args: list[str]) -> int:
-    """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch, put the clone back on a fresh branch
+    """`reset <agent> [--run]`: stop the session, keep any work on a local backup branch (no backup, no reset), put the clone back on a fresh branch
     from the base, clear its .sdlc state, and relaunch it with the same brief. Without --run, print the plan only."""
     name = known_agent(root, args)
     if name is None:

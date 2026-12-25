@@ -43,3 +43,27 @@ not stop it keeps the folder, exits 1 and does not mark the agent retired. A pla
 `prune_victims` drops a copy only when the agent's real session is in the listing it acts on, and never a running copy for
 a real one that is not running: a lookup that failed and fell back to an old cached id cannot make the real session look
 like a duplicate. A failed listing is empty and prunes nothing.
+
+## Reset saves first
+
+`reset` stops the session, backs the work up, and only then runs `claude rm` and clears `.sdlc`. `save_branch` builds the
+backup commit with a throwaway index and checks the new branch, and that the agent branch has nothing the backup lacks; any
+failure says `nothing was reset` with git's error and leaves files, HEAD, index, branches and session as they were.
+Stashes are not backed up: the clone stays, and so do they.
+
+```mermaid
+sequenceDiagram
+    participant R as reset
+    participant C as claude
+    participant G as git
+    R->>C: stop
+    R->>G: add + write-tree (throwaway index), commit-tree
+    alt git fails, or the agent branch holds more
+        R->>R: exit "nothing was reset"
+    else confirmed
+        R->>G: update-ref backup, point HEAD at it
+        R->>C: rm
+        R->>G: switch -f -C agent-branch origin/base
+        R->>R: remove .sdlc
+    end
+```

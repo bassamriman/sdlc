@@ -5,9 +5,11 @@ the main repository's local settings for every worktree, so one there would over
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from fleet_core import repo_dir
@@ -127,3 +129,41 @@ def remove_workspace(repo: Path) -> None:
         return
     if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief
         shutil.rmtree(repo)
+
+
+class NotSaved(Exception):
+    """A workspace's work could not be put on a backup branch; the message says why."""
+
+
+def save_branch(repo: Path, branch: str, message: str, also: str | None) -> None:
+    """Put HEAD and the working tree (but .sdlc) on a new local branch, then point HEAD at it. It is built with a throwaway
+    index, so a failure leaves HEAD, index and branches as they were. NotSaved also when the branch `also` has commits that
+    neither the new branch nor a remote holds."""
+
+    def ask(*args: str, index: str | None = None) -> str:
+        env = {**os.environ, "GIT_INDEX_FILE": index} if index else None
+        done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env, check=False)
+        if done.returncode != 0:
+            raise NotSaved((done.stderr.strip().splitlines() or [f"git {args[0]} failed"])[0])
+        return done.stdout.strip()
+
+    head = ask("rev-parse", "--verify", "HEAD")
+    with tempfile.TemporaryDirectory() as scratch:
+        index, mine = f"{scratch}/index", Path(ask("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        if mine.is_file():
+            shutil.copy2(mine, index)
+        ask("add", "-A", index=index)
+        ask("reset", "-q", head, "--", ".sdlc", index=index)  # .sdlc stays as HEAD has it
+        tree = ask("write-tree", index=index)
+    merging = run_git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").stdout.strip()
+    parents = ["-p", head, *(["-p", merging] if merging else [])]
+    same = tree == ask("rev-parse", f"{head}^{{tree}}") and not merging
+    commit = head if same else ask("commit-tree", tree, *parents, "-m", message)
+    if also and run_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{also}").returncode == 0 \
+            and ask("log", "--oneline", f"refs/heads/{also}", "--not", commit, "--remotes"):
+        raise NotSaved(f"{also} has commits the backup would not hold")
+    ask("update-ref", f"refs/heads/{branch}", commit, "")
+    if ask("rev-parse", "--verify", f"refs/heads/{branch}") != commit:
+        raise NotSaved(f"{branch} does not hold the backup")
+    ask("symbolic-ref", "HEAD", f"refs/heads/{branch}")
+    ask("reset", "-q")
