@@ -15,6 +15,7 @@ import drift
 import fleet_disk
 import gates
 from fleet_core import AGENT_NAME, PR_URL, _load, load_fleet, reaped_file, repo_dir
+from fleet_saved import status_of
 from fleet_state import agent_saved
 from fleet_status_waits import capped, mtime, stamp, waiting
 from fleet_waves import watcher_alive
@@ -124,12 +125,7 @@ def blocked_note(page: Page, agent: dict) -> str:
 
 def shown_status(saved: str) -> str:
     """A status line is free text: only the known words reach the page."""
-    head, _, detail = saved.partition(":")
-    if re.match(r"blocked\b", head):
-        head = "blocked"  # "blocked - why" is blocked; the why is shown apart, cleaned
-    if head not in ("not-started", "in-progress", "blocked", "pr-open", "done"):
-        return "unknown"
-    return f"{head}:{detail.strip()}" if head == "blocked" and detail.strip() in gates.ACTIONS else head
+    return status_of(saved).line()  # the why is shown apart, cleaned
 
 
 def saved_pr(page: Page, agent: dict) -> str | None:

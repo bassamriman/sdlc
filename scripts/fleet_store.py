@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import trust
 from fleet_core import repo_dir
 
 
@@ -70,6 +71,7 @@ def ensure_store(root: Path, agent: dict) -> Path:
     run_git(store, "config", "gc.pruneExpire", "never")  # reference clones borrow these objects
     if agent.get("path") and not agent.get("repo"):
         add_publish_remote(source, store)
+    trust.created(root, store)
     return store
 
 
@@ -95,10 +97,11 @@ def clone(root: Path, agent: dict, base: str, mode: str = "worktree") -> str:
     if repo.exists():
         return "exists"
     store = ensure_store(root, agent)
-    if mode != "clone" and add_worktree(store, repo, agent["branch"], base):
-        return "cloned"
-    shutil.rmtree(repo, ignore_errors=True)  # only what the failed add left: the folder did not exist above
-    reference_clone(store, repo, agent, base)
+    if mode == "clone" or not add_worktree(store, repo, agent["branch"], base):
+        shutil.rmtree(repo, ignore_errors=True)  # only what the failed add left: the folder did not exist above
+        reference_clone(store, repo, agent, base)
+    for folder in (repo, store):  # a reference clone does not share its store's trust
+        trust.created(root, folder)
     return "cloned"
 
 
