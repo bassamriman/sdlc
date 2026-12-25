@@ -193,3 +193,68 @@ def without_heredocs(command: str) -> tuple[str, list[tuple[str, str]]]:
             number = end
         number += 1
     return "\n".join(out), codes
+
+
+# the exact shapes isolate.py narrows: nothing here reads a line loosely, so anything unforeseen is not one of them
+QUOTED_WORD = r"""'[^']*'|"[^"$`\\]*\""""
+TEMP_WORD = r"""\$TMPDIR/[\w-][\w.-]*|"\$TMPDIR/[\w-][\w.-]*\""""
+TOKEN = re.compile(rf"""(?P<gap>[ \t]+)|(?P<join>&&|\|(?!\|))|(?P<quiet>2>&1|2?>/dev/null)|(?P<to>>>?)"""
+                   rf"""|(?P<word>{QUOTED_WORD}|{TEMP_WORD}|(?:~(?=/))?[\w./@%+=:,^#*?\[\]-]+)""")
+SED_COMMAND = re.compile(r"s([/|#,])(?:(?!\1)[^\\\n\[]|\\.)*\1(?:(?!\1)[^\\\n\[]|\\.)*\1[gIip0-9]*"
+                         r"|y([/|#,])(?:(?!\2)[^\\\n]|\\.)*\2(?:(?!\2)[^\\\n]|\\.)*\2|(?:\d+|\$)(?:,(?:\d+|\$))?[dp]")
+SCRIPT_INPUT = re.compile(r"""\n*(?P<line>[^\n]*?)[ \t]*<<(?P<quote>['"]?)(?P<end>\w+)(?P=quote)\n(?P<body>(?:.*\n)*?)(?P=end)\n*""")
+SCRIPT_FILE = re.compile(r"(?!-)[\w./ @+-]+\.(?:py|mjs|cjs|js|pl|rb)")
+READS_CODE = {"shell", "shell_plus", "dbshell", "console", "repl"}  # arguments under which a script runs its input
+
+
+def commands_of(line: str) -> list[tuple[list[str], list[str]]] | None:
+    """(words, redirect targets) for each command, joined by && or |; None for anything else on the line."""
+    found, pending, apart, at = [([], [])], False, True, 0
+    while at < len(line):
+        token = TOKEN.match(line, at)
+        kind = token.lastgroup if token else None
+        stuck = kind in ("word", "quiet", "to") and not apart or pending and kind not in ("gap", "word")
+        if not token or stuck or token.group().startswith(("#", "=")):  # zsh: =name is a path
+            return None
+        if kind == "join":
+            found.append(([], []))
+        elif kind == "word":
+            found[-1][pending].append(token.group())  # the words, or the redirect targets
+        pending = kind == "to" or pending and kind == "gap"
+        apart, at = kind in ("gap", "join", "to"), token.end()
+    return None if pending or any(not w for w, _ in found) else found
+
+
+def sed_scripts(args: list[str]) -> tuple[list[str], list[str]] | None:
+    """(scripts, files) of `sed -i`, in the forms macOS and GNU read alike."""
+    if args[:1] == ["-i"] and args[1:2] in (["''"], ['""']):
+        args = args[2:]
+    elif args[:2] == ["-i", "-e"] or args and re.fullmatch(r"-i\.\w+", args[0]):
+        args = args[1:]
+    else:
+        return None  # macOS takes the word after a bare -i as the backup suffix
+    scripts = []
+    while args[:1] == ["-e"] and len(args) > 1:
+        scripts, args = [*scripts, args[1]], args[2:]
+    if not scripts:
+        scripts, args = args[:1], args[1:]
+    return (scripts, args) if scripts and args and not any(unquoted(f).startswith("-") for f in args) else None
+
+
+def only_substitutes(script: str) -> bool:
+    at = 0
+    while at < len(script):
+        command = SED_COMMAND.match(script, at)
+        if not command or script[command.end():command.end() + 1] not in ("", ";"):
+            return False
+        at = command.end() + 1
+    return bool(script)
+
+
+def script_input(commands: list, fed: re.Match) -> bool:
+    """`<interpreter> <script file> <words>` alone, fed a heredoc the shell passes on unread."""
+    if len(commands) != 1 or commands[0][1] or not fed["quote"] and re.search(r"[$`\\]", fed["body"]):
+        return False
+    words = [unquoted(w) for w in commands[0][0]]
+    return (len(words) > 1 and bool(re.fullmatch(r"python[0-9.]*|node|perl|ruby", words[0])) and bool(SCRIPT_FILE.fullmatch(words[1]))
+            and not READS_CODE & set(words[2:]) and fed["end"] not in fed["body"].split("\n"))

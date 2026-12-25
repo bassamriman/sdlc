@@ -148,6 +148,67 @@ class ProtectedFromCode(Hook):
         self.assertIn("fleet.py sync", isolate.PROTECTED_ROUTE)
 
 
+class Misreads(Hook):
+    """A route in prose, a web address and a heredoc that a script reads are not writes."""
+
+    def test_a_route_or_a_web_address_is_not_a_place(self) -> None:
+        for body in ("open('a','w').write('/about/')", "open('a','w').write('see https://example.com')",
+                     "open('a','w').write('//about')", "// a comment\nopen('a','w')"):
+            self.assertIsNone(self.bash(f"python3 - <<'EOF'\n{body}\nEOF"), body)
+
+    def test_a_doubled_slash_before_a_real_folder_stays_judged(self) -> None:
+        for command in ("echo x > //etc/new", "rm -rf //etc", "rm -rf //"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+    def test_a_heredoc_fed_to_a_script_is_data(self) -> None:
+        for command in ("python3 /p/scripts/state.py context set progress - <<'EOF'\nrm -rf /etc/x\nEOF",
+                        "python3 \"/p q/scripts/bus.py\" send orchestrator <<'EOF'\nopen('/etc/x','w') > /etc/y\nEOF",
+                        "cd . && python3 tools/gen.py <<EOF\necho x > /etc/x\nEOF", "node build.mjs <<'EOF'\nrm /etc/x\nEOF"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_a_heredoc_on_any_other_line_stays_code(self) -> None:
+        body = "<<'EOF'\nopen('/etc/x','w').write('1')\nEOF"
+        for head in ("python3 -", "python3", "python3 -u x.py", "python3 -m code", "PYTHONINSPECT=1 python3 x.py", "uv run python x.py",
+                     "python3 manage.py", "python3 x.py shell", "ls && python3 x.py", "python3 x.py > out"):
+            self.assertEqual(self.bash(f"{head} {body}"), "ask", head)
+
+    def test_more_around_the_heredoc_stays_code(self) -> None:
+        for command in ("python3 x.py <<'EOF' | python3\nopen('/etc/x','w')\nEOF", "python3 x.py <<'EOF'\nopen('/etc/x','w')\nEOF\nls",
+                        "python3 x.py <<EOF\n$(rm /etc/x)\nEOF"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+
+@unittest.skipUnless(os.path.realpath(tempfile.gettempdir()).startswith("/private/var/folders/"), "the temp folder is not the user's own")
+class OwnTempFolder(Hook):
+    """A reader may redirect to a name in the user's $TMPDIR, except where it holds the fleet; this test's fleet lies inside it."""
+
+    def test_a_redirect_there_passes(self) -> None:
+        for command in ("echo hi > $TMPDIR/x", 'cat notes.md >> "$TMPDIR/x"', "ls | grep a > $TMPDIR/x 2>&1"):
+            self.assertIsNone(self.bash(command), command)
+
+    def test_the_fleet_inside_it_is_not_excused(self) -> None:
+        for command in (f"echo x > {self.home}/peer", "echo x > $TMPDIR/../x", f"echo x > $TMPDIR/{self.home.name}",
+                        f"echo x > $TMPDIR/{self.home.name.upper()}", f"TMPDIR={self.home}; echo x > $TMPDIR/peer",
+                        "rm -rf $TMPDIR/x", "python3 x.py > $TMPDIR/x"):
+            self.assertEqual(self.bash(command), "ask", command)
+
+    def test_a_fleet_root_elsewhere_in_it_is_kept_too(self) -> None:
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other, True)
+        payload = {"tool_name": "Bash", "tool_input": {"command": f"echo x > {other}/x"}, "cwd": str(self.work / "repo")}
+        out = io.StringIO()
+        env = {"SDLC_AGENT_WORKSPACE": str(self.work), "SDLC_FLEET_ROOT": other}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                redirect_stdout(out):
+            isolate.main()
+        self.assertIn('"ask"', out.getvalue())
+
+    def test_file_tools_stay_strict(self) -> None:
+        with redirect_stderr(io.StringIO()):
+            code = isolate.edit_decision({"file_path": f"{tempfile.gettempdir()}/x"}, [f"{self.work}/"], str(self.work))
+        self.assertEqual(code, 2)
+
+
 class OwnSubagents(Hook):
     def setUp(self) -> None:
         super().setUp()
