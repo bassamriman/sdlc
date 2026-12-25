@@ -169,7 +169,11 @@ def matching(handle, position: int, end: int, keep: list) -> list[str]:
     push out another's; only a line's start is searched, so no line makes a pattern slow."""
     first: dict = {}
     last: dict = collections.defaultdict(lambda: collections.deque(maxlen=KEPT_LAST))
-    while keep and position < end and (raw := handle.readline(min(65536, end - position))):
+    handle.seek(max(position - 4096, 0))
+    if position > 4096:
+        handle.readline(4096)  # to the next line's start, so a line that lies across an edge is read whole
+    position = handle.tell()
+    while keep and position < end and (raw := handle.readline(65536)):
         position += len(raw)
         line = raw[:2000].decode(errors="replace")
         for index, pattern in enumerate(keep):

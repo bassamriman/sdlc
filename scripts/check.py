@@ -411,7 +411,7 @@ def recorded_green(root) -> bool:
     if state.get("checked_hash") == st.tree_hash(str(root)):
         return True
     committed = state.get("checked_commit_tree")
-    return bool(committed) and not st.changed_paths(root) and st.git(root, "rev-parse", "--verify", "-q", "HEAD^{tree}").strip() == committed
+    return bool(committed) and not st.status_entries(Path(root))[1] and st.git(root, "rev-parse", "--verify", "-q", "HEAD^{tree}").strip() == committed
 
 
 def wait(root) -> int:

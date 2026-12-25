@@ -498,6 +498,21 @@ class ReviewFindings(Repo):
         self.assertIn("git could not read the tree", out.stdout)
         self.assertNotIn("\nGREEN", out.stdout)
 
+    def test_wait_is_not_green_when_git_cannot_say_what_changed(self) -> None:
+        self.stack()
+        self.assertEqual(self.check().returncode, 0)
+        (self.dir / "a.txt").write_text("untested\n")
+        (self.dir / ".git" / "index").write_bytes(b"not an index")
+        out = self.check("--wait")
+        self.assertEqual(out.returncode, 2, out.stdout)
+
+    def test_a_line_that_lies_across_the_cut_is_still_seen(self) -> None:
+        kept_head = 100_000 // 2 - 2600  # what clipped keeps of the start under this limit, with one pattern
+        with tempfile.TemporaryFile() as out:
+            out.write(b"a" * (kept_head - 11) + b"\nImportError: Failed to import test module: x\n" + b"b\n" * 100_000)
+            text = perf.clipped(out, out.tell(), 100_000, [check.NOT_RUN])
+        self.assertRegex(text, check.NOT_RUN)
+
     def test_a_perf_report_that_was_cut_is_not_judged(self) -> None:
         noise = "head -c 1500000 /dev/zero | tr '\\0' 'n'; echo"
         rows = f"""echo '{{"route": "/", "lcp_ms": 1000}}'; {noise}; echo '{{"route": "/slow", "lcp_ms": 9000}}'; {noise}; echo '{{"route": "/b", "lcp_ms": 1100}}'"""

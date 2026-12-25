@@ -69,6 +69,8 @@ middle that say tests never loaded, or give a findings count, are kept (per patt
 temporary file on disk is not bounded while the step runs. A perf report longer than that is cut too: with budgets set the
 step is red, and `perf.py measure` records nothing.
 
+The search of the cut middle starts and ends on whole lines, for lines up to 4 KB.
+
 `timeout_s` may name only steps of `check` or `land`.
 
 ## Entity
