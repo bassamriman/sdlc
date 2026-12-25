@@ -3,8 +3,6 @@ name: orchestrate
 description: Run an epic as its orchestrator - split a design into agents with a dependency graph, write fleet.json, launch each READY wave, exchange messages with agents over the fleet bus, keep the epic's context, and finish when every agent is done. Also to add or spin up a new agent for a new piece of work. Use inside the orchestrator session of a fleet, or from any session to start one.
 argument-hint: "[design.md or task description]"
 allowed-tools: Read, Write, Bash(python3:*), Bash(git:*), Bash(claude:*), Bash(cd:*)
-model: sonnet
-effort: low
 ---
 Scripts: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py"` and `bus.py`. Format and semantics: `${CLAUDE_PLUGIN_ROOT}/skills/fleet/references/fleet.md`.
 
@@ -14,5 +12,6 @@ Scripts: `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py"` and `bus.py`. Format
 4. **Messages**: The hook shows what agents sent you; `bus.py send <agent|all> <text>` answers; the outbox is the record. Do what each delivery line from `send` or `orchestrate` (`ring`) says: it reaches the agent without a restart. Message only what the graph cannot see (a contract detail, a changed decision, an unblock). Status is never asked over messages.
 5. **Blocked or stalled agent**: `blocked` status, or a name in `stalled` (saved in-progress, session not working; orchestrate wakes it once per step): read its `.sdlc/context.md`, decide, message it; if it needs a human, say so and stop. When the human asks to hold an agent, `fleet.py pause <agent>`; it is not woken, launched or reset until `fleet.py resume <agent>`.
 6. After every step, update `context.md` in your workspace (agents with status, open messages, next) and `<root>/resources/` for anything every agent must know: a contract that changed, a decision, an answer you gave twice. Write one fact per line, short bullets, never a running log on one line.
+7. **A pull request is ready**: run `fleet.py land <url>` in the background. Red or conflict goes to the agent in one bus message. Green: run the printed command on its own, then `land` again to settle. Exit codes and holds: `references/land.md`. For the owner's "status?", print `fleet.py status --owner`.
 
 Output per step, max 12 lines: wave table, messages received, what you sent, next. To restart an agent that went wrong, `fleet.py reset <agent> --run` when the human asks for it (no second yes; nothing is lost): it keeps all its work on a local backup branch, puts the clone on a fresh branch from the base, clears its state and relaunches it with the same brief. When an agent's status is `done` (its PR merged and `/sdlc:pr done` ran), retire it: `fleet.py retire <agent> --run` stops its session, which stays listed; add `--delete-clone` only when the human asks (it refuses while anything is unpushed). Finish when `epic_done` is true: for each id on a `Feedback:` line in the merged PRs' design docs, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/record.py" resolve <id> --by <PR url>` (already closed is fine), summarise PRs per agent, then, after the epic's wrap, `fleet.py prune --done --run` removes the finished sessions.
