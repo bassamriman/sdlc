@@ -1,7 +1,7 @@
 # sessions-not-restarted: design record
 
-A live fleet session is never restarted just to deliver a message. Evidence (rts-prototype, 2026-12-21, 05:20-05:40 UTC): the
-idle orchestrator was restarted 5 times, every base-moved broadcast restarted each idle agent, 4 resumes forked.
+A live fleet session is never restarted just to deliver a message. Evidence: in one fleet the idle orchestrator was restarted
+again and again, every base-moved broadcast restarted each idle agent, and resumes forked.
 
 ## Slice 1: when a session may be restarted
 

@@ -2,8 +2,6 @@
 name: save
 description: Snapshot the working state to .sdlc/context.md so the next session resumes in one line - status, branch, base, PR, progress by slice, decisions, references, open questions, next step. Use before ending a session, after a push or rebase, and before compaction.
 allowed-tools: Read, Write, Bash(git:*), Bash(python3:*)
-model: sonnet
-effort: low
 ---
 Only the status or PR url changed? Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" status <value> [--pr <url>]` and stop: it edits those two fields and reports them. Any one field: `state.py context set <branch|base|pr|uncommitted|next|progress|decisions|references|open-questions> <value|->`; never an ad hoc script.
 Gather: `git log --oneline -1`, `git status --porcelain`, `.sdlc/state.json` (base, pr_url, timebox), `.sdlc/plan.md`.

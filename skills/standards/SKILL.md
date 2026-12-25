@@ -3,8 +3,6 @@ name: standards
 description: Review a diff or file against the coding standard - immutability, parse-don't-validate, ADTs with pattern matching, no flag booleans, concise methods, comment discipline. Use after a slice, before commit, or on any file the user names; review runs it as a lens.
 argument-hint: "[file or range, default: working tree vs the recorded base]"
 allowed-tools: Read, Grep, Glob, Bash(git:*)
-model: sonnet
-effort: low
 ---
 Load `${CLAUDE_PLUGIN_ROOT}/skills/standards/references/rules.md` and `${CLAUDE_PLUGIN_ROOT}/skills/standards/references/<language>.md` for each language in `.sdlc/stack.json`.
 

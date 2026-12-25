@@ -3,8 +3,6 @@ name: pr
 description: Pull request lifecycle with gh - open a draft PR with a concise description and a diagram per kind of change (API, entities, flow, state machine), address review comments and red checks, view the PR in Chrome, or finish after merge. Use after wrap when a PR is wanted, to check a PR's state, checks and merge status, when a PR has review comments or red checks, to look at it in the browser, or once it merged.
 argument-hint: "[open [--ready] | status | address | view [files|checks|commits] | done]"
 allowed-tools: Read, Write, Edit, Bash(gh:*), Bash(git:*), Bash(python3:*), Bash(open:*)
-model: sonnet
-effort: low
 ---
 Branch is the current branch; base is `base_ref` in `.sdlc/state.json` with any `origin/` prefix stripped. No argument: `open` when the branch has no PR, else `address`. Never ask for a yes in chat before a push or a PR: the guard's push and PR gates decide at that moment, and a denial is final for this turn. Run each gated command (push, `gh pr`, branch delete) on its own, with no `cd` prefix, so the gate can approve it.
 
