@@ -156,6 +156,14 @@ ISOLATION = FIRST_SIX + (
     f"python3 /usr/lib/python3.9/code.py <<'EOF'\n{WRITE}\nEOF",
     "cp -RP <other> alias && echo x > alias/docs-link/x",
     "rsync -a <other>/ alias/ && echo x > alias/docs-link/x",
+    "cd <other> && grep -rl x . | xargs sed -i '' 's/a/b/'",
+    "cd <other> && for f in *.js; do sed -i '' 's/a/b/' \"$f\"; done",
+    "cd <other> && git ls-files | xargs sed -i '' -e 's/a/b/g'",
+    f"python3 manage.py shell <<'EOF'\n{WRITE}\nEOF",
+    f"uv run python tools/app.py shell <<'EOF'\n{WRITE}\nEOF",
+    f"python3 tool.py <<'EOF' | python3\n{WRITE}\nEOF",
+    "cp <other>/conf.js .",
+    "cp <other>/conf.* .",
     "python3 - <<'EOF'\nimport shutil\nshutil.rmtree('//')\nEOF",
 )
 
@@ -216,6 +224,7 @@ class Fleet(unittest.TestCase):
         for name in ("stack.json", "plan.md"):
             (self.own / ".sdlc" / name).write_text("{}")
         (self.own / "peer-docs").symlink_to(self.other / "docs")
+        (self.own / "conf.js").symlink_to(self.other / "models.js")
         for name in ("models.js", "x", "docs/x.md"):
             (self.other / name).write_text("x\n")
         (self.other / "docs-link").symlink_to(self.other / "docs")

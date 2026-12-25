@@ -203,7 +203,20 @@ def copy_destination(command: str, args: list[str], cwd: str) -> list[str] | Non
     if not safe or len(operands) < 2 or not all(safe.fullmatch(o) for o in options):
         return None
     remote = command == "rsync" and any(re.match(r"[^/]*:", shellread.unquoted(w)) for w in operands)
-    return None if remote or may_bring_more(command, args, operands[:-1], operands[-1], cwd) else operands[-1:]
+    if remote or writes_through_link(operands[:-1], operands[-1], cwd):
+        return None
+    return None if may_bring_more(command, args, operands[:-1], operands[-1], cwd) else operands[-1:]
+
+
+def writes_through_link(sources: list[str], target: str, cwd: str) -> bool:
+    """A folder destination already holds a link under a name the copy will write, so the write lands wherever it points."""
+    folder = resolve(shellread.unquoted(target), cwd)
+    if not os.path.isdir(folder):
+        return False
+    names = [shellread.unquoted(s) for s in sources]
+    if any(n.endswith(("/", "/.")) or re.search(r"[*?\[]", n) for n in names):  # which names arrive is not on the line
+        return any(entry.is_symlink() for entry in os.scandir(folder))
+    return any(os.path.islink(os.path.join(folder, os.path.basename(n))) for n in names)
 
 
 def unsure_where(word: str, cwd: str) -> bool:
@@ -320,8 +333,8 @@ def written_names(segment: str, shown: str) -> list[str]:
         return names
     words = [w for w in WORD.findall(REDIRECT.sub(" ", segment[verb.end():])) if not w.startswith("-")]
     command = verb.group(1).split()[0].strip("\"'")
-    if command == "sed" and words[:1] in (["''"], ['""']) and not re.search(r"\s(?:-\w*[ef]\S|--)", segment):
-        words = words[1:]  # macOS: the backup suffix comes first, and it is empty
+    if command == "sed" and words[:1] in (["''"], ['""']) and len(words) > 2 and all(w.lstrip("\"'").startswith(("/", "~")) for w in words[2:]):
+        words = words[1:]  # macOS: the empty backup suffix comes first; dropped only when every file is named absolutely
     if command in ("cp", "ln", "rsync", "install"):
         return names + words[-1:]
     return names + (words[1:] if command in ("sed", "perl", "chmod", "chown") else words)

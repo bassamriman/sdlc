@@ -14,6 +14,7 @@ DATA_SINK = re.compile(r"^(?:\w+=\S*\s+)*(?:cat|tee|echo|printf)\b|\s(?:-F|--fil
 CODE_SINK = re.compile(rf"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?{INTERPRETER}")  # fed to these it is code in another language
 SCRIPT_SINK = re.compile(  # an interpreter given a script file reads the heredoc as data; any flag not listed here keeps it code
     r"^(?:\w+=\S*\s+)*(?:sudo\s+|env\s+|uv\s+run\s+)?(?:(?:\S*/)?python[0-9.]*(?![\w.-])(?:\s+-[uBIOqsSv]+)*|(?:\S*/)?(?:node|perl|ruby)(?![\w.-]))\s+(?![-<>])(?!\S*(?:lib/python|site-packages))[^\s<>]+\.(?:py|mjs|cjs|js|pl|rb)(?![\w.])")
+READS_CODE = re.compile(r"manage\.py|(?<=\s)(?:shell|shell_plus|dbshell|console|repl)(?=\s|$)")  # a script that runs its input
 SUBSTITUTION = re.compile(r"\$\([^)]*\)|`[^`]*`")
 SHELL_SYNTAX = re.compile(r"[\s<>;&|()#`]")  # quoted text without any of these cannot pose as syntax, so it stays readable
 
@@ -176,7 +177,8 @@ def heredoc_opening(line: str, inspected: bool = False):
         if (comment != -1 and found.start() > comment) or any(a <= found.start() < b for a, b in spans):
             continue
         command = re.split(r"&&|\|\||;|\||\$\(", QUOTED.sub(as_word, line[:found.start()]))[-1].strip()
-        if DATA_SINK.search(command) or (SCRIPT_SINK.search(command) and not inspected and "\\" not in line):
+        script = SCRIPT_SINK.search(command) and not (inspected or "\\" in line or READS_CODE.search(command) or "|" in mask(line[found.end():]))
+        if DATA_SINK.search(command) or script:
             return found, "data"
         return (found, "code") if CODE_SINK.search(command) else None
     return None
