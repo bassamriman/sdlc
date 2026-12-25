@@ -15,6 +15,7 @@ import shellread
 
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
+TEMP_ROOTS = ("/var/folders/", "/private/var/folders/")  # where the user's own $TMPDIR lies on macOS
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
@@ -48,8 +49,10 @@ def inside(path: str, allowed: list[str], *, system_ok: bool = False) -> bool:
 
 
 def real_place(path: str) -> bool:
-    """A path worth judging: it exists, or its parent does (a file about to be created)."""
-    return os.path.exists(path) or os.path.isdir(os.path.dirname(path.rstrip("/")) or "/") and path.count("/") > 1
+    """A path worth judging: it exists, or its parent does (a file about to be created). A name straight under the root that
+    does not exist is a route or a web address in prose, not a place."""
+    parent = os.path.dirname(path.rstrip("/"))
+    return os.path.exists(path) or bool(parent.strip("/")) and os.path.isdir(parent)
 
 
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
@@ -155,12 +158,160 @@ def line_writes(command: str) -> bool:
     return any(writes_files(segment, shown) for segment, shown in shellread.segments(shellread.without_heredocs(command)[0]))
 
 
+# A line is narrowed to what it writes only when the whole of it has one of four exact shapes: one copy, one `sed -i`, a
+# heredoc fed to a script file, or readers that redirect into the temp folder. Every other line is judged in full
+PLAIN_NAME = re.compile(r"(?:~(?=/))?[\w./@%+=:,^-]+")
+GLOB = re.compile(r"(?!.*(?:^|/)\.[^/]*[*?\[])[\w./@%+=:,^-]*/[\w./@%+=:,^*?\[\]-]*")  # under a folder, never matching hidden files
+CONTROL_FOLDERS = {".git", ".claude", ".sdlc"}
+CONTROL = re.compile(r"\.claude|\.git(?![\w-])|\.sdlc|settings(?:\.local)?\.json|sdlc\.check\.json", re.IGNORECASE)
+LIBRARY = re.compile(r"lib/python|site-packages|/manage\.py$", re.IGNORECASE)
+HARMLESS = {"ls", "cat", "head", "tail", "grep", "wc", "echo", "pwd", "true"}  # none changes a variable, a folder or a file
+SAFE_OPTIONS = {  # options of a copy that take no value, write nothing else and leave every source as it is
+    "cp": re.compile(r"-[afinprRvLPHXc]+"),
+    "rsync": re.compile(r"-[avzrhnqculptgoDP]+|--(?:delete|verbose|archive|recursive|dry-run)"),
+    "install": re.compile(r"-[Ccpv]+"),
+}
+
+
+def straight(name: str, base: str) -> str | None:
+    """The absolute path `name` means from `base`, only when it climbs nowhere and passes through no link."""
+    path = os.path.join(base, os.path.expanduser(name))
+    landed = os.path.normpath(path)
+    return landed if ".." not in path.split("/") and os.path.realpath(path) == landed else None
+
+
+def plain_target(word: str, folder: str) -> str | None:
+    name = shellread.unquoted(word)
+    path = straight(name, folder) if PLAIN_NAME.fullmatch(name) else None
+    return path if path and (os.path.exists(path) or os.path.isdir(os.path.dirname(path))) else None
+
+
+def risky_tree(folder: str, limit: int = 2000) -> bool:
+    """A link or a control folder at or below this one; a tree too large to look through counts as holding one."""
+    seen = 0
+    for base, folders, files in os.walk(folder):
+        seen += len(folders) + len(files)
+        names = folders + files
+        if seen > limit or CONTROL_FOLDERS & {n.lower() for n in names} or any(os.path.islink(os.path.join(base, n)) for n in names):
+            return True
+    return False
+
+
+def lands_elsewhere(sources: list[str], folder: str, *, recursive: bool) -> bool:
+    """A copy into this existing folder could write through a link, or over a clone's own control files."""
+    if recursive:
+        return risky_tree(folder)
+    if any(re.search(r"[*?\[]", s) for s in sources):  # which names arrive is not on the line
+        return any(entry.is_symlink() for entry in os.scandir(folder))
+    return any(os.path.islink(os.path.join(folder, os.path.basename(shellread.unquoted(s).rstrip("/")))) for s in sources)
+
+
+def brings_link(source: str, folder: str) -> bool:
+    path = os.path.join(folder, os.path.expanduser(shellread.unquoted(source)))
+    return os.path.islink(path.rstrip("/")) or os.path.isdir(path) and risky_tree(path)
+
+
+def writes_through_own_link(options: list[str], sources: list[str], folder: str) -> bool:
+    """One copy of several sources can create a link from one and write the next through it."""
+    if not any(o.startswith("--") or re.search("[aPRr]", o) for o in options):
+        return False
+    return any(re.search(r"[*?\[]", s) for s in sources) or len(sources) > 1 and any(brings_link(s, folder) for s in sources)
+
+
+def copy_targets(words: list[str], folder: str) -> list[str] | None:
+    safe = SAFE_OPTIONS[words[0]]
+    options = [w for w in words[1:] if w.startswith("-")]
+    operands = [w for w in words[1:] if not w.startswith("-")]
+    names = [shellread.unquoted(w) for w in operands]
+    if len(operands) < 2 or not all(safe.fullmatch(o) for o in options) or any(n.startswith("-") for n in names):
+        return None
+    if any(words[0] == "rsync" and re.match(r"[^/]*:", n) or re.search(r"[*?\[]", w) and not GLOB.fullmatch(w) for n, w in zip(names, operands)):
+        return None  # a remote host, or a pattern that could bring an option or a hidden file
+    target = plain_target(operands[-1], folder)
+    if writes_through_own_link(options + ["--rsync"] * (words[0] == "rsync"), operands[:-1], folder):
+        return None
+    recursive = words[0] == "rsync" or any(re.search("[aRr]", o) for o in options)
+    if not target or os.path.isdir(target) and lands_elsewhere(operands[:-1], target, recursive=recursive):
+        return None
+    inside = [os.path.join(target, os.path.basename(n)) for n in names[:-1]] if os.path.isdir(target) else []
+    return [target, *(p.rstrip("/") for p in inside)]
+
+
+def edit_targets(words: list[str], folder: str) -> list[str] | None:
+    read = shellread.sed_scripts(words[1:])
+    if not read or not all(shellread.only_substitutes(shellread.unquoted(s)) for s in read[0]):
+        return None
+    targets = [plain_target(f, folder) for f in read[1]]
+    return targets if all(targets) else None
+
+
+def into_temp(commands: list) -> bool:
+    """Readers whose only redirects go to a plain name in the user's own temp folder, outside the fleet."""
+    value = os.environ.get("TMPDIR", "")
+    temp = os.path.join(os.path.realpath(value), "") if value else ""
+    if not temp.startswith(TEMP_ROOTS) or temp in TEMP_ROOTS:
+        return False
+    targets = [t for words, found in commands for t in found]
+    if not targets or any(words[0] not in HARMLESS for words, _ in commands):
+        return False
+    paths = [temp + t.strip('"')[len("$TMPDIR/"):] for t in targets if re.fullmatch(shellread.TEMP_WORD, t)]
+    return len(paths) == len(targets) and all(os.path.realpath(p) == p and not in_fleet(p) for p in paths)
+
+
+def in_fleet(path: str) -> bool:
+    """Case ignored: the macOS disk ignores it."""
+    folders = (os.path.dirname(os.path.realpath(os.environ["SDLC_AGENT_WORKSPACE"])), os.environ.get("SDLC_FLEET_ROOT"))
+    held = os.path.join(path, "").lower()
+    return any(held.startswith(os.path.join(os.path.realpath(f), "").lower()) for f in folders if f)
+
+
+def after_cd(line: str, commands: list, cwd: str) -> tuple[str, list] | None:
+    """(folder the rest runs in, the rest): one leading `cd <plain existing folder> &&` is followed."""
+    words, targets = commands[0]
+    if words[0] != "cd":
+        return os.path.realpath(cwd), commands
+    if len(words) != 2 or targets or len(commands) < 2 or not re.match(r"[ \t]*cd[ \t]+[\w./@+,][\w./@+,-]*[ \t]*&&", line):
+        return None
+    folder = straight(words[1], os.path.realpath(cwd))
+    return (folder, commands[1:]) if folder and os.path.isdir(folder) else None
+
+
+def in_library(script: str, folder: str) -> bool:
+    """An installed module can run its input as code, however its path is spelled."""
+    path = os.path.join(folder, shellread.unquoted(script))
+    return any(LIBRARY.search(p) for p in (os.path.normpath(path), os.path.realpath(path)))  # as spelled, and past links
+
+
+def narrowed(command: str, cwd: str) -> list[str] | None:
+    """What a line of one of the four shapes writes; None for every other line."""
+    if any(c.isspace() and c not in " \t\n" for c in command) or os.environ.get("CDPATH"):
+        return None
+    fed = shellread.SCRIPT_INPUT.fullmatch(command)
+    line = fed["line"] if fed else command.strip("\n")
+    commands = shellread.commands_of(line)
+    moved = after_cd(line, commands, cwd) if commands else None
+    if not moved:
+        return None
+    folder, commands = moved
+    if fed:
+        return [] if shellread.script_input(commands, fed) and not in_library(commands[0][0][1], folder) else None
+    if into_temp(commands):
+        return []
+    (words, _), followers = commands[0], commands[1:]
+    if any(targets for _, targets in commands) or CONTROL.search(folder) or any(CONTROL.search(w) for w in words):
+        return None
+    if words[0] in SAFE_OPTIONS and len(followers) < 2 and all(f[0][0] in HARMLESS for f in followers):
+        return copy_targets(words, folder)
+    return edit_targets(words, folder) if words[0] == "sed" and not followers else None
+
+
 def write_targets(command: str, cwd: str) -> list[str]:
     """Every path the command writes, simple command by simple command, following `cd` so relative targets resolve where they land."""
     line, codes = shellread.without_heredocs(command)
     targets = [t for inner in shellread.substitutions(line) for t in write_targets(inner, cwd)]
     for _, body in codes:
-        targets += segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
+        written = segment_paths(body, cwd) if shellread.WRITE_SIGN.search(body) else []
+        targets += [p for p in written if p.strip("/") or re.search(r"""["']//+["']""", body)]  # bare // is a comment there
     for segment, shown, here in walk(line, cwd):
         targets += command_targets(segment, shown, here)
         if here != cwd and writes_files(segment, shown):
@@ -262,7 +413,8 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
         return decide("deny", "sdlc fleet: only the owner trusts folders; ask them to run fleet.py trust --run from their own shell")
     if any(writes_protected(code, folder) for code, folder in code_bodies(command, cwd)):
         return decide("deny", f"sdlc fleet: code writes a protected file (.claude settings, .claude.json or .git/); {PROTECTED_ROUTE}")
-    written = write_targets(command, cwd) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(command) else [])
+    only = narrowed(command, cwd)
+    written = (write_targets(command, cwd) if only is None else only) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(command) else [])
     targets = [t for t in written if "$" in t or real_place(t)]
     protected = next((t for t in targets if "$" not in t and PROTECTED.search(os.path.realpath(t))), None)
     if protected:
