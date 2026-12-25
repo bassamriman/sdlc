@@ -256,5 +256,28 @@ class WholeOutput(Repo):
         self.assertEqual(state.tree_hash(str(self.dir)), before)
 
 
+class EarlyWarning(Repo):
+    LINE = "nothing under docs/design/ did"
+
+    def test_source_without_a_design_change_is_warned_first_and_last(self) -> None:
+        (self.dir / "a.py").write_text("x = 1\n")
+        for command, code in (("true", 0), ("false", 1)):
+            self.stack(check=["test"], commands={"test": command})
+            out = self.check()
+            lines = out.stdout.splitlines()
+            self.assertEqual((out.returncode, out.stdout.count(self.LINE)), (code, 2), out.stdout)
+            self.assertIn(self.LINE, lines[0])
+            self.assertIn(self.LINE, lines[-1])
+
+    def test_no_warning_with_a_design_change_no_source_or_the_gate_off(self) -> None:
+        self.stack(check=["test"], commands={"test": "true"})
+        self.assertNotIn(self.LINE, self.check().stdout)
+        (self.dir / "a.py").write_text("x = 1\n")
+        self.assertNotIn(self.LINE, self.check(SDLC_GATES="record=off").stdout)
+        (self.dir / "docs" / "design").mkdir(parents=True)
+        (self.dir / "docs" / "design" / "a.md").write_text("# a\n")
+        self.assertNotIn(self.LINE, self.check().stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

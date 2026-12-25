@@ -67,6 +67,11 @@ Each run logs one `check` row, red ones included: `steps` (with `perf` when its 
 A step that is not `pass` (perf too) writes all it printed to `.sdlc/check/<step>.log` (`/` in a name becomes `-`)
 and prints the path under its last 12 lines. `.sdlc` is outside the recorded tree.
 
+## The commit's need, said early
+
+With `gates.record` on, a changed source file (`guard.SOURCE_EXT`) and no change under `docs/design/` prints one
+warning before the first step and again after the last line. The verdict and exit code do not change.
+
 ## Pitfalls
 
 | Hazard | Where | State |

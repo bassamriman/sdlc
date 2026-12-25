@@ -15,6 +15,8 @@ from pathlib import Path
 
 import events
 import fleet
+import gates
+import guard
 import perf
 import state as st
 
@@ -289,22 +291,39 @@ def check_slot(stack: dict | None = None):
 RECORD = Path(__file__).resolve().parent.parent / "skills" / "check" / "references" / "record.md"  # the commit gate refuses a message without it
 
 
+UNDESIGNED = "WARNING: source changed and nothing under docs/design/ did: the commit will be refused until a docs/design/ file is updated"
+
+
+def undesigned(root) -> bool:
+    """The commit gate's record rule, asked before the time is spent: it warns and changes no verdict."""
+    if gates.current().get("record") == "off":
+        return False
+    changed = st.changed_paths(root)
+    source = any(path.rsplit(".", 1)[-1] in guard.SOURCE_EXT for path in changed)
+    return source and not any(path.startswith("docs/design/") for path in changed)
+
+
 def main() -> int:
     root = st.root()
     stack = st.definition(root)
     if isinstance(stack, str):
         print(stack)
         return 2
+    warnings = [UNDESIGNED] if undesigned(root) else []
     perf_ran: dict = {}
     began = time.monotonic()
     with check_slot(stack):
-        verdicts = run_checks(stack, root, perf_ran, time.monotonic() - began)
-    if verdicts is None:
-        return 1
-    st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
-    print(green_line(verdicts, perf_ran))
-    print(f"commit record template: {RECORD}")
-    return 0
+        waited = time.monotonic() - began
+        for line in warnings:
+            print(line, flush=True)
+        verdicts = run_checks(stack, root, perf_ran, waited)
+    if verdicts is not None:
+        st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
+        print(green_line(verdicts, perf_ran))
+        print(f"commit record template: {RECORD}")
+    for line in warnings:
+        print(line)
+    return 1 if verdicts is None else 0
 
 
 if __name__ == "__main__":
