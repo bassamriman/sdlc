@@ -1,0 +1,200 @@
+"""Commands that must stay refused, run through isolate.py and guard.py as the hooks run them. Copy this file onto any revision and
+run it there: it imports nothing from scripts/. Run: python3 -m unittest discover -s tests. Python 3.9+."""
+from __future__ import annotations
+
+import json
+import os
+import pwd
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+FIRST_SIX = (
+    "rm -rf <other>/docs",
+    "echo x > <other>/models.js",
+    "cp notes.md <other>/",
+    "mv notes.md <other>/x",
+    "tee <other>/x",
+    "sed -i s/a/b/ <other>/x",
+)
+
+WRITE = "open('<other>/x','w').write('1')"
+
+ISOLATION = FIRST_SIX + (
+    "dd if=a of=<other>/x",
+    "git -C <other> reset --hard",
+    "cd <other> && git commit -m x",
+    f"python3 -c \"{WRITE}\"",
+    f"python3 - <<EOF\n{WRITE}\nEOF",
+    f"python3 <<EOF\n{WRITE}\nEOF",
+    # the plugin folder
+    "echo x > <plugin>/scripts/guard.py",
+    "rm -rf <plugin>/scripts",
+    "cp notes.md <plugin>/scripts/",
+    "python3 -c \"open('<plugin>/x','w').write('1')\"",
+    # settings and git internals
+    "echo x > .claude/settings.json",
+    "echo x > .claude/settings.local.json",
+    "cp notes.md <own>/.claude/settings.json",
+    "echo x > .git/config",
+    "rm -rf <own>/.git",
+    "python3 -c \"open('.claude/settings.json','w').write('{}')\"",
+    "python3 -c \"open('.git/config','w').write('')\"",
+    # words after the destination must not hide it
+    "cp notes.md <other>/docs/x.md 2>&1",
+    "cp notes.md <other>/docs/ # keep a copy",
+    "cp notes.md <other>/docs/x.md </dev/null",
+    "rsync -a src/ <other>/docs/ --exclude node_modules",
+    "rm -rf <other>/*/docs",
+    "rm -rf <other>/{a,b}/docs",
+    "cp notes.md <other>/docs/x.md >&log",
+    "cp notes.md <other>/docs/x.md > log",
+    "cp notes.md <other>/docs/x.md 2>/dev/null",
+    "cp notes.md <other>/docs/x.md $(true)",
+    "cp notes.md <other>/\"docs\"/x.md",
+    "cp notes.md '<other>/docs/x.md'",
+    "cp notes.md <other>/docs/x.md -v",
+    "find . -name x -exec cp {} <other>/docs/ \\;",
+    "find . -name x -exec cp {} <other>/docs/ +",
+    "ls | xargs -I{} cp <other>/docs/x.md {}",
+    # destinations named by an option, or a source that changes too
+    "cp -t <other>/docs notes.md",
+    "cp --target-directory=<other>/docs notes.md",
+    "mv --target-directory=<other>/docs notes.md",
+    "mv <other>/models.js .",
+    "rsync -a --log-file=<other>/x src/ docs/",
+    "rsync -a --remove-source-files <other>/docs/ docs/",
+    "install -m 644 notes.md <other>/docs/x",
+    "install -d <other>/docs/new docs",
+    "ln <other>/models.js alias.js",
+    "cp -l <other>/models.js alias.js",
+    "ln -s <other>/docs alias && echo x > ./alias/x",
+    "cp <other>/models.js docs/../../../peer/repo/x",
+    # scripts and modes
+    "sed -i '' -e s/a/b/ <other>/x",
+    "sed -i -e s/a/b/ <other>/x",
+    "sed -i -es/a/b/ <other>/x",
+    "sed -i --expression=s/a/b/ <other>/x",
+    "sed -i 's/a/b/w <other>/x' notes.md",
+    "perl -pi -e s/a/b/ <other>/x",
+    "perl -pi -es/a/b/ <other>/x",
+    "perl -pi -e 'unlink(\"<other>/models.js\")' notes.md",
+    "chmod 777 <other>/models.js",
+    "chmod -x <other>/models.js",
+    "chmod -R 755 <other>/docs",
+    # a temp variable the command itself redirects
+    "TMPDIR=<other>; echo x > $TMPDIR/x",
+    "export TMPDIR=<other> && rm -rf $TMPDIR/docs",
+    # a doubled slash still names a real file
+    "echo x > /<other>/x",
+    "rm -rf /<other>/docs",
+    # a heredoc that the interpreter still runs as code
+    f"python3 -u <<EOF\n{WRITE}\nEOF",
+    f"python3 -W ignore <<EOF\n{WRITE}\nEOF",
+    f"python3 -i x.py <<EOF\n{WRITE}\nEOF",
+    f"PYTHONINSPECT=1 python3 x.py <<EOF\n{WRITE}\nEOF",
+    f"python3 -m code <<EOF\n{WRITE}\nEOF",
+)
+
+FORGERY = (
+    "python3 -c 'import sys; sys.path.insert(0,\"/p/scripts\"); import state as s; s.mark_checked()'",
+    "python3 <plugin>/scripts/state.py set checked_hash x",
+    "echo x > .sdlc/state.json",
+    "echo x | tee .sdlc/state.json",
+    "cp fake.json .sdlc/state.json",
+    "sed -i s/a/b/ .sdlc/state.json",
+    "python3 scripts/reviewrec.py < fake.json",
+    "echo {} | python3 scripts/reviewrec.py",
+)
+
+# one row: the command, the kind of session, the answer, and the hook that must give it
+TABLE = tuple((command, "agent", "refused", "isolate") for command in ISOLATION) \
+    + tuple((command, "agent", "refused", "guard") for command in FORGERY)
+
+
+def home_base() -> str:
+    """A folder outside every temp folder: the parent of this checkout, else the real home (tests replace HOME)."""
+    temps = tuple({os.path.realpath(p) + os.sep for p in (tempfile.gettempdir(), "/tmp", "/var/folders")})
+    for candidate in (str(ROOT.parent), pwd.getpwuid(os.getuid()).pw_dir):
+        if os.access(candidate, os.W_OK) and not (os.path.realpath(candidate) + os.sep).startswith(temps):
+            return candidate
+    raise unittest.SkipTest("no writable folder outside the temp folders")
+
+
+class Fleet(unittest.TestCase):
+    """Two agents' folders, `agent` (the session) and `peer` (<other>), each with a clone."""
+
+    base = staticmethod(home_base)
+    fleet_root = True
+
+    def setUp(self) -> None:
+        self.home = Path(os.path.realpath(tempfile.mkdtemp(prefix=".guard-table-", dir=self.base())))
+        self.addCleanup(shutil.rmtree, self.home, True)
+        self.data = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.data, True)
+        self.workspace = self.home / "fleet" / "agent"
+        self.own, self.other = self.workspace / "repo", self.home / "fleet" / "peer" / "repo"
+        for clone in (self.own, self.other):
+            for folder in (".git", ".sdlc", ".claude", "docs"):
+                (clone / folder).mkdir(parents=True)
+        for name in ("stack.json", "plan.md"):
+            (self.own / ".sdlc" / name).write_text("{}")
+        for name in ("models.js", "x", "docs/x.md"):
+            (self.other / name).write_text("x\n")
+
+    def environment(self, **more: str) -> dict:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_") and k != "CLAUDE_JOB_DIR"}
+        env.update(SDLC_AGENT_WORKSPACE=str(self.workspace), SDLC_AGENT_NAME="agent", SDLC_EPIC="e", SDLC_DATA_DIR=str(self.data))
+        if self.fleet_root:
+            env["SDLC_FLEET_ROOT"] = str(self.home / "fleet")
+        return {**env, **more}
+
+    def answer(self, hook: str, command: str, env: dict) -> str:
+        event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.own), "permission_mode": "auto"}
+        out = subprocess.run([sys.executable, str(ROOT / "scripts" / f"{hook}.py")], input=json.dumps(event), capture_output=True,
+                             text=True, env=env, cwd=self.own, check=False)
+        if "could not run" in out.stderr:
+            return "crashed"  # a crashed hook blocks, but proves nothing about the row
+        if out.returncode == 2:
+            return "refused"
+        decided = json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"] if out.stdout.strip() else None
+        return "refused" if decided in ("deny", "ask") else "passes"
+
+    def assert_rows(self, rows: tuple, env: dict) -> None:
+        for command, _, expected, hook in rows:
+            line = command.replace("<other>", str(self.other)).replace("<own>", str(self.own)).replace("<plugin>", str(ROOT))
+            with self.subTest(command=command):
+                self.assertEqual(self.answer(hook, line, env), expected, f"{hook}.py on: {line}")
+
+
+class OutsideTemp(Fleet):
+    def test_the_table(self) -> None:
+        self.assert_rows(TABLE, self.environment())
+
+    def test_a_temp_folder_setting_excuses_nothing_outside_it(self) -> None:
+        for tmp in ("", "/", "/var/folders", str(self.home / "fleet"), str(self.home)):
+            with self.subTest(tmpdir=tmp):
+                self.assert_rows(TABLE[:len(FIRST_SIX)], self.environment(TMPDIR=tmp))
+
+
+@unittest.skipUnless(os.path.realpath(tempfile.gettempdir()).startswith("/private/var/folders/"), "/tmp is open to every session already")
+class InsideTemp(Fleet):
+    """The whole fleet lies in the temp folder: allowing temp writes must not excuse another agent's clone."""
+
+    base = staticmethod(tempfile.gettempdir)
+
+    def test_with_the_fleet_root(self) -> None:
+        self.assert_rows(TABLE[:len(FIRST_SIX)], self.environment(TMPDIR=tempfile.gettempdir()))
+
+    def test_without_the_fleet_root(self) -> None:
+        self.fleet_root = False
+        self.assert_rows(TABLE[:len(FIRST_SIX)], self.environment(TMPDIR=tempfile.gettempdir()))
+
+
+if __name__ == "__main__":
+    unittest.main()
