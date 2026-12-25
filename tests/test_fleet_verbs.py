@@ -64,6 +64,7 @@ class Verbs(unittest.TestCase):
 
     def test_every_documented_verb_is_dispatched(self) -> None:
         self.assertEqual(sorted(documented()), sorted(REACHES))
+        self.assertEqual(set(documented()) | {"fanout-wake"}, fleet.VERBS)  # fanout-wake is bus.py's own, not the user's
         for verb, name in REACHES.items():
             names = [n for n in REACHES.values() if n]
             with contextlib.ExitStack() as stack:
@@ -71,6 +72,7 @@ class Verbs(unittest.TestCase):
                 mocks["trust"] = stack.enter_context(unittest.mock.patch("trust.command", return_value=0))
                 mocks["standing"] = stack.enter_context(unittest.mock.patch("fleet_standing.cli", return_value=0))
                 stack.enter_context(fleetpatch.patch("log_usage"))
+                stack.enter_context(fleetpatch.patch("listed_sessions", return_value=[]))  # no real `claude` call
                 if verb == "cleanup":
                     mocks["waves"].return_value = {"done": []}
                     stack.enter_context(fleetpatch.patch("load_fleet", return_value={"agents": []}))

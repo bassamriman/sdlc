@@ -319,6 +319,127 @@ class Settle(Land):
         self.assertNotIn("tree_matches", self.verdict())
 
 
+class FailsClosed(Land):
+    def worktree(self) -> Path:
+        return self.root / "orchestrator" / "land" / "app"
+
+    def green(self, number: int = 1, **files) -> None:
+        self.pull(number, {f"new{number}.txt": "x\n", **files})
+        code, out = self.land(number)
+        self.assertEqual(code, 0, out)
+
+    def test_a_pull_request_into_another_branch_than_the_fleets_base_is_not_judged(self) -> None:
+        self.pull(1, {"new.txt": "x\n"}, baseRefName="side")
+        git(self.work, "push", "-q", str(self.origin), "pr1:side")
+        code, out = self.land()
+        self.assertEqual((code, self.verdict()), (2, None), out)
+        self.assertIn("main", out)
+
+    def test_a_pull_request_retargeted_during_the_run_gets_no_verdict(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        calls = []
+
+        def moving(repo, *args: str) -> str:
+            calls.append(args)
+            return json.dumps({**self.prs[url_of(1)], "baseRefName": "main" if len(calls) == 1 else "side"})
+
+        self.gh = moving
+        code, out = self.land()
+        self.assertEqual((code, self.verdict()), (2, None), out)
+
+    def test_a_test_file_turned_into_a_link_is_held(self) -> None:
+        git(self.work, "switch", "-q", "-C", "pr1", "main")
+        (self.work / "tests" / "test_a.py").unlink()
+        (self.work / "tests" / "test_a.py").symlink_to("../value")
+        head = self.commit({}, "link")
+        git(self.work, "push", "-q", "-f", str(self.origin), "pr1:refs/pull/1/head")
+        self.prs[url_of(1)] = {"number": 1, "headRefOid": head, "baseRefName": "main", "isDraft": False, "state": "OPEN", "mergeCommit": None}
+        self.assertEqual(self.land()[0], 3)
+
+    def test_files_an_earlier_pull_request_tracked_under_a_dependency_folder_are_gone(self) -> None:
+        self.green(1, **{"node_modules/planted": "x\n"})
+        self.green(2)
+        self.assertFalse((self.worktree() / "node_modules" / "planted").exists())
+
+    def test_a_worktree_left_locked_or_without_its_store_recovers(self) -> None:
+        self.green(1)
+        gitdir = Path(git(self.worktree(), "rev-parse", "--absolute-git-dir"))
+        (gitdir / "index.lock").touch()
+        self.green(2)
+        (self.worktree() / ".git").write_text(f"gitdir: {self.tmp / 'gone'}\n")
+        self.green(3)
+
+    def test_a_link_where_the_base_is_noted_is_replaced_not_followed(self) -> None:
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        git(self.work, "switch", "-q", "-C", "pr1", "main")
+        (self.work / ".sdlc").symlink_to(outside)
+        head = self.commit({}, "link")
+        git(self.work, "push", "-q", "-f", str(self.origin), "pr1:refs/pull/1/head")
+        self.prs[url_of(1)] = {"number": 1, "headRefOid": head, "baseRefName": "main", "isDraft": False, "state": "OPEN", "mergeCommit": None}
+        self.land()
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_hook_planted_in_the_store_does_not_run(self) -> None:
+        self.green(1)
+        fired = self.tmp / "fired"
+        hooks = Path(git(self.worktree(), "rev-parse", "--path-format=absolute", "--git-common-dir")) / "hooks"
+        hooks.mkdir(exist_ok=True)
+        for name in ("post-checkout", "post-index-change"):
+            (hooks / name).write_text(f"#!/bin/sh\ntouch '{fired}'\n")
+            (hooks / name).chmod(0o755)
+        self.green(2)
+        self.assertFalse(fired.exists())
+
+    def test_a_red_perf_gate_is_red(self) -> None:
+        self.main({"sdlc.check.json": json.dumps({**self.definition, "commands": {**self.definition["commands"], "perf": "false"}})})
+        self.pull(1, {"page.tsx": "export const x = 1\n"})
+        code, out = self.land()
+        self.assertEqual((code, self.verdict()["green"]), (1, False), out)
+        self.assertNotIn("gh pr merge", out)
+
+    def test_a_fetch_that_hangs_exits_2(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        real = subprocess.run
+
+        def slow(command, *args, **kwargs):
+            if "fetch" in command and "--no-tags" in command:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return real(command, *args, **kwargs)
+
+        with unittest.mock.patch("subprocess.run", slow):
+            code, out = self.land()
+        self.assertEqual((code, self.verdict()), (2, None), out)
+
+    def test_a_closed_pull_request_loses_its_green(self) -> None:
+        self.green(1)
+        self.prs[url_of(1)]["state"] = "CLOSED"
+        self.assertEqual(self.land()[0], 2)
+        self.assertFalse(self.verdict()["green"])
+
+    def test_a_run_that_ends_before_it_starts_revokes_too(self) -> None:
+        self.green(1)
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({"name": "epic", "agents": []}))
+        self.assertEqual(self.land()[0], 2)
+        self.assertFalse(self.verdict()["green"])
+
+    def test_the_url_is_read_whatever_its_case(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        with fleetpatch.patch("gh_out", self.gh), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(fleet_land.land(self.root, ["https://github.com/O/App/pull/1"]), 0)
+        self.assertEqual(self.verdict()["url"], url_of(1))
+
+    def test_settling_a_red_verdict_on_the_same_tree_says_it_was_not_green(self) -> None:
+        self.pull(1, {"value": "2\n"})
+        self.assertEqual(self.land()[0], 1)
+        git(self.work, "merge", "-q", "--no-ff", "pr1", "-m", "merge")
+        git(self.work, "push", "-q", str(self.origin), "main:main")
+        self.prs[url_of(1)].update(state="MERGED", mergeCommit={"oid": git(self.work, "rev-parse", "HEAD")})
+        code, out = self.land()
+        self.assertEqual(code, 0, out)
+        self.assertIn("but the verdict was not green", out)
+
+
 class NoDefinition(Land):
     definition = None
 

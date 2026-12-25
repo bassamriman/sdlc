@@ -113,4 +113,12 @@ the owner had set higher. `skills/orchestrate/references/land.md` holds the exit
 | The PR's tree holds a link where the base commit is noted | `land_tree.note_base` | fixed, inferred |
 | An older green verdict outlives a failed run | `fleet_land.current` revokes | fixed, verified |
 | Steps run as the same OS user, so hostile code can rewrite verdicts or the store, or leave a process behind | `fleet_land.run_steps` | deferred: needs a sandbox |
+| A PR into a side branch brings its own definition, is judged green, then is retargeted | `fleet_land.run`, `fleet_land.unmoved` | fixed, verified |
+| A retarget after the run | GitHub pins only the head | deferred: settle reports it |
+| A hung or prompting fetch holds the repository's lock | `land_tree.git` | fixed, verified |
+| A killed run, or a lost store, leaves the worktree unusable | `land_tree.reuse` | fixed, verified |
+| A file one PR tracked under a dependency folder reaches the next | `land_tree.forget_tracked` | fixed, verified |
+| Installed dependencies can be older than the merged lockfile | `land_tree.clean` | deferred: land does not install |
+| `fleet_store.ensure_store` fetches with hooks on and no deadline, so a planted `reference-transaction` hook runs | `fleet_land.run` | deferred: not this branch's file |
+| A runner or config file can weaken a step with no hold | `land_holds.holds` | deferred: more holds are the owner's decision |
 | A hung step holds the slot and the lock | `check.run_one` has no limit | deferred: honest-checks adds it |

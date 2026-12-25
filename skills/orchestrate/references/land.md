@@ -19,8 +19,8 @@ check slot and `land` for ever.
 | 3 | Held (with the steps' verdict), or the base has no `sdlc.check.json`. | The owner merges it, or adds the definition. Tell them why. |
 
 ## A held pull request is the owner's
-It is a draft, changes `sdlc.check.json`, or deletes or renames a test file. The steps ran all the same: report their verdict with
-the reason. Do not merge it yourself.
+It is a draft, changes `sdlc.check.json`, or deletes, renames or replaces a test file. The steps ran all the same: report their
+verdict with the reason. Do not merge it yourself. Only a PR into the fleet's `base` is judged; any other gets exit 2.
 
 ## Dependencies
 Install them once in `<root>/orchestrator/land/<repo>` (for example `npm ci` there) after the first run says a step could not start.
@@ -30,5 +30,9 @@ Install again when a lockfile changes.
 ## What land does not stop
 - A `gh pr merge` typed inside a script file, or a merge made on GitHub, still goes through. Only a branch rule on GitHub closes that.
 - Nothing requires a green verdict before a merge.
+- A PR can weaken what a step runs without touching `sdlc.check.json`: a script, a Makefile, a lint or test config. Read its diff
+  of those. Test files are those in a `test`, `tests` or `__tests__` folder, or named `test_*`, `*_test.*`, `*.test.*`, `*.spec.*`.
+- A PR that changes a lockfile is tested against what is installed, until you install again.
+- A PR can be retargeted on GitHub after its verdict; settling then says the base moved.
 - The steps run the PR's own code with your user's permissions. It could change files outside its tree, verdicts included.
   Read a PR from an author you do not trust before running `land` on it.

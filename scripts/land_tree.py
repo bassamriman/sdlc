@@ -3,6 +3,8 @@ definition, and hold that tree in one reused worktree."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
+import os
 import re
 import shutil
 import subprocess
@@ -16,6 +18,7 @@ from land_holds import Change
 
 REMOTE = re.compile(r"(?:git@github\.com:|(?:https|ssh)://(?:[\w.-]+@)?github\.com/)([\w.-]+/[\w.-]+?)(?:\.git)?/?")
 KEPT = ("node_modules", ".venv", "venv")  # installed once in the land worktree; the pack's own folders are added to these
+GIT_TIMEOUT_S = 600
 
 
 class Stop(Exception):
@@ -27,8 +30,14 @@ class Stop(Exception):
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    """No hook runs: an earlier pull request's code ran beside this store and must not run again as the orchestrator."""
-    return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True, check=False)
+    """No hook runs: an earlier pull request's code ran beside this store and must not run again as the orchestrator. Nothing
+    asks for a password, and nothing waits for ever: the repository's lock is held meanwhile."""
+    quiet = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_SSH_COMMAND": f"{os.environ.get('GIT_SSH_COMMAND', 'ssh')} -oBatchMode=yes"}
+    try:
+        return subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", *args], capture_output=True, text=True,
+                              check=False, env=quiet, stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise Stop(2, f"git {args[0]} took more than {GIT_TIMEOUT_S} seconds in {repo}: run it again") from None
 
 
 def must(repo: Path, *args: str) -> str:
@@ -120,16 +129,63 @@ def definition_of(store: Path, base: str, name: str) -> tuple[dict, list[str]]:
     return stack, steps
 
 
+@contextlib.contextmanager
+def one_at_a_time(folder: Path):
+    """Two runs never share the worktree."""
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with folder.with_name(folder.name + ".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def scrubbed():
+    """The steps run the PR's own code: it gets none of the orchestrator's identity and a telemetry folder of its own."""
+    saved = {k: v for k, v in os.environ.items() if k.startswith("SDLC_")}
+    data = tempfile.mkdtemp(prefix="sdlc-land-")
+    try:
+        for key in saved:
+            del os.environ[key]
+        os.environ["SDLC_DATA_DIR"] = data
+        yield
+    finally:
+        for key in [k for k in os.environ if k.startswith("SDLC_")]:
+            del os.environ[key]
+        os.environ.update(saved)
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def forget_tracked(tree: Path) -> None:
+    """The last run's tracked files go first: one under a kept dependency folder would otherwise outlive its pull request."""
+    top = tree.resolve()
+    for name in git(tree, "ls-tree", "-r", "-z", "--name-only", "HEAD").stdout.split("\0"):
+        target = tree / name
+        if name and (target.is_symlink() or target.is_file()) and target.parent.resolve().is_relative_to(top):
+            target.unlink()
+
+
+def drop_foreign(store: Path, tree: Path) -> None:
+    """A worktree whose store is gone, or of another repository of the same name, is not reused."""
+    if not (tree / ".git").is_file():
+        return
+    common = git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    if not common:
+        shutil.rmtree(tree)
+    elif Path(common).resolve() != (store / ".git").resolve():
+        fleet_store.remove_workspace(tree)
+
+
 def reuse(store: Path, tree: Path, commit: str) -> None:
-    """The one worktree of this repository, reset to the commit."""
-    git(store, "worktree", "prune")
-    common = git(tree, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip() if (tree / ".git").is_file() else ""
-    if common and Path(common).resolve() != (store / ".git").resolve():
-        fleet_store.remove_workspace(tree)  # another repository of the same name
+    """The one worktree of this repository, reset to the commit, whatever state the last run left it in."""
+    drop_foreign(store, tree)
     if not (tree / ".git").is_file():
         shutil.rmtree(tree, ignore_errors=True)
+        git(store, "worktree", "prune")  # after the removal, so the store forgets a folder it still listed
         must(store, "worktree", "add", "-q", "--detach", str(tree), commit)
-    Path(must(tree, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink(missing_ok=True)  # a step may have rewritten it
+    gitdir = Path(must(tree, "rev-parse", "--absolute-git-dir"))
+    forget_tracked(tree)
+    for name in ("index", "index.lock", "HEAD.lock"):  # a killed run leaves a lock, and a step may have rewritten the index
+        (gitdir / name).unlink(missing_ok=True)
     must(tree, "reset", "-q", "--hard", commit)
 
 

@@ -186,12 +186,17 @@ def epic_name(args: list[str]) -> str | None:
     return next((a for a in args if not a.startswith("--")), None)
 
 
+def usage(cmd: str) -> int:
+    """Every verb, on standard error for a word that is none of them."""
+    out = sys.stdout if cmd in ("-h", "--help") else sys.stderr
+    print(f"usage: fleet.py {(__doc__ or '').split('CLI:', 1)[-1].strip()}", file=out)
+    return 0 if out is sys.stdout else 2
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
     if cmd not in VERBS:
-        out = sys.stdout if cmd in ("-h", "--help") else sys.stderr
-        print(f"usage: fleet.py {__doc__.split('CLI:', 1)[1].strip()}" if __doc__ else f"verbs: {' '.join(sorted(VERBS))}", file=out)
-        return 0 if out is sys.stdout else 2
+        return usage(cmd)
     if cmd == "init":
         if not args or args[0] in ("-h", "--help") or args[0].startswith("--"):
             print("usage: fleet.py init <fleet.json> [--root <dir>]")

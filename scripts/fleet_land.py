@@ -5,13 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fcntl
 import io
 import json
 import os
 import re
-import shutil
-import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -33,7 +30,9 @@ from land_tree import (
     merged_tree,
     must,
     note_base,
+    one_at_a_time,
     reuse,
+    scrubbed,
     source_slug,
 )
 
@@ -101,32 +100,6 @@ def ask(root: Path, url: str) -> dict:
     except (ValueError, TypeError):
         raise Stop(2, f"gh gave no answer for {url} (offline, not signed in, or a gh too old for a field of {FIELDS})") from None
     return found
-
-
-@contextlib.contextmanager
-def one_at_a_time(folder: Path):
-    """Two runs never share the worktree."""
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    with folder.with_name(folder.name + ".lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
-
-
-@contextlib.contextmanager
-def scrubbed():
-    """The steps run the PR's own code: it gets none of the orchestrator's identity and a telemetry folder of its own."""
-    saved = {k: v for k, v in os.environ.items() if k.startswith("SDLC_")}
-    data = tempfile.mkdtemp(prefix="sdlc-land-")
-    try:
-        for key in saved:
-            del os.environ[key]
-        os.environ["SDLC_DATA_DIR"] = data
-        yield
-    finally:
-        for key in [k for k in os.environ if k.startswith("SDLC_")]:
-            del os.environ[key]
-        os.environ.update(saved)
-        shutil.rmtree(data, ignore_errors=True)
 
 
 def timed(name: str, stack: dict, tree: Path) -> dict:
@@ -212,14 +185,24 @@ def tried(job: Job, merge: Merge, tree: str) -> dict:
     return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=tested)
 
 
+def unmoved(job: Job, before: dict) -> dict:
+    """gh again after the steps: a PR retargeted or pushed to meanwhile was not the one tested."""
+    now = ask(job.root, job.url)
+    changed = [field for field in ("baseRefName", "headRefOid", "state") if now[field] != before[field]]
+    if changed:
+        raise Stop(2, f"{job.url} changed during the run ({', '.join(changed)}): run land again")
+    return now
+
+
 def judge(job: Job, merge: Merge) -> int:
     if merge.head != merge.pr["headRefOid"]:
         raise Stop(2, f"the fetched head {merge.head[:12]} is not what gh reports ({merge.pr['headRefOid'][:12]}): the branch moved, run it again")
     tree, conflicts = merged_tree(merge.store, merge.base, merge.head)
     if tree is None:
         return conflicted(job, merge, conflicts)
-    verdict = tried(job, merge, tree)
-    verdict["holds"] = holds(changes_of(merge.store, merge.base, merge.head), draft=merge.pr["isDraft"])
+    found = tried(job, merge, tree)
+    draft = unmoved(job, merge.pr)["isDraft"]
+    verdict = {**found, "holds": holds(changes_of(merge.store, merge.base, merge.head), draft=draft)}
     keep(job, verdict)
     return report(job, verdict)
 
@@ -268,17 +251,25 @@ def run(job: Job) -> int:
         pr = current(job)
         if pr["state"] == "MERGED":
             return settle(job, pr)
+        base = load_fleet(job.root).get("base", "main")
+        if pr["baseRefName"] != base:  # its definition would judge it, and GitHub lets a PR be retargeted after
+            raise Stop(2, f"{job.url} targets {pr['baseRefName']}, not the fleet's base {base}: land judges only a merge into {base}")
         store = fleet_store.ensure_store(job.root, job.agent)
         with fetched(store, github_remote(store, job.slug), pr) as shas:
             return judge(job, Merge(store, pr, *shas))
 
 
 def job_of(root: Path, found: re.Match) -> Job:
-    url, slug, number = found[0], f"{found[1]}/{found[2]}".lower(), int(found[3])
-    agent = next((a for a in load_fleet(root)["agents"] if source_slug(a) == slug), None)
-    if not agent:
-        raise Stop(2, f"no agent in fleet.json works on github.com/{slug}: land checks only the fleet's own repositories")
-    return Job(root, url, slug, number, agent, land_dir(root) / f"{found[2]}-{number}.json")
+    slug, number = f"{found[1]}/{found[2]}".lower(), int(found[3])
+    path = land_dir(root) / f"{found[2].lower()}-{number}.json"
+    try:
+        agent = next((a for a in load_fleet(root)["agents"] if source_slug(a) == slug), None)
+        if not agent:
+            raise Stop(2, f"no agent in fleet.json works on github.com/{slug}: land checks only the fleet's own repositories")
+    except BaseException:  # nothing was asked yet, so nothing older stays green
+        revoke(path)
+        raise
+    return Job(root, f"https://github.com/{slug}/pull/{number}", slug, number, agent, path)
 
 
 def land(root: Path, args: list[str]) -> int:
