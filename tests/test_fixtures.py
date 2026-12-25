@@ -8,9 +8,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+# isort: off
+import test_0hermetic  # noqa: F401  (a lone run of this module gets the scratch HOME)
 import fixtures
+from test_store_worktree import REPORTS, clone_of, make_fleet  # first: it puts scripts/ on the path
+
 import fleet_store
-from test_store_worktree import REPORTS, clone_of, make_fleet
+# isort: on
 
 
 def git(repo: Path, *args: str) -> str:

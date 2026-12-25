@@ -132,7 +132,7 @@ class PerfTimeoutTests(PerfRepo):
         return int((self.dir / ".sdlc" / "child").read_text())
 
     def test_the_timeout_kills_the_commands_children(self) -> None:
-        out, seconds = self.timed(2, self.LINGER + "; wait")
+        out, seconds = self.timed(5, self.LINGER + "; wait")
         self.assertIn("timed out", out.stdout)
         self.assertLess(seconds, 45, "the check did not wait for the child to end by itself")
         self.assertTrue(gone(self.child()), "the child outlived the timeout")

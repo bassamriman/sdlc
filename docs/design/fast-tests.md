@@ -44,7 +44,8 @@ row from a fixture build.
   runs on any revision by itself). Every row is still a real hook process with its own input and environment, and every
   answer is asserted as before. Used in the guard table, the push refusals, the gate contracts and the no-allow list.
 - Two tests slept 6 s and 9 s to see that a child of a timed step was gone. They now wait for the process itself to leave
-  the table, with a child that would live 90 s, and also assert that the check did not wait for it.
+  the table, with a child that would live 90 s, and also assert that the check did not wait for it. The killed-child test
+  gives the shell 5 s to write the pid, so a starved machine does not turn it red.
 
 ## Hooks in one process: not done
 
