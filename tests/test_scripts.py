@@ -13,6 +13,7 @@ import textwrap
 import unittest
 
 import test_0hermetic  # noqa: F401
+import fixtures
 import fleetpatch  # noqa: E402
 import unittest.mock
 from pathlib import Path
@@ -39,15 +40,19 @@ RECORDED = "Assumptions: none. Pitfalls: none. Design: docs/design/x.md"
 COMMIT = f'git commit -m "x" -m "{RECORDED}"'
 
 
+def build_repo(folder: Path) -> None:
+    git = lambda *a: subprocess.run(["git", *a], cwd=folder, check=True, capture_output=True)
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "t@t.t")
+    git("config", "user.name", "t")
+    (folder / "a.txt").write_text("a\n")
+    git("add", "."), git("commit", "-qm", "init")
+
+
 class Repo(unittest.TestCase):
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
-        git = lambda *a: subprocess.run(["git", *a], cwd=self.dir, check=True, capture_output=True)
-        git("init", "-q", "-b", "main")
-        git("config", "user.email", "t@t.t")
-        git("config", "user.name", "t")
-        (self.dir / "a.txt").write_text("a\n")
-        git("add", "."), git("commit", "-qm", "init")
+        fixtures.copy_of("scripts.repo", build_repo, self.dir)
         (self.dir / ".sdlc").mkdir()
         self.stack({"test": "echo ok"}, ["test"])
         (self.dir / "docs" / "design").mkdir(parents=True)

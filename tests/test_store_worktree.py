@@ -9,9 +9,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import fixtures
 import fleetpatch  # noqa: F401  (puts scripts/ on sys.path)
 
 import fleet  # noqa: E402
+import fleet_store
 import state  # noqa: E402
 
 
@@ -23,9 +25,8 @@ def git(repo, *args: str) -> str:
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
-def make_fleet(names=("a", "b"), **extra) -> Path:
+def build_fleet(base: Path, names: tuple, extra: dict) -> dict:
     """A real origin repo with one commit on main, and an initialised fleet of agents on it."""
-    base = Path(tempfile.mkdtemp()).resolve()
     origin = base / "app"
     origin.mkdir()
     git(origin, "init", "-q", "-b", "main")
@@ -38,7 +39,31 @@ def make_fleet(names=("a", "b"), **extra) -> Path:
     spec = {"name": "epic", "base": "main", "limits": {"free_gb": 0},
             "agents": [{"name": n, "repo": str(origin), "branch": f"feat-{n}"} for n in names], **extra}
     (root / "fleet.json").write_text(json.dumps(spec))
-    REPORTS[root] = fleet.init(root / "fleet.json")
+    return fleet.init(root / "fleet.json")
+
+
+def store_name(base: Path) -> str:
+    """The folder of the store every agent of the fleet under `base` shares: a hash of the source's path."""
+    return fleet_store.store_dir(base / "fleet", {"repo": str(base / "app")}).name
+
+
+def make_fleet(names=("a", "b"), **extra) -> Path:
+    """A private fleet on its own origin. The plain shapes are built once and copied; a call that names anything init
+    may act on beyond them (deps, limits) builds its own, so what a test patches around the call still applies."""
+    base = Path(tempfile.mkdtemp()).resolve()
+    root = base / "fleet"
+    if set(extra) - {"workspace", "gates"}:
+        REPORTS[root] = build_fleet(base, names, extra)
+        return root
+    key = f"fleet {names} {json.dumps(extra, sort_keys=True)}"
+    source, report = fixtures.copy_of(key, lambda folder: build_fleet(folder, names, extra), base)
+    text = json.dumps(report, default=str).replace(str(source), str(base))
+    old, new, repos = store_name(source), store_name(base), root / ".sdlc" / "repos"
+    if (repos / old).exists():
+        (repos / old).rename(repos / new)
+        fixtures.repoint(base, old, new)
+        text = text.replace(old, new)
+    REPORTS[root] = json.loads(text)
     return root
 
 

@@ -23,6 +23,14 @@ STUBS.mkdir()
 (STUBS / "claude").write_text("#!/bin/sh\nexit 1\n")
 (STUBS / "claude").chmod(0o755)
 os.environ["PATH"] = f"{STUBS}{os.pathsep}{os.environ.get('PATH', '')}"
+# speed only. No test is about background maintenance, and a commit otherwise starts one more process
+os.environ.update({"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "maintenance.auto", "GIT_CONFIG_VALUE_0": "false",
+                   "GIT_CONFIG_KEY_1": "gc.auto", "GIT_CONFIG_VALUE_1": "0"})
+# on macOS /usr/bin/git is a launcher that looks the real git up on every call, which doubles each git command
+if shutil.which("git") == "/usr/bin/git" and Path("/usr/bin/xcrun").exists():
+    found = subprocess.run(["/usr/bin/xcrun", "-f", "git"], capture_output=True, text=True, check=False).stdout.strip()
+    if found and Path(found).exists():
+        (STUBS / "git").symlink_to(found)
 
 
 class Hermetic(unittest.TestCase):

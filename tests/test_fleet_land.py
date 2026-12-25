@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import fixtures
 import fleet_land
 import fleetpatch
 import land_tree
@@ -31,6 +32,19 @@ def url_of(number: int = 1) -> str:
 def git(repo, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
                           check=True, capture_output=True, text=True).stdout.strip()
+
+
+def build_origin(folder: Path, files: dict) -> None:
+    """The bare repository GitHub would hold, and the work clone that has pushed `files` to its main."""
+    origin, work = folder / "origin.git", folder / "work"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    for name, text in files.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "base", "--allow-empty")
+    git(work, "push", "-q", str(origin), "main:main")
 
 
 class Land(unittest.TestCase):
@@ -51,15 +65,13 @@ class Land(unittest.TestCase):
         self.addCleanup(patched.stop)
         (self.tmp / "data").mkdir()
         (self.tmp / "data" / "telemetry.on").touch()
-        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
-        subprocess.run(["git", "init", "-q", "-b", "main", str(self.work)], check=True)
         fleet = {"name": "epic", "base": "main", "agents": [{"name": "a", "repo": GITHUB, "branch": "feat"}]}
         (self.root / ".sdlc" / "fleet.json").write_text(json.dumps(fleet))
         self.prs: dict = {}
         files = {"value": "1\n", "expected": "1\n", "tests/test_a.py": "a = 1\n"}
         if self.definition is not None:
             files["sdlc.check.json"] = json.dumps(self.definition)
-        self.main(files)
+        fixtures.copy_of(f"land {json.dumps(files)}", lambda folder: build_origin(folder, files), self.tmp)
 
     def commit(self, files: dict, message: str) -> str:
         for name, text in files.items():
