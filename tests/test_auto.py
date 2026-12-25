@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import allow
 import fleet_core  # noqa: E402
 import fleet_waves  # noqa: E402
 import gates  # noqa: E402
@@ -202,6 +204,18 @@ class Allow(Fleet):
             event = {"cwd": str(self.root / "orchestrator"), "tool_name": "Bash", "tool_input": {"command": command}}
             out = self.script("guard.py", stdin=event, env=env).stdout
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out else "", expected, command)
+
+    def test_the_orchestrators_merge_of_the_tested_head_is_one_merge(self) -> None:
+        (self.root / "orchestrator").mkdir()
+        sha, url = "0123456789abcdef0123456789abcdef01234567", "https://github.com/o/api/pull/3"
+        with unittest.mock.patch.dict(os.environ, self.env("orchestrator"), clear=True):
+            for flag in (f"--match-head-commit {sha}", f"--match-head-commit={sha}"):
+                self.assertEqual(allow.actions(f"gh pr merge {url} --merge {flag}", str(self.root / "orchestrator")), ["merge"], flag)
+            for bad in (f"{url} --merge --match-head-commit abc123", f"{url} --merge --match-head-commit={sha[:39]}g",
+                        f"{url} --merge --match-head-commit", f"{url} --merge --match-head-commit=", f"{url} --merge --match-head-commit {url}",
+                        f"{url} https://github.com/o/api/pull/4 --merge --match-head-commit {sha}", f"--merge --match-head-commit {sha}",
+                        f"{url} --merge --match-head-commit {sha} --admin", f"{url} --merge --match-head-commit {sha} {sha}"):
+                self.assertIsNone(allow.actions(f"gh pr merge {bad}", str(self.root / "orchestrator")), bad)
 
     def test_no_allow_outside_a_fleet_or_while_the_gate_asks(self) -> None:
         alone = {**HERMETIC, "SDLC_DATA_DIR": str(self.tmp / "data"), "SDLC_GATES": "push=auto"}
