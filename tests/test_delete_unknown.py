@@ -1,6 +1,9 @@
 """A deletion that does not know keeps, and says why. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
+import contextlib
+import io
+import os
 import shutil
 import unittest
 from pathlib import Path
@@ -79,6 +82,48 @@ class StashIsWork(Hermetic):
         (a / "src.py").write_text("changed")
         git(a, "stash")
         self.assertEqual((fleet.unpushed(a, "main"), fleet.unpushed(b, "main")), ([], []))
+
+
+def lock(root: Path, name: str) -> None:
+    """git refuses to remove a locked worktree, even with one --force."""
+    git(next((root / ".sdlc" / "repos").iterdir()), "worktree", "lock", str(clone_of(root, name)))
+
+
+class NeverFallsBackToDeleting(Hermetic):
+    def reaped_with(self, root: Path) -> dict:
+        Path(os.environ["SDLC_DATA_DIR"], "telemetry.on").write_text("")
+        with no_sessions():
+            report = fleet_reap.reap(root, run=True, finished=False)
+        self.assertTrue(clone_of(root, "a").exists())
+        self.assertEqual(([r["agent"] for r in report["kept"]], report["removed"], report["freed_bytes"]), (["a"], [], 0))
+        self.assertNotIn("a", fleet._load(fleet_reap.reaped_file(root), {}))
+        rows = Path(os.environ["SDLC_DATA_DIR"], "usage.jsonl")
+        self.assertNotIn("freed", rows.read_text() if rows.is_file() else "")
+        return report
+
+    def test_a_refused_removal_is_reported_kept_and_nothing_records_it_as_cleaned(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        lock(root, "a")
+        self.assertIn("git refused", self.reaped_with(root)["kept"][0]["why"])
+
+    def test_a_store_that_cannot_be_found_keeps_the_folder(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        lose_store(root)
+        with fleetpatch.patch("unpushed", return_value=[]):  # the store went after the work was checked
+            self.assertIn("its store cannot be found", self.reaped_with(root)["kept"][0]["why"])
+
+    def test_retire_keeps_the_folder_says_why_and_does_not_mark_the_agent_retired(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        lock(root, "a")
+        out = io.StringIO()
+        with no_sessions(), fleetpatch.patch("session_id", return_value=None), contextlib.redirect_stdout(out):
+            code = fleet.retire(root, ["a", "--delete-clone", "--run"])
+        self.assertEqual((code, fleet.retired(root)), (1, set()))
+        self.assertIn("git refused", out.getvalue())
+        self.assertTrue(clone_of(root, "a").exists())
 
 
 if __name__ == "__main__":

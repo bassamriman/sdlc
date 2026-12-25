@@ -108,12 +108,21 @@ def trust_folder(repo: Path) -> Path:
     return Path(common).parent if common else repo
 
 
+class NotRemoved(Exception):
+    """A workspace that was left as it is; the message says why."""
+
+
 def remove_workspace(repo: Path) -> None:
-    """Remove an agent's workspace folder; a worktree is unregistered from its store first, and its branch stays there."""
+    """Remove an agent's workspace folder; a worktree is removed by its store, and its branch stays there. A worktree whose
+    store cannot be found or whose removal git refuses raises NotRemoved: nothing else ever deletes its tree."""
     if is_worktree(repo):
-        store = trust_folder(repo)
-        run_git(store, "worktree", "remove", "--force", str(repo))
-        shutil.rmtree(repo, ignore_errors=True)
+        answered, common, error = git_try(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        if not answered or not common:
+            raise NotRemoved(f"its store cannot be found: {error}")
+        store = Path(common).parent
+        done = run_git(store, "worktree", "remove", "--force", str(repo))  # no time limit: a cut removal leaves half a tree
+        if done.returncode != 0:
+            raise NotRemoved(f"git refused to remove the worktree: {(done.stderr.strip().splitlines() or ['no reason'])[0]}")
         run_git(store, "worktree", "prune")
         return
     if repo.exists():  # only the workspace itself: its parent holds the agent's outbox and brief

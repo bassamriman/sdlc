@@ -15,7 +15,7 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import clone, git_try, is_worktree, remove_workspace
+from fleet_store import NotRemoved, clone, git_try, is_worktree, remove_workspace
 from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
@@ -112,8 +112,9 @@ def keep_reasons(root: Path, agent: dict) -> list[str]:
     return reasons
 
 
-def retire_run(root: Path, plan: dict) -> None:
-    """End the session's process; the session itself stays listed (only `prune --done` removes it)."""
+def retire_run(root: Path, plan: dict) -> str | None:
+    """End the session's process; the session itself stays listed (only `prune --done` removes it). Why the folder was kept
+    and the agent not marked retired, else None."""
     if plan["session"] and os.environ.get("SDLC_AGENT_NAME") == plan["agent"]:
         later = f"sleep 20; claude stop {plan['session']}"  # retiring itself: let this turn end first
         subprocess.Popen(["sh", "-c", later], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -121,12 +122,16 @@ def retire_run(root: Path, plan: dict) -> None:
         stop_and_wait(root, plan["agent"])
     if plan["clone"] != "kept":
         folder = Path(plan["clone"]).parent
-        remove_workspace(Path(plan["clone"]))
+        try:
+            remove_workspace(Path(plan["clone"]))
+        except NotRemoved as e:
+            return str(e)
         if folder.is_dir() and {p.name for p in folder.iterdir()} <= {"BRIEF.md"}:  # an outbox or notes stay
             shutil.rmtree(folder)
     elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later
         clean_clone(repo_dir(root, next(a for a in load_fleet(root)["agents"] if a["name"] == plan["agent"])), plan["clean"], run=True)
     _store(retired_file(root), sorted(retired(root) | {plan["agent"]}))
+    return None
 
 
 def retire(root: Path, args: list[str]) -> int:
@@ -142,8 +147,9 @@ def retire(root: Path, args: list[str]) -> int:
         print(f"{name} is not retired: {'; '.join(reasons)}. Pass --force to retire it anyway.")
         return 2
     plan = retire_plan(root, agent, args)
-    if "--run" in args:
-        retire_run(root, plan)
+    if "--run" in args and (why := retire_run(root, plan)):
+        print(json.dumps({"not_retired": {**plan, "clone": "kept", "freed_bytes": 0, "freed": human(0), "kept_because": why}}, indent=2))
+        return 1
     print(json.dumps({("retired" if "--run" in args else "would_retire"): plan}, indent=2))
     return 0
 

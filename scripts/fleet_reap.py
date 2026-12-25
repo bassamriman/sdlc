@@ -18,7 +18,7 @@ from fleet_disk import allocated, log_freed, log_usage, shared_copies
 from fleet_lifecycle import unpushed
 from fleet_migrate import carry
 from fleet_sessions import listed_sessions, row_of, session_id, session_state
-from fleet_store import is_worktree, remove_workspace, run_git
+from fleet_store import NotRemoved, is_worktree, remove_workspace, run_git
 from fleet_waves import pr_merged
 
 
@@ -61,8 +61,8 @@ def remove(root: Path, agent: dict) -> None:
     archive = root / ".sdlc" / "archive" / name
     shutil.copytree(repo / ".sdlc", archive, dirs_exist_ok=True)
     carry(repo, archive / "ignored", skip={*CLEAN_DEFAULT, ".venv", ".sdlc", ".claude"})  # env files and the like
-    _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": pr}})
     remove_workspace(repo)
+    _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": pr}})  # only what really went is cleaned
 
 
 def drop_shared(root: Path, *, finished: bool, run: bool) -> int:
@@ -89,7 +89,11 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
             continue
         size = workspace_bytes(repo_dir(root, agent))
         if act:
-            remove(root, agent)
+            try:
+                remove(root, agent)
+            except NotRemoved as e:
+                kept.append({"agent": agent["name"], "why": str(e)})
+                continue
             log_freed(root, agent["name"], size, "worktree")
         removed.append({"agent": agent["name"], "freed_bytes": size})
         freed += size
