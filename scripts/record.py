@@ -144,20 +144,24 @@ def outcome(event: dict) -> bool | None:
 
 
 TYPED_SKILL = re.compile(r"(?:<command-name>|^)/(sdlc:[\w-]+)(?:</command-name>)?\s*(.*)", re.S)
-AUTOMATED = ("Fleet:", "Fleet orchestrator:", "Fleet hourly tick", "Fleet tick", "Merge check", "You are fleet agent ", "You are the orchestrator of epic ")  # wake, launch and scheduled-tick prompts written by the fleet, not by a human
+# prompts that open this way were written by a machine; only what matches none of them is the owner's
+AUTOMATED = {
+    "Fleet:": "fleet", "Fleet orchestrator:": "fleet", "You are fleet agent ": "fleet", "You are the orchestrator of epic ": "fleet",
+    "Fleet tick": "schedule", "Fleet hourly tick": "schedule", "Merge check": "schedule", "Scheduled ": "schedule",
+    "[Cross-session ": "notice", "orchestrator to ": "peer", "You were restarted": "peer",
+}
 
 
 def from_prompt(base: dict, prompt: str) -> dict | None:
-    """A typed /sdlc:<verb> counts as a skill use by the human; a prompt the fleet sent is an intent `by: fleet`; everything else is the human's."""
+    """A typed /sdlc:<verb> counts as a skill use by the human; a prompt a machine sent is an intent `by` its origin; everything else is the human's."""
     typed = TYPED_SKILL.search(prompt)
     if typed:
         args = re.sub(r"</?command-[a-z]+>", " ", typed.group(2)).strip()
         return {**base, "kind": "skill", "by": "human", "skill": typed.group(1), "args": args[:ARGS_MAX], "ok": True}
     if not prompt or prompt.startswith("<"):
         return None
-    if prompt.startswith(AUTOMATED):
-        return {**base, "kind": "intent", "by": "fleet", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
-    return {**base, "kind": "intent", "by": "human", "text": prompt.replace("\n", " ")[:INTENT_MAX]}
+    origin = next((by for prefix, by in AUTOMATED.items() if prompt.startswith(prefix)), "human")
+    return {**base, "kind": "intent", "by": origin, "text": prompt.replace("\n", " ")[:INTENT_MAX]}
 
 
 def from_event(event: dict) -> dict | None:
