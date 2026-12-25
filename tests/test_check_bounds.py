@@ -9,6 +9,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -315,6 +316,55 @@ class Land(Repo):
         (self.dir / "sdlc.check.json").unlink()
         self.stack(check=["lint"], commands={"lint": "true"})
         self.assertNotIn(self.NO_TEST, self.check().stdout, "only a tracked definition is named")
+
+
+class ReviewFindings(Fleet):
+    def test_a_hangup_ends_the_running_step_too(self) -> None:
+        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        proc, child = self.start(), self.dir / ".sdlc" / "child"
+        until = time.monotonic() + 20
+        while not (child.exists() and child.read_text().strip()) and time.monotonic() < until:
+            time.sleep(0.05)
+        pid = int(child.read_text())
+        proc.send_signal(signal.SIGHUP)
+        proc.wait(timeout=20)
+        self.assertTrue(gone(pid))
+
+    def test_a_check_interrupted_in_the_perf_step_is_not_logged_green(self) -> None:
+        def stop(*_args, **_kwargs):
+            raise KeyboardInterrupt
+
+        stack = {"check": ["lint"], "commands": {"lint": "true"}}
+        with unittest.mock.patch.object(check.perf, "gate", stop), unittest.mock.patch.object(check.events, "check") as row, \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            check.run_checks(stack, self.dir, {})
+        self.assertFalse(row.call_args[0][1]["green"])
+
+    def test_without_ps_a_start_time_is_unknown_and_the_check_goes_on(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"PATH": str(self.data)}):
+            self.assertEqual(check.started_at(os.getpid()), "")
+
+    def test_no_group_is_ended_unless_every_guard_passes(self) -> None:
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        good = {"pid": dead.pid, "pgid": 4242, "pgid_started": "then"}
+        for holder, killed in ((good, 1), ({**good, "pid": os.getpid()}, 0), ({**good, "pgid": os.getpgrp()}, 0), ({**good, "pgid": 1}, 0),
+                               ({**good, "pgid": "4242"}, 0), ({**good, "pid": None}, 0), ({**good, "pgid_started": ""}, 0), ({}, 0)):
+            sent: list = []
+            with unittest.mock.patch.object(check.os, "killpg", lambda pgid, number, seen=sent: seen.append(number)), \
+                    unittest.mock.patch.object(check, "started_at", lambda pid: "then"), contextlib.redirect_stdout(io.StringIO()):
+                check.end_orphan(holder)
+            self.assertEqual(sent.count(signal.SIGKILL), killed, holder)
+
+    def test_a_step_name_that_is_not_text_is_a_malformed_definition(self) -> None:
+        self.stack(check=[1], commands={})
+        out = self.check()
+        self.assertEqual(out.returncode, 2, out.stdout + out.stderr)
+
+    def test_no_record_warning_when_the_commit_gate_is_off(self) -> None:
+        (self.dir / "a.py").write_text("x = 1\n")
+        self.stack(check=["test"], commands={"test": "true"})
+        self.assertNotIn("nothing under docs/design/", self.check(SDLC_GATES="commit=off").stdout)
 
 
 if __name__ == "__main__":

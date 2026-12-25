@@ -84,6 +84,7 @@ step in `check` or `land` is warned about by name.
 |---|---|---|
 | A step's child that calls `setsid` itself (a nested check's step is one) leaves the group and survives the limit | `perf.bounded` | deferred, verified |
 | `bounded` installs a signal handler, so it works only in the main thread; every caller is there | `perf.bounded` | accepted, inferred |
+| SIGHUP killed check.py and left the step, in its own session, running unbounded | `perf.bounded` | fixed: handled like SIGTERM, verified |
 | A reused pid or group id could name a stranger's process | `check.end_orphan` | fixed: the leader's start time must match, verified |
 | A group whose leader is gone while members live cannot be confirmed, so it stays | `check.end_orphan` | deferred by design, inferred |
 | A check killed in the moment between starting a step and recording its group leaves an unrecorded orphan | `check.note_step` | deferred, the window is one `ps` call, verified |

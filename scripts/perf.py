@@ -116,7 +116,9 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
     if not is_number(timeout) or timeout <= 0:
         return None, f"{key} must be a positive number of seconds"
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        previous = signal.signal(signal.SIGTERM, terminated)
+        # a hangup too: the step has its own session, so a closed terminal reaches only this process (nohup's ignore stays)
+        caught = [s for s in (signal.SIGTERM, signal.SIGHUP) if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN]
+        previous = {s: signal.signal(s, terminated) for s in caught}
         process, why = None, ""
         try:
             process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
@@ -128,7 +130,8 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
         finally:
             if process:
                 kill_group(process)
-            signal.signal(signal.SIGTERM, previous)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
         texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
     if why:
         if partial is not None:
@@ -147,10 +150,10 @@ def gate(stack: dict, root, started=None, ran: dict | None = None) -> bool:
         print("SKIP perf: front-end files changed and stack.json has no perf command")
         return True
     partial: list = []
+    if ran is not None:
+        ran["perf"] = "fail"  # what the row says if the command is interrupted
     out, why = bounded(command, root, stack.get("perf_timeout_s", TIMEOUT_S), partial, started=started)
     if out is None:
-        if ran is not None:
-            ran["perf"] = "fail"
         print(f"FAIL perf: {command}\n{why}")
         keep_output(root, "perf", "".join(partial))
         return False

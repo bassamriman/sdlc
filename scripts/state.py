@@ -73,6 +73,7 @@ def definition(r: Path) -> dict | str:
     except (OSError, ValueError) as exc:
         return f"malformed {name} ({exc}): {fix}"
     shaped = isinstance(found, dict) and isinstance(found.get("check", []), list) and all(isinstance(found.get(k, {}), dict) for k in ("commands", "ratchet", "count"))
+    shaped = shaped and all(isinstance(step, str) for step in found.get("check", []))
     shaped = shaped and isinstance(found.get("unavailable", {}), dict) and all(one_group(p) for p in found.get("count", {}).values())
     if not shaped:
         return f"malformed {name} (check is a list; commands, ratchet and count are objects; each count is a regex with one group): {fix}"

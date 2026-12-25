@@ -113,12 +113,13 @@ def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 
     seconds: dict = {}
     green = False
     try:
-        green = run_sequence(stack, root, verdicts, seconds)
-        if green and perf_ran is not None:
+        passed = run_sequence(stack, root, verdicts, seconds)
+        if passed and perf_ran is not None:
             began = time.monotonic()
-            green = perf.gate(stack, root, note_step, perf_ran)
+            passed = perf.gate(stack, root, note_step, perf_ran)
             if perf_ran:
                 seconds["perf"] = round(time.monotonic() - began, 2)
+        green = passed  # only now: an interrupted gate leaves a red row
     finally:
         events.check(str(root), {"definition": definition_hash(stack), "steps": {**verdicts, **(perf_ran or {})}, "green": green,
                                  "tested": tested(verdicts), "seconds": seconds, "waited": round(waited, 2),
@@ -171,7 +172,10 @@ SLOT: dict = {}  # the held slot's file and holder, so each step can record its 
 def started_at(pid: int) -> str:
     """When the process started, as ps says it: what tells a process from a later one with the same pid."""
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
-    return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env, check=False).stdout.strip()
+    try:
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, env=env, check=False, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""  # unknown: nothing is ended on the strength of it
 
 
 def read_holder(path: Path) -> dict:
@@ -296,7 +300,8 @@ UNDESIGNED = "WARNING: source changed and nothing under docs/design/ did: the co
 
 def undesigned(root) -> bool:
     """The commit gate's record rule, asked before the time is spent: it warns and changes no verdict."""
-    if gates.current().get("record") == "off":
+    current = gates.current()
+    if "off" in (current.get("record"), current.get("commit")):
         return False
     changed = st.changed_paths(root)
     source = any(path.rsplit(".", 1)[-1] in guard.SOURCE_EXT for path in changed)
