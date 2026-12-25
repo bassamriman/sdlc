@@ -9,7 +9,7 @@ from pathlib import Path
 import bus
 import fleet_sessions
 import fleet_wakes
-from fleet_core import _load, load_fleet
+from fleet_core import _load, _store, load_fleet
 
 UNREAD_RESTART_SECONDS = 900
 
@@ -47,11 +47,17 @@ def log(root: Path, name: str, kind: str, result: str, why: str) -> None:
         handle.write(f"{dt.datetime.now().astimezone().isoformat()} {name} {kind} {result}: {why}\n")
 
 
+def ending(reasons: list) -> str:
+    """A stopped session and an opened gate leave work to pick up; any other wake must not make an agent save again."""
+    work = any((getattr(r, "key", None) or "").startswith(("stalled:", "gate:")) for r in reasons)
+    return "Then continue your brief and /sdlc:save." if work else "Save only if your status changed."
+
+
 def post(root: Path, name: str, reasons: list) -> None:
     """A live session hears a reason that is no message yet on its bus, once per key; the message then delivers it."""
     seen = _load(fleet_wakes.ledger_file(root, name), {})
     for reason in (r for r in reasons if r.key and not r.key.startswith("unread:") and f"posted:{r.key}" not in seen):
-        bus.send((root, bus.ORCHESTRATOR), name, f"Fleet: {reason}. Then continue your brief and /sdlc:save.")
+        bus.send((root, bus.ORCHESTRATOR), name, f"Fleet: {reason}. {ending([reason])}")
         fleet_wakes.record(root, name, [f"posted:{reason.key}"], "posted")
 
 
@@ -63,7 +69,12 @@ def ring_all(root: Path, me: str = bus.ORCHESTRATOR) -> list[str]:
 
 
 def tell_forked(root: Path, name: str) -> None:
-    from fleet_watch import tell_owner  # fleet_watch imports this module
+    from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
 
-    tell_owner(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
+    path, sid = root / bus.ORCHESTRATOR / "forked.json", str(fleet_sessions.session_id(root, name))
+    told = _load(path, {})
+    if told.get(name) == sid:  # the watcher resumes again after each cooldown, and each notice wakes the orchestrator
+        return
+    _store(path, {**told, name: sid})
+    (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
                      f"Look for a live process of its session in `claude agents`.")

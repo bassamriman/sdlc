@@ -118,10 +118,20 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         # a hangup too: the step has its own session, so a closed terminal reaches only this process (nohup's ignore stays)
         caught = [s for s in (signal.SIGTERM, signal.SIGHUP) if s == signal.SIGTERM or signal.getsignal(s) != signal.SIG_IGN]
-        previous = {s: signal.signal(s, terminated) for s in caught}
         process, why = None, ""
+        noted: list[int] = []
+
+        def stop(signum, frame) -> None:
+            if process is None:  # Popen is still returning: exiting now would leave a step nobody ends
+                noted.append(signum)
+            else:
+                terminated(signum, frame)
+
+        previous = {s: signal.signal(s, stop) for s in caught}
         try:
             process = subprocess.Popen(command, shell=True, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+            if noted:
+                terminated(noted[0], None)
             if started:
                 started(process.pid)
             process.wait(timeout)
@@ -132,6 +142,8 @@ def bounded(command: str, cwd, timeout: object, partial: list | None = None, key
                 kill_group(process)
             for number, handler in previous.items():
                 signal.signal(number, handler)
+            if noted and process is None:  # Popen failed: the signal still ends the check
+                terminated(noted[0], None)
         texts = [(f.seek(0), f.read().decode(errors="replace"))[1] for f in (out, err)]
     if why:
         if partial is not None:

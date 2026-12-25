@@ -136,9 +136,9 @@ def record(root: Path, name: str, keys: list[str], how: str) -> None:
 
 
 def tell_unreachable(root: Path, name: str, keys: list[str]) -> None:
-    from fleet_watch import tell_owner  # fleet_watch imports this module
+    from fleet_watch import log_for_owner, tell_owner  # fleet_watch imports this module
 
-    tell_owner(root, f"{name} cannot be reached: resumed {TELL_AT} times for {', '.join(keys)} and each session ended without acting "
+    (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name} cannot be reached: resumed {TELL_AT} times for {', '.join(keys)} and each session ended without acting "
                      f"(a usage limit or a crash). Open it in `claude agents`, or fleet.py wake {name} --run once it can work.")
 
 
@@ -157,4 +157,4 @@ def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None
         return None
     record(root, name, [key], "rung")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '
-            'message="Fleet: new bus message for you; act on it, then /sdlc:save."')
+            'message="Fleet: new bus message for you; act on it. Save only if your status changed."')

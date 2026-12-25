@@ -24,7 +24,7 @@ from fleet_core import _load, _store, held, load_fleet
 from fleet_sessions import stop_named
 from fleet_standing_config import Standing, parse
 from fleet_standing_sources import ROW_CAP, SourceError, fetch
-from fleet_watch import tell_owner
+from fleet_watch import log_for_owner
 
 TRIAGE_LIMIT = dt.timedelta(hours=2)
 TICK = 30
@@ -58,7 +58,8 @@ class Poll:
         return folder(self.root, self.agent.name)
 
     def tell(self, text: str) -> None:
-        tell_owner(self.root, f"standing {self.agent.name}: {text}")
+        """For the owner only: the text comes from outside reports, which must never wake the orchestrator."""
+        log_for_owner(self.root, f"standing {self.agent.name}: {text}")
 
 
 @contextlib.contextmanager
@@ -76,7 +77,7 @@ def only_one(poll: Poll):
 def tell_once(root: Path, memory: dict, text: str) -> None:
     if text not in memory.setdefault("told", []):
         memory["told"].append(text)
-        tell_owner(root, f"standing {text}")
+        log_for_owner(root, f"standing {text}")
 
 
 def give_back(poll: Poll) -> None:

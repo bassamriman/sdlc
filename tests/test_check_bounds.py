@@ -35,7 +35,7 @@ def alive(pid: int) -> bool:
     return True
 
 
-def gone(pid: int, seconds: float = 3) -> bool:
+def gone(pid: int, seconds: float = 30) -> bool:
     """True once the process has left the table: a killed child is a zombie until its parent reaps it."""
     until = time.monotonic() + seconds
     while alive(pid) and time.monotonic() < until:
@@ -70,7 +70,7 @@ class Repo(unittest.TestCase):
 
 
 class StepsEnd(Repo):
-    HUNG = "echo 'Found 1 errors.'; sleep 30 & echo $! > .sdlc/child; wait"
+    HUNG = "echo 'Found 1 errors.'; sleep 600 & echo $! > .sdlc/child; wait"
 
     def test_a_step_over_its_limit_is_red_shows_its_output_and_leaves_no_child(self) -> None:
         for limit in (1, {"test": 1}):
@@ -122,7 +122,7 @@ class Fleet(Repo):
 
 class Orphans(Fleet):
     def test_the_next_check_ends_what_a_killed_check_left_running(self) -> None:
-        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        self.stack(check=["test"], commands={"test": "sleep 600 & echo $! > .sdlc/child; wait"})
         first, child = self.start(), self.dir / ".sdlc" / "child"
         until = time.monotonic() + 20
         while not (child.exists() and child.read_text().strip() and "pgid" in self.lock.read_text()) and time.monotonic() < until:
@@ -320,7 +320,7 @@ class Land(Repo):
 
 class ReviewFindings(Fleet):
     def test_a_hangup_ends_the_running_step_too(self) -> None:
-        self.stack(check=["test"], commands={"test": "sleep 30 & echo $! > .sdlc/child; wait"})
+        self.stack(check=["test"], commands={"test": "sleep 600 & echo $! > .sdlc/child; wait"})
         proc, child = self.start(), self.dir / ".sdlc" / "child"
         until = time.monotonic() + 20
         while not (child.exists() and child.read_text().strip()) and time.monotonic() < until:
@@ -329,6 +329,34 @@ class ReviewFindings(Fleet):
         proc.send_signal(signal.SIGHUP)
         proc.wait(timeout=20)
         self.assertTrue(gone(pid))
+
+    def signalled_in_popen(self, number: int, *, then_fail: bool) -> tuple[object, list[int]]:
+        """(the exit code, the step's pid) of a bounded step whose signal lands before Popen has returned."""
+        self.addCleanup(signal.signal, signal.SIGHUP, signal.signal(signal.SIGHUP, signal.SIG_DFL))  # caught even under nohup
+        started: list[int] = []
+
+        class Signalled(subprocess.Popen):
+            def __init__(self, *args, **kwargs) -> None:
+                if not then_fail:
+                    super().__init__(*args, **kwargs)
+                    started.append(self.pid)
+                os.kill(os.getpid(), number)
+                if then_fail:
+                    raise OSError("no such step")
+
+        with unittest.mock.patch.object(check.perf.subprocess, "Popen", Signalled), self.assertRaises(SystemExit) as stopped:
+            check.perf.bounded("sleep 600", self.dir, 20)
+        return stopped.exception.code, started
+
+    def test_a_signal_that_lands_inside_popen_still_ends_the_step(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            code, started = self.signalled_in_popen(number, then_fail=False)
+            self.addCleanup(lambda pid=started[0]: alive(pid) and os.kill(pid, signal.SIGKILL))
+            self.assertEqual((code, gone(started[0], 5)), (128 + number, True), number)
+
+    def test_a_signal_still_ends_the_check_when_popen_fails(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            self.assertEqual(self.signalled_in_popen(number, then_fail=True)[0], 128 + number)
 
     def test_a_check_interrupted_in_the_perf_step_is_not_logged_green(self) -> None:
         def stop(*_args, **_kwargs):

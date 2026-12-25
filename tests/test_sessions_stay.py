@@ -302,9 +302,11 @@ class WatcherRetries(unittest.TestCase):
     def test_the_orchestrator_waiting_on_a_human_raises_the_alarm(self) -> None:
         root = make_root()
         waiting = {**row("waiting"), "name": "sdlc/epic/orchestrator", "waitingFor": "permission"}
-        with fleetpatch.patch("quiet_seconds", return_value=fleet.STALL_SECONDS + 1), fleetpatch.patch("tell_owner") as told:
+        with fleetpatch.patch("quiet_seconds", return_value=fleet.STALL_SECONDS + 1), fleetpatch.patch("log_for_owner") as logged, \
+                fleetpatch.patch("tell_owner") as told:
             self.assertEqual(fleet.stall_alarms(root, [waiting]), ["orchestrator"])
-        told.assert_called_once()
+        logged.assert_called_once()
+        told.assert_not_called()  # on its bus it would wake the session that waits
 
     def test_a_session_with_no_process_shows_as_resting(self) -> None:
         with fleetpatch.patch("listed_sessions", return_value=[row(pid=None)]):
