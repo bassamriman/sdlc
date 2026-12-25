@@ -18,7 +18,7 @@ from pathlib import Path
 from fleet_single import BUSY, record_started, refuse_second, start, step
 from fleet_deps import provide_all
 from fleet_disk import refusal
-from fleet_core import _load, agent_env, checked, deps, held, load_fleet, reaped_file, read_status, refuse_held, repo_dir, shared_dir
+from fleet_core import _load, agent_env, deps, held, load_fleet, reaped_file, read_definition, read_status, refuse_held, repo_dir, shared_dir
 from fleet_sessions import session_flags
 from fleet_store import add_publish_remote, clone, store_dir, trust_folder  # noqa: F401  (fleet re-exports them)
 from state import exclude_file, exclude_from_git
@@ -209,7 +209,7 @@ def seed_shared(root: Path, fleet: dict, source: Path) -> list[str]:
 
 def init(fleet_path: Path, root: Path | None = None) -> dict:
     root = (root or fleet_path.resolve().parent).resolve()
-    fleet = checked(json.loads(fleet_path.read_text()))
+    fleet = read_definition(fleet_path, new=True)  # before anything is written: a mistake changes nothing
     (root / ".sdlc").mkdir(exist_ok=True)
     target = root / ".sdlc" / "fleet.json"
     if fleet_path.resolve() != target.resolve():

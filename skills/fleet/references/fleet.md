@@ -26,6 +26,7 @@ Lives at `<root>/.sdlc/fleet.json` (or anywhere; `init` copies it there). `<root
 - `merge_by: orchestrator|agent`: who merges an agent's PR; unset is `orchestrator` when the fleet has one. An agent pushes only its own branch to its publish remote.
 - `phase: start`: the agent cannot begin until the dependency's status is `pr-open` or `done`; its launch prompt names each start dependency's PR and branch, so same-repo agents rebase onto that branch (then onto `origin/<base>` after it merges) and cross-repo agents read the PR for the contract.
 - `phase: merge`: the agent may build now but cannot land until the dependency is `done`.
+- The file is checked at every load and refused with one line per mistake: a dependency on no agent or a circle of them, two agents with one name or one branch of a repository, an unknown phase, permission mode, gate or gate value, a wrong type, a number out of range. An unknown key is only a warning. `init` with a mistake writes and clones nothing.
 - Status per agent comes from `<root>/<agent>/<repo>/.sdlc/context.md` (`**Status**` line written by `/sdlc:save`) and the PR URL from `state.json`. Values: `not-started`, `in-progress`, `blocked`, `pr-open`, `done`, or `no-workspace` before `init`.
 - Launch: `cd <repo> && SDLC_AGENT_WORKSPACE=<root>/<agent> claude --bg --name sdlc/<epic>/<agent> "<prompt>"`.
 - A fresh clone is an untrusted folder: `claude --bg` refuses it ("Workspace not trusted") until the owner trusts the fleet (see Trust below). `fleet init` cannot do this for them; say so after cloning.
