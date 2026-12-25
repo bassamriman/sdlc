@@ -8,6 +8,12 @@ from pathlib import Path
 from fleet_core import _load, load_fleet, read_status, reaped_file, repo_dir
 
 
+PR_VIEW_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
+
+
+FETCH_LIMIT = 60
+
+
 def saved_status(repo: Path) -> str:
     """The agent's own **Status** line, lower-cased, never inferred from GitHub; in-progress when nothing is saved."""
     context = repo / ".sdlc" / "context.md"
@@ -32,8 +38,8 @@ def pr_merged(repo: Path, pr: str | None) -> bool | None:
     if not pr:
         return None
     try:
-        out = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo, capture_output=True, text=True)
-    except OSError:
+        out = subprocess.run(["gh", "pr", "view", pr, "--json", "state", "-q", ".state"], cwd=repo, capture_output=True, text=True, timeout=PR_VIEW_LIMIT)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return out.stdout.strip() == "MERGED" if out.returncode == 0 and out.stdout.strip() else None
 
@@ -48,6 +54,9 @@ def landed(root: Path, name: str) -> bool:
     verdict = pr_merged(repo, read_status(root, agent)["pr"])
     if verdict is not None:
         return verdict
-    subprocess.run(["git", "fetch", "-q", "origin"], cwd=repo, capture_output=True)
+    try:
+        subprocess.run(["git", "fetch", "-q", "origin"], cwd=repo, capture_output=True, timeout=FETCH_LIMIT)
+    except subprocess.TimeoutExpired:
+        return False  # not confirmed; the stale refs are not asked
     return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{agent['branch']}", f"origin/{fleet.get('base', 'main')}"],
                           cwd=repo, capture_output=True).returncode == 0

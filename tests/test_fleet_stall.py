@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
 
-from test_fleet_slices import fleet, make_root
+from test_fleet_slices import clone_dir, fleet, make_root
 import fleetpatch  # noqa: E402
+import fleet_sessions  # noqa: E402
+import trust  # noqa: E402
 
 SID = "bbbbbbbb-1111-2222-3333-444444444444"
 
@@ -70,6 +74,70 @@ class StallAlarm(unittest.TestCase):
         with unittest.mock.patch.object(fleet.shutil, "which", return_value=None):
             fleet.tell_owner(root, "open it")
         self.assertIn("open it", (root / "orchestrator" / "stalls.log").read_text())
+
+
+def hanging_programs() -> str:
+    """A PATH folder whose gh and claude never answer, and whose git never answers ls-remote or fetch."""
+    bin_dir = Path(tempfile.mkdtemp())
+    git = shutil.which("git")
+    scripts = {"git": f'case "$*" in *ls-remote*|*fetch*) exec sleep 20;; esac\nexec {git} "$@"',
+               "gh": "exec sleep 20", "claude": "exec sleep 20"}
+    for name, body in scripts.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    return str(bin_dir)
+
+
+class NothingHangsTheWatcher(unittest.TestCase):
+    """Each outside command the watcher runs has a time limit, and a timeout reads as the unknown answer."""
+
+    def setUp(self) -> None:
+        self.root = make_root()
+        clone_dir(self.root)
+        self.repo = fleet.repo_dir(self.root, fleet.load_fleet(self.root)["agents"][0])
+        env = {"PATH": hanging_programs() + os.pathsep + os.environ["PATH"], "SDLC_DATA_DIR": tempfile.mkdtemp()}
+        limits = ("LS_REMOTE_LIMIT", "PR_VIEW_LIMIT", "FETCH_LIMIT", "STOP_LIMIT", "RESUME_LIMIT", "LAUNCH_LIMIT")
+        for patcher in [unittest.mock.patch.dict(os.environ, env), *(fleetpatch.patch(limit, 1) for limit in limits)]:
+            patcher.__enter__()
+            self.addCleanup(patcher.__exit__, None, None, None)
+        self.began = time.monotonic()
+
+    def tearDown(self) -> None:
+        self.assertLess(time.monotonic() - self.began, 10)
+
+    def test_a_hung_ls_remote_is_no_base_tip(self) -> None:
+        self.assertIsNone(fleet.base_sha(self.root, fleet.load_fleet(self.root)))
+
+    def test_a_hung_gh_pr_view_is_no_answer(self) -> None:
+        self.assertIsNone(fleet.pr_merged(self.repo, "https://github.com/o/r/pull/1"))
+
+    def test_a_hung_fetch_is_not_landed(self) -> None:
+        with fleetpatch.patch("pr_merged", return_value=None):
+            self.assertFalse(fleet.landed(self.root, "api"))
+
+    def test_a_hung_claude_stop_is_not_stopped(self) -> None:
+        with fleetpatch.patch("session_id", return_value=SID), fleetpatch.patch("session_row", return_value=None):
+            self.assertFalse(fleet.stop_and_wait(self.root, "api"))
+
+    def test_a_hung_resume_is_a_failed_wake_that_is_not_repeated_at_once(self) -> None:
+        with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("confirm_gone", return_value=True), \
+                fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("wake_command", return_value="cd . && claude --resume x --bg text"):
+            self.assertEqual(fleet_sessions.attempt_wake(self.root, "api", "text"), "failed")
+            self.assertEqual(fleet_sessions.attempt_wake(self.root, "api", "text"), "cooldown")
+
+    def test_a_hung_launch_counts_as_maybe_started(self) -> None:
+        with fleetpatch.patch("launch_command", return_value="claude --bg x"), fleetpatch.patch("refused_launch", return_value=False), \
+                fleetpatch.patch("refuse_second", return_value=None), unittest.mock.patch.object(trust, "refusal", return_value=None):
+            self.assertEqual(fleet.launch_new(self.root, ["api"], run=True), [])
+        self.assertTrue(fleet.recently_launched(self.root, "api"))
+
+    def test_an_unknown_base_tip_is_not_a_change(self) -> None:
+        with fleetpatch.patch("watch_signature", return_value="None|api=x|unread=0"), fleetpatch.patch("listed_sessions", return_value=[]), \
+                fleetpatch.patch("watch_step") as step:
+            last, _, _ = fleet.watch_tick(self.root, "abc|api=x|unread=0", False)
+        step.assert_not_called()
+        self.assertEqual(last, "abc|api=x|unread=0")
 
 
 if __name__ == "__main__":

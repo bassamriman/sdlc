@@ -123,6 +123,8 @@ def retry_owed(root: Path) -> None:
 def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, bool]:
     """One poll: (signature, a wake is still owed, the epic is done). With no earlier signature there is nothing to compare."""
     now = watch_signature(root)
+    if last and now.startswith("None|"):  # no answer from the origin is not a base move
+        now = f"{last.split('|', 1)[0]}|{now.split('|', 1)[1]}"
     stall_alarms(root, listed_sessions())
     if tight := warning(root):
         tell_owner(root, tight)
