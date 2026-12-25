@@ -2,8 +2,6 @@
 name: check
 description: Evidence gate - run the stack's test, typecheck and lint sequence and unblock the commit only when the exact working tree is green. Use before every commit and before claiming anything is done.
 allowed-tools: Bash(python3:*), Read
-model: sonnet
-effort: low
 ---
 Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/check.py"` and report its output verbatim. It stops at the first failure and records the working tree on success; the commit hook compares that record.
 

@@ -3,8 +3,6 @@ name: red
 description: Write the failing test for the current slice, run it, and show it failing for the right reason. Use at the start of each slice, before implementing.
 argument-hint: "<slice from plan>"
 allowed-tools: Read, Grep, Glob, Edit, Write, Bash
-model: sonnet
-effort: low
 ---
 
 1. State the test names and the expected values in plain words first, so the human can correct them. Expectations are the human's call; you fill the bodies.

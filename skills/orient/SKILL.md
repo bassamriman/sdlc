@@ -3,8 +3,6 @@ name: orient
 description: Map an unfamiliar repo or area before touching it - entry points, data model, existing tests and patterns, unknowns. Use at the start of a task or when entering new code.
 argument-hint: "<feature or area, one line>"
 allowed-tools: Read, Grep, Glob, Bash(git:*), Bash(python3:*)
-model: sonnet
-effort: low
 ---
 Read-only.
 

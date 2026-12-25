@@ -3,8 +3,6 @@ name: why
 description: Explain the latest diff line by line so the human can defend every change - marks guesses and quizzes the user. Use after any AI-written diff, before accepting it.
 argument-hint: "[file or range, default: uncommitted work]"
 allowed-tools: Read, Bash(git:*)
-model: sonnet
-effort: low
 ---
 Diff: `$ARGUMENTS` if given, else `git diff HEAD` plus untracked files (the slice in progress). Hard cap 12 lines.
 

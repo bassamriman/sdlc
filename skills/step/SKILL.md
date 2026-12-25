@@ -3,8 +3,6 @@ name: step
 description: Implement exactly one slice with the smallest diff that turns its failing test green, then stop. Use after red; never for multi-slice work.
 argument-hint: "<slice>"
 allowed-tools: Read, Grep, Glob, Edit, Write, Bash
-model: sonnet
-effort: low
 ---
 Rules, in priority order:
 1. Smallest diff that passes the slice's test. When `.sdlc/plan.md` exists, touch only its `files:`; if another file is needed, say why first.
