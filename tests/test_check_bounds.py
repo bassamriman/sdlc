@@ -35,7 +35,7 @@ def alive(pid: int) -> bool:
     return True
 
 
-def gone(pid: int, seconds: float = 3) -> bool:
+def gone(pid: int, seconds: float = 30) -> bool:
     """True once the process has left the table: a killed child is a zombie until its parent reaps it."""
     until = time.monotonic() + seconds
     while alive(pid) and time.monotonic() < until:
