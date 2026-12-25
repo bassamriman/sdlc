@@ -15,7 +15,7 @@ from fleet_core import _load, _store, held, held_file, known_agent, launched_fil
 from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
-from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_unheld, remove_workspace, save_branch
+from fleet_store import NotRemoved, NotSaved, clone, git_try, is_worktree, refuse_locked, refuse_unheld, remove_workspace, save_branch
 from fleet_sessions import alive, listed_sessions, listing_or_none, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
@@ -180,6 +180,7 @@ def backup_work(repo: Path, name: str, also: str) -> str | None:
     unknown, _, lost = at_risk(repo, None)
     if unknown:
         raise NotSaved(unknown[0])
+    refuse_locked(repo)
     if not lost:
         refuse_unheld(repo, also, "HEAD")
         return None

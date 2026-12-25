@@ -138,6 +138,15 @@ class NotSaved(Exception):
     """A workspace's work could not be put on a backup branch; the message says why."""
 
 
+def refuse_locked(repo: Path) -> None:
+    """NotSaved while the index is held: a later switch would fail after the session and its state are gone."""
+    answered, path, error = git_try(repo, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")
+    if not answered:
+        raise NotSaved(error)
+    if Path(path).exists():
+        raise NotSaved("index.lock exists: another git process, or one that was stopped, holds the index")
+
+
 def refuse_unheld(repo: Path, branch: str, holder: str) -> None:
     """NotSaved when `branch` exists and has commits that neither `holder` nor a remote holds, or git cannot say."""
     if run_git(repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}").returncode != 0:
@@ -146,7 +155,7 @@ def refuse_unheld(repo: Path, branch: str, holder: str) -> None:
     if not answered:
         raise NotSaved(error)
     if commits:
-        raise NotSaved(f"{branch} has commits the backup would not hold")
+        raise NotSaved(f"{branch} has commits the backup would not hold; push or delete it first")
 
 
 def save_branch(repo: Path, branch: str, message: str, also: str) -> None:
@@ -161,8 +170,6 @@ def save_branch(repo: Path, branch: str, message: str, also: str) -> None:
             raise NotSaved((done.stderr.strip().splitlines() or [f"git {args[0]} failed"])[0])
         return done.stdout.strip()
 
-    if Path(ask("rev-parse", "--path-format=absolute", "--git-path", "index.lock")).exists():
-        raise NotSaved("index.lock exists: another git process, or one that was stopped, holds the index")
     head = ask("rev-parse", "--verify", "HEAD")
     was_on = run_git(repo, "symbolic-ref", "-q", "HEAD").stdout.strip()
     with tempfile.TemporaryDirectory() as scratch:

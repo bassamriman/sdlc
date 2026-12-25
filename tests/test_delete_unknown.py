@@ -126,6 +126,20 @@ class NeverFallsBackToDeleting(Hermetic):
         for _ in range(2):
             self.assertIn("git refused", self.reaped_with(root)["kept"][0]["why"])
 
+    def test_a_link_inside_an_ignored_folder_does_not_stop_a_later_removal(self) -> None:
+        root = make_fleet(names=("a",))
+        a = clone_of(root, "a")
+        save_done(a)
+        (a / ".env").mkdir()
+        (a / ".env" / "link").symlink_to("../src.py")
+        lock(root, "a")
+        for _ in range(2):
+            self.assertIn("git refused", self.reaped_with(root)["kept"][0]["why"])
+        git(next((root / ".sdlc" / "repos").iterdir()), "worktree", "unlock", str(a))
+        with no_sessions():
+            fleet_reap.reap(root, run=True, finished=False)
+        self.assertFalse(a.exists())
+
     def test_retire_keeps_the_folder_says_why_and_does_not_mark_the_agent_retired(self) -> None:
         root = make_fleet(names=("a",))
         save_done(clone_of(root, "a"))
@@ -356,6 +370,16 @@ class ResetSavesFirst(Hermetic):
         self.assertIn("nothing was reset", str(why))
         self.assertTrue((a / "new.py").is_file() and (a / ".sdlc" / "context.md").is_file())
 
+    def test_a_locked_index_refuses_even_with_nothing_to_back_up(self) -> None:
+        root = make_fleet(names=("a",))
+        a = clone_of(root, "a")
+        save_done(a)
+        Path(git(a, "rev-parse", "--path-format=absolute", "--git-path", "index.lock")).write_text("")
+        events, why = self.reset(root)
+        self.assertEqual(events, ["stop"])
+        self.assertIn("index.lock", str(why))
+        self.assertTrue((a / ".sdlc" / "context.md").is_file())
+
     def test_a_failure_after_head_moved_puts_head_back(self) -> None:
         root, a = self.working()
         events, why = self.reset(root, broken="reset -q")
@@ -372,6 +396,7 @@ class ResetSavesFirst(Hermetic):
         events, why = self.reset(root)
         self.assertEqual((events, git(a, "rev-parse", "feat-a")), (["stop"], tip))
         self.assertIn("feat-a has commits", str(why))
+        self.assertIn("push or delete it", str(why))
 
     def test_the_backup_of_a_merge_in_progress_keeps_both_parents(self) -> None:
         root, a = self.working()
