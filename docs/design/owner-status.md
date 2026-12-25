@@ -25,7 +25,9 @@ Oldest first, one command or question per line, at most twelve.
 - The section lives in `scripts/fleet_status_waits.py`; the page module would otherwise pass the fleet's 300-line limit.
 - A source can outlive the fix, so it is checked against what else is on disk: a folder marked trusted since is
   dropped, a free-space refusal is dropped once there is room, and a stall is dropped when the listing shows the
-  session in another state (with no listing it stays).
+  session in another state (with no listing, or an empty one, it stays: an empty listing may be a failed one).
+- A repository whose tip no sweep has recorded is said under the merges, so its silence is not read as none.
+- Lines about what could not be read count against the section's twelve, so the page fits 60 lines.
 - `launch.refused` is shown only when it is one of the plugin's own sentences: a session that can write the file must
   not be able to put a command of its own on the page.
 - No subprocess is run to match an untrusted folder to an agent: a hung `git` would stop the watcher.

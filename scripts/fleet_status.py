@@ -59,6 +59,15 @@ def merge_rows(page: Page) -> list[dict] | None:
     return [{**row, "at": merges.moment(row["merged_at"]).timestamp(), "key": merges.key_of(str(row["url"]))} for row in rows]
 
 
+def unswept(page: Page) -> list[str]:
+    """One repository's tip says nothing about another's merges."""
+    import merges
+
+    tips = merges.read_ledger(page.root)["tips"]
+    missing = any(source.key not in tips for source in merges.sources(page.root))
+    return ["a repository has not been swept yet: merges may be missing"] if missing else []
+
+
 def merged_lines(page: Page) -> list[str]:
     rows = merge_rows(page)
     if rows is None:
@@ -67,7 +76,7 @@ def merged_lines(page: Page) -> list[str]:
     for row in rows:
         agent = str(row["agent"]) if AGENT_NAME.fullmatch(str(row["agent"] or "")) else "no agent"
         lines.append(f"- #{int(row['number'])} · {agent} · {stamp(row['at'])} · {link(row['url']) or 'no link'}")
-    return capped(lines, MOST_MERGED) or ["Nothing."]
+    return capped(lines, MOST_MERGED) + unswept(page) or ["Nothing."]
 
 
 def shown_status(saved: str) -> str:

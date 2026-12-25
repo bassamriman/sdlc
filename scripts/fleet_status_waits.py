@@ -44,6 +44,7 @@ class Look(NamedTuple):
     rows: list
     awake: dict  # agents neither paused nor retired
     broken: list  # what could not be read, as lines
+    unsure: list  # key prefixes of what could not be read
 
 
 def stamp(at: float) -> str:
@@ -125,6 +126,7 @@ def gate_items(look: Look) -> list[Item]:
             items.append(Item(f"gate:{name}:{gate.strip()}", name, mtime(repo_dir(look.root, agent) / ".sdlc" / "context.md"), ask))
         except Exception as error:  # noqa: BLE001 - one unreadable agent must not hide the others
             look.broken.append(unreadable(name, error))
+            look.unsure.append(f"gate:{name}:")
     return items
 
 
@@ -139,7 +141,9 @@ def stall_items(look: Look) -> list[Item]:
         stuck = key.startswith("stuck:")
         sid = key.split(":", 1)[1] if stuck else key.split(":", 1)[0]
         row = next((r for r in look.rows if r.get("sessionId") == sid), None)
-        if name not in (*look.awake, bus.ORCHESTRATOR) or (look.listed and (row or {}).get("status") != ("busy" if stuck else "waiting")):
+        expected = "busy" if stuck else "waiting"
+        contradicted = look.rows and (row or {}).get("status") != expected  # an empty listing may be a failed one
+        if name not in (*look.awake, bus.ORCHESTRATOR) or contradicted:
             continue
         if stuck:
             items.append(Item(key, name, stuck_at.get(key), f"{name}: busy with no output; `fleet.py wake {name} --force-restart --run`"))
@@ -163,20 +167,22 @@ def session_items(look: Look) -> list[Item]:
             items.append(Item(f"session:{name}:{sid}", name, quiet_since(look, row), f"{name}: ended its turn waiting; {attach(sid)}"))
         except Exception as error:  # noqa: BLE001 - one unreadable agent must not hide the others
             look.broken.append(unreadable(name, error))
+            look.unsure.append(f"session:{name}:")
     return items
 
 
-SOURCES = (("untrusted folders", untrusted_items), ("the launch refusal", refused_items), ("saved gates", gate_items),
-           ("stalls", stall_items), ("sessions", session_items))
+SOURCES = (("untrusted folders", untrusted_items, ("untrusted:",)), ("the launch refusal", refused_items, ("launch-refused",)),
+           ("saved gates", gate_items, ("gate:",)), ("stalls", stall_items, ("stall:", "stuck:")), ("sessions", session_items, ("session:",)))
 
 
 def gather(look: Look) -> list[Item]:
     items, named = [], set()
-    for label, source in SOURCES:
+    for label, source, keys in SOURCES:
         try:
             found = source(look)
         except (Exception, SystemExit) as error:  # noqa: BLE001 - one unreadable source must not hide the others
             look.broken.append(unreadable(label, error))
+            look.unsure.extend(keys)
             continue
         for item in found:
             if item.agent not in named:
@@ -191,10 +197,12 @@ def waiting(root: Path, fleet: dict, now: float, seen: dict) -> tuple[list[str],
     listing = listing_or_none()
     rows = [r for r in listing if isinstance(r, dict)] if isinstance(listing, list) else []
     gone = parked(root)  # a paused or retired agent waits because the owner said so
-    look = Look(root, fleet, now, isinstance(listing, list), rows, {a["name"]: a for a in fleet["agents"] if a["name"] not in gone}, [])
+    look = Look(root, fleet, now, isinstance(listing, list), rows, {a["name"]: a for a in fleet["agents"] if a["name"] not in gone}, [], [])
     items = gather(look)
     since = {i.key: min((t for t in (seen.get(i.key), i.at) if isinstance(t, (int, float))), default=now) for i in items}
-    lines = capped([f"- {stamp(since[i.key])} · {i.text}" for i in sorted(items, key=lambda i: since[i.key])], MOST_WAITING)
-    broken = capped(sorted(set(look.broken)), 3) + ([] if look.listed else ["sessions could not be listed"])
-    kept = {**seen, **since} if look.broken else since  # a source that failed once must not restart its clocks
+    broken = capped(sorted(set(look.broken)), 2) + ([] if look.listed else ["sessions could not be listed"])
+    ordered = sorted(items, key=lambda i: since[i.key])
+    lines = capped([f"- {stamp(since[i.key])} · {i.text}" for i in ordered], MOST_WAITING - len(broken))  # the page fits a phone
+    # what could not be read once must not restart its clocks
+    kept = {**{k: t for k, t in seen.items() if k.startswith(tuple(look.unsure))}, **since}
     return lines + broken or ["Nothing."], kept

@@ -18,6 +18,7 @@ import fleet_status
 import fleet_status_waits
 import test_0hermetic  # noqa: F401  (HOME and the claude CLI are stubbed)
 import trust
+from fleet_store import store_dir
 from test_fleet_slices import clone_dir, make_root
 
 
@@ -528,6 +529,45 @@ class Guarantees(unittest.TestCase):
         saved(root, "done", name=names[-1])
         lines = who(root).splitlines()
         self.assertEqual((len(lines), lines[-2], lines[-1]), (20, "and 6 more", "- done: agent-24"))
+
+
+class ReviewedAgain(unittest.TestCase):
+    def test_an_empty_listing_contradicts_no_stall(self) -> None:
+        root = make_root()
+        put(root, "stalls.json", {"api": "abcdef123456:input"})
+        self.assertIn("api: waiting for your input", waits(root, []))
+
+    def test_an_unreadable_agent_keeps_only_its_own_first_seen_times(self) -> None:
+        root = make_root()
+        agents(root, "api", "web")
+        saved(root, "blocked:push", at=1_600_000_000)
+        saved(root, "blocked:push", at=1_600_000_000, name="web")
+        waits(root)
+        saved(root, "in-progress")  # answered
+        garble(root, "web")
+        waits(root)
+        self.assertNotIn("gate:api:push", data(root)["since"])
+        self.assertIn("gate:web:push", data(root)["since"])
+
+    def test_a_repository_no_sweep_has_reached_is_said(self) -> None:
+        root = make_root()
+        agents(root, "api", "web")
+        clone_dir(root, "api")
+        clone_dir(root, "web")
+        put(root, "merges.json", {"tips": {store_dir(root, {"name": "api", "repo": "git@github.com:o/api.git"}).name: "abc"}, "seen": {}})
+        self.assertEqual(merged(root), "a repository has not been swept yet: merges may be missing")
+
+    def test_the_worst_page_still_fits_in_sixty_lines(self) -> None:
+        root = fleet_of_twenty()
+        for n in range(16, 20):
+            garble(root, f"agent-{n:02d}")
+        spec = json.loads((root / ".sdlc" / "fleet.json").read_text())
+        (root / ".sdlc" / "fleet.json").write_text(json.dumps({**spec, "limits": {"free_gb": 10}}))
+        put(root, "launch.refused", "launch refused: no room")
+        clone_dir(root, "agent-00")
+        with unittest.mock.patch("fleet_disk.free_bytes", return_value=0), unittest.mock.patch("drift.line", return_value="plugin is behind"):
+            page = build(root, None)
+        self.assertLessEqual(len(page.splitlines()), 60, page)
 
 
 if __name__ == "__main__":
