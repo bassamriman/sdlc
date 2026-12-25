@@ -69,3 +69,12 @@ flowchart TD
 A list of hostile lines, run through old and new hooks with real effects: no hole, nothing newly passing. Every line newly refused writes
 into another clone, the session's own control files, or through a link. Hook time through the dispatcher stays within 5 ms of
 the old median.
+
+## Reading the command as the shell does
+- Lines are cut at the newlines the shell acts on; a backslash in a comment, or an escaped one, joins nothing.
+- A `#` inside a word starts no comment.
+- A denial on a line wins over a question about an earlier part of it.
+- Expansion is bounded: of very many matched files only links and control names are judged, and more brace words than that are
+  judged as the whole disk.
+- A line may read the review hook with `ls`, `head`, `tail`, `wc`, `grep`, `cat` and `sed -n N,Mp`, piped into the same and
+  `cut`, also after a quoted heredoc into a `.md` or `.txt` file that is no record.

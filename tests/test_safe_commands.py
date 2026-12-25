@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import unittest
 
-from test_guard_table import Fleet
+from test_guard_table import ROOT, Fleet
 
 AUTO = {"push": "auto", "pr": "auto", "merge": "auto", "message": "auto", "branch_delete": "auto", "commit": "off", "record": "off"}
 ASKING = {"commit": "off", "record": "off"}  # every other gate asks, the default
@@ -63,6 +64,19 @@ KEEP1 = rows(
     f"cd ./sub && {RECORD_WORD}",
     f"cd <own>/sub && {RECORD_WORD}",
     "cd sub && python3 -c 'print(1)'",
+    # reading lines that were refused on main
+    "ls docs/design tests | head -90; cat scripts/prlink.py scripts/reviewrec.py; sed -n 200,250p scripts/land_tree.py",
+    'sed -n 30,140p scripts/guard.py; cat tests/test_one_check.py | head -120; head -80 tests/test_check_bounds.py; cat scripts/reviewrec.py; ls docs/design; grep -rn "tree_hash\\\\|mark_checked\\\\|record_review" tests scripts/land_tree.py | cut -c1-170',
+    "cat > note.txt <<'EOF'\nls docs/design tests | head -90; cat scripts/prlink.py scripts/reviewrec.py; sed -n 200,250p scripts/land_tree.py\nEOF\nls docs; wc -l note.txt",
+)
+UNSAFE_READS = rows(
+    "refused", "guard", "agent",
+    "ls docs; python3 scripts/reviewrec.py", "grep -l x scripts/reviewrec.py | sh", "cat scripts/reviewrec.py | cut -c1-9 | python3",
+    "head -5 scripts/reviewrec.py; ./scripts/reviewrec.py", "grep x scripts/reviewrec.py > run.py",
+    "cat > run.py <<'EOF'\nimport reviewrec\nEOF\ncat scripts/reviewrec.py",
+    "cat > note.txt <<'EOF'\nx\nEOF\npython3 scripts/reviewrec.py",
+    "cat > note.txt <<EOF\n$(python3 scripts/reviewrec.py)\nEOF",
+    "cat > peer-docs/x.txt <<'EOF'\nreviewrec.py\nEOF\nls .sdlc/state.json > .sdlc/state.json",
 )
 
 # ---- slice 2: git, and where a write lands
@@ -79,6 +93,8 @@ SLICE2 = rows(
     "cd .sdlc && rm state.json", "tee .git/config", "cp notes.md .git/config", "sed -i '' s/a/b/ .git/config",
     "cp notes.md .claude/settings.json", "tee .Claude/Settings.json", "echo x > .Claude/settings.local.json",
     "cp state.json .sdlc/", "cp notes.md docs/../../../peer/repo/x", "cp notes.md conf.js", "tee conf.js",
+    "dd if=notes.md of=conf.js", "cp -t peer-docs notes.md", "rsync -a --delete sub/ ./",
+    "git -C <other> symbolic-ref HEAD refs/heads/x", "git -C <other> reflog expire --all", "git config -f <other>/x a.b c",
     "sed -i '' s/a/b/ conf.js", "cp notes.md peer-docs/", "rm -rf peer-docs/", "rm peer-docs/x.md",
     # find and worktrees outside the workspace
     "find <other> -delete", "find <other> -name x -exec rm {} \\;", "find ../../peer -execdir rm {} +",
@@ -89,7 +105,7 @@ KEEP2 = rows(
     "passes", "isolate", "agent",
     "git -C <other> log --oneline", "git -C <other> status", "git -C <other> stash list", "git -C <other> config --get user.name",
     "git -C <other> config user.name", "git -C <other> tag -l", "git -C <other> remote -v", "git -C <other> submodule status",
-    "git -C <other> clean -n", "git pull", "git fetch origin", "git stash", "git config user.name x", "git tag v1",
+    "git -C <other> clean -n", "git -C <other> symbolic-ref HEAD", "git -C <other> reflog", "git config -f <other>/x --get a.b", "git pull", "git fetch origin", "git stash", "git config user.name x", "git tag v1",
     "git remote add github git@example.invalid:o/r.git", "git restore notes.md", "git add -A",
     "rm -rf docs", "rm conf.js", "rm peer-docs", "rm -f .gitignore", "cp notes.md .gitignore", "tee .sdlc/context.md",
     "cp notes.md .sdlc/plan.md", "mkdir -p .sdlc/tmp", "mkdir -p .claude/commands", "sed -i '' s/a/b/ docs/a.md",
@@ -100,7 +116,7 @@ KEEP2 = rows(
 STASH = rows(
     "refused", "isolate", "agent",
     "git stash", "git stash push -u -m x", "git stash pop", "git stash apply", "git stash drop", "git stash clear",
-    "cd sub && git stash", "git -C <own> stash", "git stash -u",
+    "cd sub && git stash", "git -C <own> stash", "git stash -u", "git -C . --work-tree=/tmp stash",
 )
 KEEP_STASH = rows(
     "passes", "isolate", "agent",
@@ -119,6 +135,12 @@ SLICE3 = (
            "git push origin feature\ngit push origin main")
     + rows("passes", "guard", "orchestrator",
            "git push --follow-tags origin feature", "git push --format=x origin feature")
+)
+# found by the review: a `#` inside a word is no comment, and a backslash in a comment joins nothing
+REVIEWED3 = rows(
+    "refused", "guard", "outside",
+    "git push origin x#y \"+main\"", "# note \\\ngit push --force origin x", "echo a \\\\\ngit push -f origin x",
+    "git push origin x --fo\\\nrce",
 )
 KEEP3 = (
     rows("passes", "guard", "outside",
@@ -147,6 +169,15 @@ KEEP_TEXT = rows(
     "git push origin agent", "gh pr merge 3", "git commit -m \"x\" && git push origin agent", "echo ok; gh pr create --fill",
     "grep x f && git push origin agent", "echo \"$(git push origin agent)\"", "echo \"x; git push origin agent\" | sh",
     "echo x > .sdlc/state.json", "echo ok\ngit push origin agent",
+)
+REVIEWED2 = rows(
+    "refused", "isolate", "agent",
+    "rm x#y .git", "touch x" + "{a,b}" * 20,
+)
+KEEP_REVIEWED2 = rows(
+    "passes", "isolate", "agent",
+    "git -C <other> tag > tags.txt", "git -C <other> config user.name > name.txt", "perl -Mstrict -ne 'print' .git/config",
+    "rsync -a --exclude .git ./ docs/", "rsync -a --exclude=.git ./ docs/", "git" + " --git-dir=x" * 30 + " log",
 )
 DELETES = rows(
     "refused", "guard", "orchestrator",
@@ -185,16 +216,32 @@ class Gated(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP1)
 
-    def test_what_an_agent_is_gated_by(self) -> None:
-        self.assert_table(SLICE1)
+    def test_a_write_of_what_gates_an_agent_is_refused(self) -> None:
+        self.assert_table(SLICE1 + UNSAFE_READS + rows("refused", "guard", "agent",
+                                                       "python3 -c 'from pathlib import Path; Path.replace(Path(\"t\"), \"../../.sdlc/fleet.json\")'"))
 
 
 class Landing(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP2)
 
-    def test_git_and_where_a_write_lands(self) -> None:
+    def test_a_write_outside_or_on_control_files_is_refused(self) -> None:
         self.assert_table(SLICE2)
+
+
+class Reviewed(Hooks):
+    def test_forms_the_review_found(self) -> None:
+        self.assert_table(REVIEWED3 + REVIEWED2)
+
+    def test_neighbours_keep_their_answer(self) -> None:
+        self.assert_table(KEEP_REVIEWED2)
+
+    def test_a_denial_is_not_hidden_behind_an_earlier_question(self) -> None:
+        for command in ("echo x > /etc/foo; echo x > .git/config", "find /etc -delete; rm -rf .git", "touch /etc/foo; rm -rf .git"):
+            event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.own), "permission_mode": "default"}
+            out = subprocess.run([sys.executable, str(ROOT / "scripts" / "isolate.py")], input=json.dumps(event), capture_output=True,
+                                 text=True, env=self.role("agent"), check=False)
+            self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", command)
 
 
 class SharedRepository(Hooks):
@@ -211,11 +258,57 @@ class SharedRepository(Hooks):
         self.assert_table(STASH)
 
 
+class LinkedWorktree(Hooks):
+    """The clone is a linked worktree: `.git` is a file that points into the shared repository."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.own / "tree").mkdir()
+        (self.own / "tree" / ".git").write_text(f"gitdir: {self.own}/.git/worktrees/tree\n")
+        (self.own / "module").mkdir()
+        (self.own / "module" / ".git").write_text(f"gitdir: {self.own}/.git/modules/module\n")
+
+    def test_the_stash_is_shared_from_a_linked_worktree_only(self) -> None:
+        self.assert_table(rows("refused", "isolate", "agent", "cd tree && git stash", "git -C tree stash pop"))
+        self.assert_table(rows("passes", "isolate", "agent", "cd module && git stash", "cd tree && git stash list"))
+
+
+class OrchestratorPush(Hooks):
+    def assert_push(self, expected: str, *commands: str) -> None:
+        self.assert_table(rows(expected, "guard", "orchestrator", *commands))
+
+    def git(self, *args: str) -> None:
+        subprocess.run([*GIT, *args], cwd=self.own, check=True, capture_output=True)
+
+    def test_a_bare_push_passes_only_where_git_cannot_reach_the_base(self) -> None:
+        self.git("checkout", "-q", "-b", "feature")
+        self.assert_push("passes", "git push", "git push origin --tags")
+        for key, value in (("push.default", "matching"), ("remote.origin.push", "refs/heads/*"), ("remote.origin.mirror", "true")):
+            with self.subTest(setting=key):
+                self.git("config", key, value)
+                self.assert_push("refused", "git push")
+                self.git("config", "--unset", key)
+
+    def test_a_bare_push_of_a_branch_that_tracks_the_base_is_refused(self) -> None:
+        self.git("remote", "add", "origin", str(self.own))
+        self.git("fetch", "-q", "origin")
+        self.git("checkout", "-q", "-b", "feature", "--track", "origin/main")
+        self.git("config", "push.default", "upstream")
+        self.assert_push("refused", "git push")
+
+    def test_an_alias_or_plumbing_push_is_refused(self) -> None:
+        self.assert_push("refused", "git -c alias.p=push p origin main", "git send-pack origin main")
+
+    def test_without_a_readable_fleet_file_nothing_is_pushed(self) -> None:
+        (self.home / "fleet" / ".sdlc" / "fleet.json").write_text("{")
+        self.assert_push("refused", "git push origin feature")
+
+
 class Pushes(Hooks):
     def test_neighbours_keep_their_answer(self) -> None:
         self.assert_table(KEEP3)
 
-    def test_pushes_and_text(self) -> None:
+    def test_forced_and_base_pushes_are_refused(self) -> None:
         self.assert_table(SLICE3)
 
 

@@ -154,9 +154,17 @@ SORT_FLAGS = r"sort(?:[ \t]+-[bdfnru]+)*"  # -o and --output write a file, --com
 SAFE_SORT = SORT_FLAGS + r"[ \t]*(?=\||$)"
 READING_HOOK = re.compile(r"\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|less|head|tail|grep|wc|ls|git\s+(?:add|diff|show|log|status|blame|commit))\b[^;&<>$`|]*(?:\|\s*(?:(?:head|tail|wc|grep)\b[^;&<>$`|]*|" + SAFE_SORT + r"))*$")  # no rg (--pre) and no sed (e command): either can run a program
 READ_FILES = r"(?:[ \t]+(?!-)[\w./-]+)+"
-READ_PART = (rf"""(?:sed[ \t]+-n[ \t]+(?:\d+,\d+p|'\d+,\d+p'|"\d+,\d+p")|cat){READ_FILES}"""  # one line range: any other sed script can run a program
-             r"(?:[ \t]*\|[ \t]*(?:(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*|" + SORT_FLAGS + r"))*(?:[ \t]+(?:2>&1|2?>/dev/null)(?![^ \t;&|]))*")
-READ_LINE = re.compile(rf"(?:cd[ \t]+[\w./][\w./-]*[ \t]*&&[ \t]*)?{READ_PART}(?:[ \t]*(?:&&|;|\|\|)[ \t]*{READ_PART})*[ \t]*\n*")
+READ_WORD = r"""(?:'[^']*'|"(?:[^"$`\\]|\\.)*"|[\w./@%+,:^-][\w./@%+=,:^-]*)"""  # no pattern, no variable, nothing zsh expands
+READ_WORDS = rf"(?:[ \t]+{READ_WORD})*"
+READ_PIPE = (rf"(?:(?:head|tail|wc)(?:[ \t]+-[nlc]?\d*|[ \t]+\d+)*|cut(?:[ \t]+-[cdf]{READ_WORD}?|[ \t]+[\d,-]+)*|grep{READ_WORDS}|"
+             + SORT_FLAGS + r")")
+READ_PART = (rf"""(?:sed[ \t]+-n[ \t]+(?:\d+,\d+p|'\d+,\d+p'|"\d+,\d+p"){READ_FILES}"""  # one line range: any other sed script can run a program
+             rf"|(?:cat|ls|head|tail|wc|grep){READ_WORDS})"  # none of them writes a file or runs a program, whatever its options
+             rf"(?:[ \t]*\|[ \t]*{READ_PIPE})*(?:[ \t]+(?:2>&1|2?>/dev/null)(?![^ \t;&|]))*")
+READS = rf"{READ_PART}(?:[ \t]*(?:&&|;|\|\|)[ \t]*{READ_PART})*[ \t]*"
+READ_LINE = re.compile(rf"(?:cd[ \t]+[\w./][\w./-]*[ \t]*&&[ \t]*)?{READS}\n*")
+NOTE_LINE = re.compile(  # a quoted heredoc into a text file, then reads
+    r"cat[ \t]*>[ \t]*(?P<file>[\w./-]+\.(?:md|txt))[ \t]*<<'(?P<end>\w+)'\n(?:(?!(?P=end))[^\n]*\n)*(?P=end)(?:\n+" + READS + r")?\n*")
 SEGMENT_END = re.compile(r"&&|\|\||;|\n")
 QUIET = re.compile(r"\s*(?:\d?>\s*/dev/null|2>&1)")
 
@@ -184,9 +192,12 @@ def line_parts(line: str) -> list[str]:
     return [part for start, stop in zip(cuts[::2], cuts[1::2]) if (part := line[start:stop].strip())]
 
 
-def only_reads_the_hook(command: str) -> bool:
+def only_reads_the_hook(command: str, cwd: str) -> bool:
     """Every command in the line is a plain read or a commit, so naming reviewrec.py cannot run it."""
     if READ_LINE.fullmatch(command):
+        return True
+    note = NOTE_LINE.fullmatch(command)
+    if note and may_write(note["file"], cwd):
         return True
     parts = line_parts(QUIET.sub("", without_fed_text(command)))
     return all(READING_HOOK.match(part) or re.fullmatch(r"cd\s+\S+", part) for part in parts)
@@ -398,7 +409,7 @@ def forges_record(command: str, cwd: str = "") -> bool:
         return False
     code = CODE_WRITE.search(command)
     body = command[code.end():] if code else ""
-    runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command)  # the hook runs it, never a command: its payload is whatever stdin says
+    runs_hook = "reviewrec.py" in command and not only_reads_the_hook(command, cwd)  # the hook runs it, never a command: its payload is whatever stdin says
     if code and "fleet.json" in body.lower() and code_writes(body):
         return True  # the live gates: an agent does not write what it is gated by
     return runs_hook or bool(RECORD_WRITE.search(command)) or bool(code and (CODE_FORGE.search(body) or (names_record(command, body, cwd) and code_writes(body))))
@@ -543,19 +554,9 @@ def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     return None
 
 
-def command_lines(command: str) -> list[str]:
-    """The command cut at the newlines the shell acts on, so one line's arguments never run into the next."""
-    joined = command.replace("\\\n", " ")
-    lines, start = [], 0
-    for newline in re.finditer("\n", shellread.mask(joined)):
-        lines.append(joined[start:newline.start()])
-        start = newline.end()
-    return [*lines, joined[start:]]
-
-
 def pushes(command: str) -> list[str]:
     """The arguments of every push on every line."""
-    return [found.group("rest") for line in command_lines(command) for found in PUSH.finditer(line)]
+    return [found.group("rest") for line in shellread.command_lines(command) for found in PUSH.finditer(line)]
 
 
 def forced(command: str) -> bool:

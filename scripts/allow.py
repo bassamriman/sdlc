@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
+import shellread
+
 FLEET_PY = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet.py"))
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 SHELL_SYNTAX = re.compile(r"[;&|<>(){}\\*?\[\]~]")  # unquoted, these chain, redirect or expand: not one plain command
@@ -185,7 +187,7 @@ def forces(word: str) -> bool:
 
 def forcing(push_args: str) -> bool:
     try:
-        words = shlex.split(push_args, comments=True)
+        words = shlex.split(shellread.without_comments(push_args))
     except ValueError:
         words = push_args.split()
     return any(forces(word) for word in words)

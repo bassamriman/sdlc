@@ -37,7 +37,7 @@ class Call(NamedTuple):
 
 
 def calls(command: str, cwd: str | None, nested: bool = False) -> list:
-    text = shellread.without_heredocs(command.replace("\\\n", " "))[0]
+    text = shellread.without_heredocs("\n".join(shellread.command_lines(command)))[0]
     found, folder = [], cwd
     for segment, shown in shellread.segments(text):
         named = shellread.AT_COMMAND.match(shown)
@@ -48,7 +48,7 @@ def calls(command: str, cwd: str | None, nested: bool = False) -> list:
                 found += calls(inner, folder, True)
             continue
         try:
-            words = shlex.split(REDIRECT.sub(" ", segment[at:]).rstrip(" )}"), comments=True)
+            words = shlex.split(REDIRECT.sub(" ", shellread.without_comments(segment[at:])).rstrip(" )}"))
         except ValueError:
             words = segment[at:].split()
         if not words:
