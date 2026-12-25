@@ -1,4 +1,4 @@
-"""Scheduled ticks are the fleet's, not a human's; reflect groups rows by epic and agent, not by folder name."""
+"""Scheduled ticks are a schedule's, not a human's; reflect groups rows by epic and agent, not by folder name."""
 from __future__ import annotations
 
 import sys
@@ -14,10 +14,10 @@ AT = "2026-12-01T10:00:00+00:00"
 
 
 class TickTests(unittest.TestCase):
-    def test_scheduled_ticks_are_tagged_fleet(self) -> None:
+    def test_scheduled_ticks_are_not_the_owners(self) -> None:
         for text in ("Fleet hourly tick: run fleet.py orchestrate --run", "Fleet tick", "Merge check: any PR merged?"):
             row = record.from_event({"hook_event_name": "UserPromptSubmit", "prompt": text, "cwd": "/x"})
-            self.assertEqual(row["by"], "fleet", text)
+            self.assertEqual(row["by"], "schedule", text)
 
 
 class GroupingTests(unittest.TestCase):
