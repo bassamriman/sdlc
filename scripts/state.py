@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -128,17 +132,30 @@ def save(state: dict, cwd: str | None = None) -> None:
     p.write_text(json.dumps(state, indent=2))
 
 
+def status_entries(r: Path) -> tuple[str, list[tuple[str, str]]]:
+    """HEAD's commit ("" before the first one), and (path, the path it was renamed or copied from, or "") per uncommitted
+    change, NUL-separated so non-ASCII, spaces and quotes survive. One git process gives both."""
+    entries = iter(git(r, "-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall",
+                       "--ignore-submodules=none", "--", *EXCLUDE).split("\0"))
+    head, found = "", []
+    for entry in entries:
+        kind = entry[:1]
+        if entry.startswith("# branch.oid "):
+            head = entry.split(" ")[2]
+        elif kind == "?":
+            found.append((entry[2:], ""))
+        elif kind == "1":
+            found.append((entry.split(" ", 8)[8], ""))
+        elif kind == "2":
+            found.append((entry.split(" ", 9)[9], next(entries)))
+        elif kind == "u":
+            found.append((entry.split(" ", 10)[10], ""))
+    return "" if head == "(initial)" else head, found
+
+
 def changed_paths(r: Path) -> list[str]:
-    """Paths with uncommitted changes, NUL-separated so non-ASCII, spaces and quotes survive; a rename yields its new name."""
-    entries, names, i = git(r, "-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "-uall", "--", *EXCLUDE).split("\0"), [], 0
-    while i < len(entries):
-        entry = entries[i]
-        if entry:
-            names.append(entry[3:])
-            if entry[0] in "RC":
-                i += 1
-        i += 1
-    return sorted(names)
+    """Paths with uncommitted changes; a rename yields its new name."""
+    return sorted(new for new, _ in status_entries(r)[1])
 
 
 def file_digest(f: Path) -> bytes:
@@ -150,13 +167,76 @@ def file_digest(f: Path) -> bytes:
         return b"gone"
 
 
-def tree_hash(cwd: str | None = None) -> str:
+def entry_digest(f: Path) -> str:
+    """What a commit of this path would hold: a link's target, a file's exec bit and content, a nested repository's own tree."""
+    try:
+        mode = f.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            return "link " + os.readlink(f)
+    except OSError:
+        return "gone"
+    if stat.S_ISREG(mode):
+        return f"{'exec' if mode & stat.S_IXUSR else 'file'} {hashlib.sha1(file_digest(f)).hexdigest()}"
+    return "repo " + hash_of(snapshot(str(f))) if (f / ".git").exists() else "other"
+
+
+def head_tree(r: Path, head: str) -> str:
+    """The tree of HEAD's commit. The last green check noted its own, so the commit gate, asked before HEAD moves, starts
+    no second git."""
+    if not head:
+        return ""
+    noted = load(str(r)).get("checked_head")
+    if isinstance(noted, list) and len(noted) == 2 and noted[0] == head:
+        return str(noted[1])
+    return git(r, "rev-parse", "--verify", "-q", f"{head}^{{tree}}").strip()
+
+
+def snapshot(cwd: str | None = None) -> tuple[str, dict[str, str]]:
+    """The tree as it is now: HEAD's tree and a digest of every path that differs from it. The tree, not the commit, so
+    the same content keeps its hash under another commit."""
     r = root(cwd)
-    digest = hashlib.sha1()
-    for name in changed_paths(r):
-        digest.update(name.encode())
-        digest.update(file_digest(r / name))
-    return digest.hexdigest()
+    head, entries = status_entries(r)
+    names = sorted({name for entry in entries for name in entry if name})
+    return head_tree(r, head), {name: entry_digest(r / name) for name in names}
+
+
+def hash_of(taken: tuple[str, dict[str, str]]) -> str:
+    return hashlib.sha1(json.dumps(taken).encode()).hexdigest()
+
+
+def tree_hash(cwd: str | None = None) -> str:
+    return hash_of(snapshot(cwd))
+
+
+def commit_tree(cwd: str | None = None) -> str | None:
+    """The id of the tree a commit of everything would give, so "HEAD's tree was tested" stays one rev-parse after the
+    commit. Built with a temporary index and object folder: the repository's own are only read. None when there is no
+    such tree: a nested repository holds changes no commit here can carry, or git refused."""
+    r = root(cwd)
+    if any((r / name / ".git").exists() and git(r / name, "status", "--porcelain", "--ignore-submodules=none")
+           for entry in status_entries(r)[1] for name in entry if name):
+        return None
+    index, objects = (r / git(r, "rev-parse", "--git-path", name).strip() for name in ("index", "objects"))
+    with tempfile.TemporaryDirectory(prefix="sdlc-tree-") as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": f"{scratch}/index", "GIT_OBJECT_DIRECTORY": f"{scratch}/objects",
+               "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+        try:
+            os.mkdir(env["GIT_OBJECT_DIRECTORY"])
+            if index.exists():
+                shutil.copy2(index, env["GIT_INDEX_FILE"])  # its time too, or git would trust a stale entry
+            added = subprocess.run(["git", "add", "-A"], cwd=r, env=env, capture_output=True)
+            written = subprocess.run(["git", "write-tree"], cwd=r, env=env, capture_output=True, text=True)
+        except OSError:
+            return None
+    return written.stdout.strip() if added.returncode == 0 == written.returncode else None
+
+
+def differing(cwd: str | None, before: tuple[str, dict[str, str]], after: tuple[str, dict[str, str]]) -> list[str]:
+    """The paths that are not what they were: by their digest, and by what another HEAD brought."""
+    names = {name for name in {*before[1], *after[1]} if before[1].get(name) != after[1].get(name)}
+    if before[0] != after[0] and before[0] and after[0]:
+        names |= set(git(root(cwd), "diff", "--name-only", "-z", before[0], after[0]).split("\0")) - {""}
+    return sorted(names)
 
 
 def base_ref(r: Path) -> tuple[str, str] | None:
@@ -299,13 +379,17 @@ TRANSITIONS = {
     "unset": lambda s, a: {k: v for k, v in s.items() if k not in a},
 }
 
-RECORDS = ("checked_hash", "checked_base", "checked_definition", "checked_steps", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
+RECORDS = ("checked_hash", "checked_base", "checked_definition", "checked_steps", "checked_commit_tree", "checked_head", "reviewed_head", "reviewed_tree")  # attestations: written by mark_checked and record_review only, never by the CLI an agent can type
 
 
-def mark_checked(cwd: str | None = None, *, definition: str, steps: dict) -> None:
-    """Called by check.py once every step of that definition passed on this exact tree."""
+def mark_checked(cwd: str | None = None, *, definition: str, steps: dict, seen: tuple[str, str | None, str | None] | None = None) -> None:
+    """Called by check.py once every step of that definition passed on this exact tree. `seen` is the (tree hash, base tip,
+    commit tree) the steps ran on; without it they are read now."""
     state = load(cwd)
-    save({**state, "checked_hash": tree_hash(cwd), "checked_base": base_tip(state, cwd), "checked_definition": definition, "checked_steps": steps}, cwd)
+    tree, base, committed = seen or (tree_hash(cwd), base_tip(state, cwd), commit_tree(cwd))
+    head = head_sha(cwd)
+    noted = [head, head_tree(root(cwd), head)] if head else None
+    save({**state, "checked_hash": tree, "checked_base": base, "checked_commit_tree": committed, "checked_head": noted, "checked_definition": definition, "checked_steps": steps}, cwd)
 
 
 def base_tip(state: dict, cwd: str | None = None) -> str | None:

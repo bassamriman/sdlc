@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import events
@@ -106,7 +107,37 @@ def tested(verdicts: dict) -> bool:
     return any(name.startswith("test") and verdict in ("pass", "ratchet") for name, verdict in verdicts.items())
 
 
-def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 0.0) -> dict | None:
+NAMED = 10  # paths said when the tree changed under a run
+
+
+def what_ran_on(stack: dict, root) -> tuple[tuple, str, str | None]:
+    """(tree, definition, base tip): what a green record speaks for."""
+    return st.snapshot(str(root)), st.fingerprint(stack), st.base_tip(st.load(str(root)), str(root))
+
+
+def moved(before: tuple, root) -> list[str]:
+    """Why the run does not speak for what is there now; empty when nothing changed under it."""
+    tree, definition, base = before
+    current = st.definition(root)
+    after = st.snapshot(str(root))
+    why = []
+    if isinstance(current, str) or st.fingerprint(current) != definition:
+        why.append(f"the check definition changed ({st.definition_file(root).name})")
+    if st.base_tip(st.load(str(root)), str(root)) != base:
+        why.append("the base moved")
+    if after != tree:
+        names = st.differing(str(root), tree, after)
+        shown = names[:NAMED]
+        tracked = set(st.git(root, "--literal-pathspecs", "ls-files", "-z", "--", *shown).split("\0")) if shown else set()
+        said = ", ".join(f"tracked: {n}" if n in tracked else n for n in shown) or "HEAD"
+        more = f" and {len(names) - NAMED} more" if len(names) > NAMED else ""
+        why.append(f"the tree changed while the check ran: {said}{more}")
+        if tracked - {""}:
+            why.append("A step that writes a tracked file (a snapshot, a formatter): keep what it wrote, run the check again, commit it with your change.")
+    return why
+
+
+def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 0.0, unmoved: Callable[[], list[str]] | None = None) -> dict | None:
     """Each step's verdict, or None when the tree is not green: a step failed (the run stops there) or nothing ran. Given
     `perf_ran`, the perf gate follows a green sequence and its verdict goes there. The run leaves one row, red or not."""
     verdicts: dict = {}
@@ -119,6 +150,10 @@ def run_checks(stack: dict, root, perf_ran: dict | None = None, waited: float = 
             passed = perf.gate(stack, root, note_step, perf_ran)
             if perf_ran:
                 seconds["perf"] = round(time.monotonic() - began, 2)
+        changed = unmoved() if passed and unmoved else []
+        if changed:
+            print("NOT GREEN, nothing was recorded: " + "\n".join(changed))
+            passed = False
         green = passed  # only now: an interrupted gate leaves a red row
     finally:
         events.check(str(root), {"definition": definition_hash(stack), "steps": {**verdicts, **(perf_ran or {})}, "green": green,
@@ -330,9 +365,15 @@ def main() -> int:
         waited = time.monotonic() - began
         for line in warnings:
             print(line, flush=True)
-        verdicts = run_checks(stack, root, perf_ran, waited)
+        stack = st.definition(root)  # it may have changed while the slot was busy
+        if isinstance(stack, str):
+            print(stack)
+            return 2
+        before = what_ran_on(stack, root)
+        committed = st.commit_tree(str(root))
+        verdicts = run_checks(stack, root, perf_ran, waited, lambda: moved(before, root))
     if verdicts is not None:
-        st.mark_checked(definition=st.fingerprint(stack), steps=verdicts)
+        st.mark_checked(definition=before[1], steps=verdicts, seen=(st.hash_of(before[0]), before[2], committed))
         print(green_line(verdicts, perf_ran))
         print(f"commit record template: {RECORD}")
     for line in warnings:
