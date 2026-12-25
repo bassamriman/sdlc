@@ -13,7 +13,7 @@ from fleet_deps import provide_all, specs_for
 from fleet_disk import allocated, log_freed
 from fleet_launch import write_settings
 from fleet_lifecycle import unpushed
-from fleet_sessions import session_state
+from fleet_sessions import listing_or_none, session_state
 from state import exclude_file
 from fleet_store import add_worktree, ensure_store, remove_workspace, run_git, store_dir
 
@@ -22,7 +22,10 @@ CARRIED = (".sdlc", ".claude")
 
 def blocker(root: Path, fleet: dict, agent: dict) -> str | None:
     repo, name = repo_dir(root, agent), agent["name"]
-    if name == os.environ.get("SDLC_AGENT_NAME") or session_state(root, name) not in ("stopped", "absent"):
+    listing = listing_or_none()
+    if listing is None:
+        return "sessions could not be listed"
+    if name == os.environ.get("SDLC_AGENT_NAME") or session_state(root, name, listing) not in ("stopped", "absent"):
         return "its session is alive; stop it first (claude stop) and migrate again"
     if (repo / ".gitmodules").exists() or run_git(repo, "worktree", "list", "--porcelain").stdout.count("worktree ") > 1:
         return "it has submodules or worktrees of its own"

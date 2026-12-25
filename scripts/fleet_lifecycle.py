@@ -16,7 +16,7 @@ from fleet_single import reset_refusal
 from fleet_state import agent_saved
 from fleet_launch import launch, write_settings
 from fleet_store import NotRemoved, clone, git_try, is_worktree, remove_workspace
-from fleet_sessions import alive, listed_sessions, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
+from fleet_sessions import alive, listed_sessions, listing_or_none, row_of, session_id, session_name, session_state, stop_and_wait, stop_named, wake_now
 
 
 def pause(root: Path, args: list[str]) -> int:
@@ -91,23 +91,23 @@ def unpushed(repo: Path, base: str | None = None) -> list[str]:
     return list(dict.fromkeys(unknown + lost))
 
 
-def retire_plan(root: Path, agent: dict, args: list[str]) -> dict:
-    repo, sid = repo_dir(root, agent), session_id(root, agent["name"])
+def retire_plan(root: Path, agent: dict, args: list[str], listing: list[dict] | None = None) -> dict:
+    repo, sid = repo_dir(root, agent), session_id(root, agent["name"], listing)
     lost = unpushed(repo, load_fleet(root).get("base")) if repo.exists() and "--delete-clone" in args else []
     keep = "--delete-clone" not in args or bool(lost)
     size = clean_clone(repo, clean_names(root), run=False) if keep else {"freed_bytes": tree_bytes(repo.parent) if repo.exists() else 0}
-    return {"agent": agent["name"], "session": sid[:8] if sid else None, "clone": "kept" if keep else str(repo), "unpushed": lost,
+    return {"agent": agent["name"], "session": sid[:8] if sid else None, "delete": "--delete-clone" in args, "clone": "kept" if keep else str(repo), "unpushed": lost,
             "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
 
 
-def keep_reasons(root: Path, agent: dict) -> list[str]:
+def keep_reasons(root: Path, agent: dict, listing: list[dict] | None = None) -> list[str]:
     """Why this agent's session still has something to do. A self-retiring agent is busy by definition."""
     name = agent["name"]
     saved, unread = agent_saved(root, agent), bus.unread_count(root, name)
     reasons = [] if saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
     if unread:
         reasons.append(f"it has {unread} unread message(s)")
-    if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name)) in ("busy", "waiting"):
+    if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name, listing)) in ("busy", "waiting"):
         reasons.append("it is busy" if state == "busy" else "it is waiting on a human")
     return reasons
 
@@ -118,8 +118,8 @@ def retire_run(root: Path, plan: dict) -> str | None:
     if plan["session"] and os.environ.get("SDLC_AGENT_NAME") == plan["agent"]:
         later = f"sleep 20; claude stop {plan['session']}"  # retiring itself: let this turn end first
         subprocess.Popen(["sh", "-c", later], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    elif plan["session"]:
-        stop_and_wait(root, plan["agent"])
+    elif plan["session"] and not stop_and_wait(root, plan["agent"]) and plan["delete"]:
+        return "its process did not stop"
     if plan["clone"] != "kept":
         folder = Path(plan["clone"]).parent
         try:
@@ -142,11 +142,15 @@ def retire(root: Path, args: list[str]) -> int:
     if name is None:
         return 2
     agent = next(a for a in load_fleet(root)["agents"] if a["name"] == name)
-    reasons = [] if "--force" in args else keep_reasons(root, agent)
+    listing = None
+    if "--delete-clone" in args and "--run" in args and (listing := listing_or_none()) is None:  # also with --force
+        print(f"{name} is not retired: the sessions could not be listed (claude agents); nothing was changed")
+        return 2
+    reasons = [] if "--force" in args else keep_reasons(root, agent, listing)
     if reasons:
         print(f"{name} is not retired: {'; '.join(reasons)}. Pass --force to retire it anyway.")
         return 2
-    plan = retire_plan(root, agent, args)
+    plan = retire_plan(root, agent, args, listing)
     if "--run" in args and (why := retire_run(root, plan)):
         print(json.dumps({"not_retired": {**plan, "clone": "kept", "freed_bytes": 0, "freed": human(0), "kept_because": why}}, indent=2))
         return 1

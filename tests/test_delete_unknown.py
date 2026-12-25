@@ -126,5 +126,65 @@ class NeverFallsBackToDeleting(Hermetic):
         self.assertTrue(clone_of(root, "a").exists())
 
 
+@contextlib.contextmanager
+def unlisted():
+    """`claude agents` gives no answer, and the real `claude` is never run."""
+    with fleetpatch.patch("listing_or_none", return_value=None), fleetpatch.patch("listed_sessions", return_value=[]):
+        yield
+
+
+class ListingDoesNotAnswer(Hermetic):
+    def test_the_reaper_removes_nothing_not_even_shared_installs(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"))
+        (root / ".sdlc" / "deps" / "k").mkdir(parents=True)
+        with unlisted():
+            report = fleet_reap.reap(root, run=True, finished=True)
+        self.assertEqual((report["removed"], report["kept"]), ([], [{"agent": "a", "why": "sessions could not be listed"}]))
+        self.assertEqual(report["unlisted"], "sessions could not be listed")
+        self.assertTrue(clone_of(root, "a").exists() and (root / ".sdlc" / "deps" / "k").exists())
+
+    def test_migrate_converts_nothing(self) -> None:
+        root = make_fleet(names=("a",), workspace="clone")
+        with unlisted():
+            report = fleet_migrate.migrate(root, run=True)
+        self.assertEqual(report["skipped"], [{"agent": "a", "why": "sessions could not be listed"}])
+        self.assertTrue((clone_of(root, "a") / ".git").is_dir())
+
+    def test_prune_keeps_copies_when_the_real_session_was_looked_up_in_a_failed_listing(self) -> None:
+        root = make_fleet(names=("a",))
+        copy = {"sessionId": "copy-2", "id": "copy", "name": "sdlc/epic/a", "status": "idle", "pid": os.getpid()}
+        dead = {"sessionId": "old-1", "id": "old", "name": "sdlc/epic/a", "status": "idle"}
+        for rows in ([copy], [dead, copy]):  # the cached id is not listed, or is no longer running
+            with fleetpatch.patch("listed_sessions", return_value=rows), fleetpatch.patch("session_id", return_value="old-1"):
+                self.assertEqual(fleet.prune_victims(root, finished=False), [], rows)
+
+
+class RetireDeleteClone(Hermetic):
+    def retire(self, *flags: str, listing: list | None, stopped: bool = True) -> tuple[Path, int, str]:
+        root, out = make_fleet(names=("a",)), io.StringIO()
+        save_done(clone_of(root, "a"))
+        with fleetpatch.patch("listing_or_none", return_value=listing), fleetpatch.patch("listed_sessions", return_value=listing or []), \
+                fleetpatch.patch("session_id", return_value="0" * 36), fleetpatch.patch("stop_and_wait", return_value=stopped), \
+                contextlib.redirect_stdout(out):
+            code = fleet.retire(root, ["a", "--delete-clone", "--run", *flags])
+        return root, code, out.getvalue()
+
+    def test_a_failed_listing_changes_nothing_with_or_without_force(self) -> None:
+        for flags in ((), ("--force",)):
+            root, code, out = self.retire(*flags, listing=None)
+            self.assertEqual((code, fleet.retired(root), clone_of(root, "a").exists()), (2, set(), True), flags)
+            self.assertIn("could not be listed", out)
+
+    def test_a_process_that_did_not_stop_keeps_the_folder(self) -> None:
+        root, code, out = self.retire(listing=[], stopped=False)
+        self.assertEqual((code, fleet.retired(root), clone_of(root, "a").exists()), (1, set(), True))
+        self.assertIn("its process did not stop", out)
+
+    def test_an_empty_listing_that_succeeded_removes_as_before(self) -> None:
+        root, code, _ = self.retire(listing=[])
+        self.assertEqual((code, fleet.retired(root), clone_of(root, "a").exists()), (0, {"a"}, False))
+
+
 if __name__ == "__main__":
     unittest.main()

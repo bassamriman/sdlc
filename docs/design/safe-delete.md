@@ -33,3 +33,13 @@ sequenceDiagram
         R->>R: kept with the reason (no record, no freed row)
     end
 ```
+
+## A session listing that fails
+
+`listed_sessions()` reads a failed listing as "no sessions". The reaper and `migrate` now ask `listing_or_none()`: on None
+the reaper keeps every done worktree and the shared installs and says `sessions could not be listed`, and `migrate`
+converts nothing. `retire --delete-clone --run` exits 2 and changes nothing, also with `--force`; when the process does
+not stop it keeps the folder, exits 1 and does not mark the agent retired. A plain `retire` is unchanged.
+`prune_victims` drops a copy only when the agent's real session is in the listing it acts on, and never a running copy for
+a real one that is not running: a lookup that failed and fell back to an old cached id cannot make the real session look
+like a duplicate. A failed listing is empty and prunes nothing.
