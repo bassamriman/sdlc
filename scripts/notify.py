@@ -13,8 +13,17 @@ from pathlib import Path
 
 import bus
 import record
+from fleet_saved import saved_in
 
 STATUS = re.compile(r"\*\*(Status|PR)\*\*:?[ \t]*([^*\n]+)")
+
+
+def fields_of(context: str) -> dict:
+    """The Status and PR a context.md says, the status read as the fleet reads it."""
+    fields = dict(STATUS.findall(context))
+    if said := saved_in(context):
+        fields["Status"] = f"{said.line()} - {said.reason}" if said.reason else said.line()
+    return fields
 
 
 def wake_orchestrator(root: Path) -> None:
@@ -80,7 +89,7 @@ def main() -> int:
     path = event.get("tool_input", {}).get("file_path", "")
     if not path.endswith("/.sdlc/context.md") or not os.path.isfile(path):
         return 0
-    fields = dict(STATUS.findall(open(path, encoding="utf-8", errors="replace").read()))
+    fields = fields_of(open(path, encoding="utf-8", errors="replace").read())
     if fields.get("Status"):
         try:
             record.on_status(fields["Status"].strip(), fields.get("PR", "none").strip())

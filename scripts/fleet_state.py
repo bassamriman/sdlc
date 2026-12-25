@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from fleet_core import _load, load_fleet, read_status, reaped_file, repo_dir
+from fleet_saved import saved_in
 
 
 PR_VIEW_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
@@ -18,11 +19,10 @@ hung: set[str] = set()  # what hit its limit: not asked again until the next tic
 
 
 def saved_status(repo: Path) -> str:
-    """The agent's own **Status** line, lower-cased, never inferred from GitHub; in-progress when nothing is saved."""
+    """The word of the agent's own **Status** line, never inferred from GitHub; in-progress when nothing is saved."""
     context = repo / ".sdlc" / "context.md"
-    lines = context.read_text().splitlines() if context.exists() else []
-    line = next((l for l in lines if l.startswith("**Status**")), "")
-    return line.split(":", 1)[-1].strip().lower() or "in-progress"
+    said = saved_in(context.read_text()) if context.exists() else None
+    return said.line() if said else "in-progress"
 
 
 def is_cleaned(root: Path, name: str) -> bool:
