@@ -3,7 +3,6 @@ lost SDLC_DATA_DIR still writes nowhere real. Sorts first, so discovery imports 
 a module run on its own imports it by name. Python 3.9+."""
 from __future__ import annotations
 
-import atexit
 import os
 import shutil
 import subprocess
@@ -13,10 +12,13 @@ import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import test_leftovers
+
+test_leftovers.claim()  # before anything below, or any later module, makes a temporary folder
 REAL_HOME = os.environ.get("HOME", "")
 SANDBOX = tempfile.mkdtemp(prefix="sdlc-test-home-")
 os.environ["HOME"] = SANDBOX
-atexit.register(shutil.rmtree, SANDBOX, True)
 # nor the real claude CLI: whatever a test forgets to patch reaches a stub that fails
 STUBS = Path(SANDBOX) / "stubs"
 STUBS.mkdir()
