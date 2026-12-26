@@ -2,7 +2,7 @@
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status [--owner] | waves |
 launch <agent|orchestrator> [--run] | relaunch <agent> [--run] | reset <agent> [--run] | rename <agent|orchestrator> [--run] |
-retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du [--json] | cleanup [--run] | sweep [--days n] | deps [--run] | land <PR url> | ask <question> --a .. --b .. --recommend a --meanwhile .. --unanswered .. | answer "1 a, 3 b" [--said <the owner's words>] | standing [status|once|run|plist] | sync."""
+retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du [--json] | cleanup [--run] | sweep [--days n] | deps [--run] | land <PR url> | ask <question> --a .. --b .. --recommend a --meanwhile .. --unanswered .. | answer "1 a, 3 b" [--said <the owner's words>] | standing [status|once|run|plist] | sync | plugin [--update [--run]]."""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,7 @@ import bus  # noqa: F401
 import caller
 import decisions
 import gates  # noqa: F401
+import plugin_update
 import trust
 import fleet_standing
 from fleet_core import (  # noqa: F401
@@ -99,7 +100,7 @@ STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
 
 VERBS = frozenset({"init", "status", "waves", "launch", "relaunch", "reset", "rename", "retire", "watch", "ide", "up", "fanout",
                    "fanout-wake", "wake", "pause", "resume", "agents", "view", "trust", "prune", "orchestrate", "du", "cleanup", "sweep",
-                   "deps", "land", "standing", "sync", "ask", "answer"})
+                   "deps", "land", "standing", "sync", "ask", "answer", "plugin"})
 
 
 def relaunch_verb(root: Path, args: list[str]) -> int:
@@ -219,6 +220,8 @@ def main(argv: list[str]) -> int:
         print(json.dumps(init(Path(args[0]), root_arg), indent=2))
         return 0
     root = find_root(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()))
+    if cmd == "plugin":  # about the plugin itself, so it needs no fleet
+        return 2 if refused(root, cmd, args) else plugin_update.command(root, args)
     if root is None and cmd == "up":
         if refused(None, cmd, args):
             return 2

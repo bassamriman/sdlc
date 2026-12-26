@@ -16,6 +16,7 @@ from pathlib import Path
 
 import allow
 import commitscope
+import fleetenv
 import gates
 import isolate
 import notify
@@ -37,8 +38,37 @@ PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 LEASE = re.compile(r"(^|\s)--force-(?:with-lease(=\S*)?|if-includes)(?=\s|$)")  # no force by themselves
-FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust)\b(?P<rest>[^|&;]*)""")
+UNSPELLED = re.compile(r"[$`*?{\[]")  # a word that only the shell can tell
+PYTHON = re.compile(r"python[\d.]*")
+VERB_GATES = {**dict.fromkeys(("launch", "relaunch", "reset", "rename", "orchestrate", "up", "deps"), "launch"),
+              "wake": "wake", "fanout": "wake", "retire": "retire", "prune": "cleanup", "cleanup": "cleanup",
+              "trust": "trust"}  # trust is the owner's own yes: asked for whatever the gates say
+AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust)\b(?P<rest>[^|&;]*)""")  # main's pattern, unchanged
+PLUGIN_AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?[ \t]+(?P<verb>plugin)\b(?P<rest>[^|&;\n]*)""")
+NOT_SPELLED = "sdlc: this line does not spell out the fleet.py verb, so it is held to the strictest gate"
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
+
+
+def unwrapped(line: str) -> str:
+    """Wrapped lines joined, as the shell does before it reads a word."""
+    return line.replace("\\\n", "")
+
+
+def bare(line: str) -> str:
+    """The line with wrapped lines joined whole, then quotes and backslashes gone: what a text search looks at."""
+    return re.sub(r"[\"'\\]", "", unwrapped(line))
+
+
+def may_call(line: str) -> bool:
+    """Whether any reading of fleet_calls could find a call; spares the work on a long command that names neither."""
+    text = bare(line)
+    return "fleet.py" in text.lower() or "plugin" in text
+
+
+def concerns(command: str) -> bool:
+    """Worth judging: as written, or once quotes and wrapped lines are taken out. Either reading is enough."""
+    cleaned = bare(command).replace("FLEET.PY", "fleet.py")
+    return bool(RELEVANT.search(command) or RELEVANT.search(cleaned))
 
 
 def decide(decision: str, reason: str) -> None:
@@ -49,7 +79,13 @@ def ask(gate: str, text: str, mode: str | None, command: str) -> None:
     """A gate set to ask: a prompt where a human is there; in an unattended fleet session a refusal that names the next step."""
     if not gates.unattended(mode):
         return decide("ask", text)
+    if text == NOT_SPELLED:  # nothing to wait for: the same call, written out, is judged by its own gate
+        return decide("deny", f"{text}; write the verb out and run it again")
     notify.gate_blocked(gate, command)
+    if gate == "plugin_update":  # nothing to save as blocked: the owner does it, or nobody
+        own = Path(__file__).with_name("fleet.py")
+        return decide("deny", f"{text}; nobody answers prompts in this mode, so it is denied. The owner runs it in a terminal "
+                              f"of their own: python3 {own} plugin --update --run")
     decide("deny", text + gates.next_step(gate))
 
 
@@ -543,24 +579,74 @@ def behind_base(command: str, cwd: str | None) -> bool:
     return not contains or state.get("checked_base") != tip
 
 
-def fleet_gate(command: str) -> str | None:
-    """The gate an orchestrator's fleet.py command acts under; a dry run (no --run) acts on nothing."""
-    found = FLEET.search(command)
-    if not found or "--run" not in found.group("rest").split():
+def fleet_at(words: list[str]) -> int | None:
+    """Where the command runs fleet.py, by itself or by an interpreter; a script the shell spells counts before `plugin`.
+    One pass: whether an interpreter came before is carried along."""
+    interpreted = False
+    for at, word in enumerate(words):
+        name = os.path.basename(word)
+        if name.lower() == "fleet.py":  # the usual macOS disk opens it under any case
+            if at == 0 or interpreted:
+                return at
+        elif interpreted and "$" in word and words[at + 1:at + 2] == ["plugin"]:
+            return at
+        interpreted = interpreted or "$" in word or name == "uv" or bool(PYTHON.fullmatch(name))
+    return None
+
+
+def fleet_calls(line: str) -> list[list[str]]:
+    """The words after fleet.py for each command of the line that runs it, read as the shell reads them."""
+    if not may_call(line):
+        return []
+    calls = []
+    text = commitscope.without_written(unwrapped(line))  # a file nothing names again left out
+    for part in (text, *(body for _, body in commitscope.FED.findall(text))):
+        for command, _ in fleetenv.commands(part):
+            words = command.words
+            found = fleet_at(words)
+            if found is not None:
+                calls.append(words[found + 1:])
+    # a floor: what the line shows as it stands is judged whatever the words say
+    readings = [line, line.replace("\\\n", " ")] if "\\\n" in line else [line]  # a wrapped update is read joined as well
+    for written in filter(None, (AS_WRITTEN.search(line), *(m for text in readings for m in PLUGIN_AS_WRITTEN.finditer(text)))):
+        calls.append([written.group("verb"), *written.group("rest").split()])
+    return calls
+
+
+def call_gate(words: list[str]) -> str | None:
+    """The gate one call acts under; a dry run (no --run) acts on nothing."""
+    if not words:
         return None
-    verb, rest = found.group("verb"), found.group("rest").split()
-    if verb == "trust":
-        return "trust"  # the owner's own yes: asked for whatever the gates say
-    if verb == "retire":
-        return "clone_delete" if "--delete-clone" in rest else "retire"
-    return {"prune": "cleanup", "cleanup": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
+    verb, rest = words[0], words[1:]
+    if UNSPELLED.search(verb):
+        return "trust"
+    if verb == "plugin":  # it changes every fleet's code, so a word the shell may turn into --run counts as one
+        return "plugin_update" if any(w == "--run" or UNSPELLED.search(w) for w in rest) else None
+    if "--run" not in rest:
+        return None
+    if verb == "retire" and "--delete-clone" in rest:
+        return "clone_delete"
+    return VERB_GATES.get(verb)
+
+
+def fleet_gate(command: str) -> str | None:
+    """The first gate that a fleet.py call of the line acts under."""
+    return next(filter(None, map(call_gate, fleet_calls(command))), None)
+
+
+def fleet_asked(command: str, gate: dict) -> tuple[str, str] | None:
+    """The first call of the line whose gate asks."""
+    for words in fleet_calls(command):
+        acting = call_gate(words)
+        if acting and (acting == "trust" or gate[acting] == "ask"):
+            return acting, NOT_SPELLED if UNSPELLED.search(words[0]) else f"sdlc: confirm fleet action ({acting} gate)"
+    return None
 
 
 def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:
     """The first gate set to ask that this command acts under, with the question to put; None when none does."""
-    acting = fleet_gate(command)
-    if acting and (acting == "trust" or gate[acting] == "ask"):
-        return acting, f"sdlc: confirm fleet action ({acting} gate)"
+    if found := fleet_asked(command, gate):
+        return found
     pushed = pushes(command)
     first = PUSH.search(command)  # read to the next operator too: a $(...) may hold newlines before --delete
     if any(REMOTE_DELETE.search(rest) for rest in [*pushed, *([first.group("rest")] if first else [])]) and gate["branch_delete"] == "ask":
@@ -602,9 +688,8 @@ def forced(command: str) -> bool:
 
 def confirmations(command: str, mode: str | None, cwd: str) -> None:
     """Human gates, from fleet.json or SDLC_GATES; the bare force-push denial never relaxes."""
-    gate, acting = gates.current(), fleet_gate(command)
-    lines = every_line(command)
-    if any(map(forced, lines)) and not (acting and gate[acting] == "ask"):
+    gate, lines = gates.current(), every_line(command)
+    if any(map(forced, lines)):  # refused whatever else is on the line
         return decide("deny", allow.lease_problem("--force") or "sdlc: bare force-push denied; use --force-with-lease")
     leased = next(filter(None, map(allow.lease_problem, (rest for line in lines for rest in pushes(line)))), None)
     problem = leased or targets.problem(command, cwd)
@@ -621,7 +706,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or only_names(command) or not (RELEVANT.search(command) or forges_record(command, event.get("cwd") or "")):
+    if os.environ.get("SDLC_GATE") == "off" or only_names(command) or not (concerns(command) or forges_record(command, event.get("cwd") or "")):
         return 0
     problems = commit_problems(command, event.get("cwd"))
     if problems:
