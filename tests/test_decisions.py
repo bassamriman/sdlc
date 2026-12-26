@@ -5,6 +5,8 @@ import datetime as dt
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -13,7 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-import fleetpatch  # noqa: F401  (puts scripts/ on the path)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import bus
 import decisions
 import fleet
@@ -35,7 +37,7 @@ class Fleet(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.root, True)
         (self.root / ".sdlc").mkdir()
-        spec = {"name": "e", "agents": [{"name": n, "repo": "/nonexistent/o/app.git", "branch": n} for n in AGENTS]}
+        spec = {"name": "e", "gates": {"merge": "ask"}, "agents": [{"name": n, "repo": "/nonexistent/o/app.git", "branch": n} for n in AGENTS]}
         (self.root / ".sdlc" / "fleet.json").write_text(json.dumps(spec))
         for name in (*AGENTS, bus.ORCHESTRATOR):
             (self.root / name / "app" / ".sdlc").mkdir(parents=True)
@@ -133,7 +135,7 @@ class Readers(Fleet):
         self.assertNotIn("(waits on", fleet_status.agent_lines(page)[0])
 
     def test_waiting_on_the_owner_counts_as_a_blocked_spell(self) -> None:
-        start = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+        start = dt.datetime(2026, 1, 1).astimezone()
         rows = [{"kind": "status", "agent": "api", "status": value, "ts": (start + dt.timedelta(minutes=at)).isoformat()}
                 for value, at in (("waiting:owner", 0), ("in-progress", 5), ("waiting:web", 10), ("in-progress", 20))]
         spells = mission.blocked_spells(rows, [], start + dt.timedelta(minutes=30))
@@ -291,6 +293,60 @@ class Page(Questions):
         self.assertIn("web: waits on you, no question asked: the key", self.page())
         self.asked("web")
         self.assertNotIn("web: waits on you", self.page())
+
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+class Texts(Fleet):
+    def skill(self, name: str) -> str:
+        return (REPO / "skills" / name / "SKILL.md").read_text()
+
+    def test_a_fleet_session_gets_the_list_where_a_skill_would_ask_a_person(self) -> None:
+        for name in ("debug", "rebase", "plan", "pr", "wrap", "orchestrate"):
+            with self.subTest(skill=name):
+                self.assertIn('fleet.py" ask', self.skill(name))
+        self.assertIn("skip the two questions", self.skill("why"))
+        self.assertIn("instead of stopping", self.skill("load"))
+        self.assertIn("waiting:<who>", self.skill("save"))
+        for name, order in (("debug", "save **Status**: blocked"), ("rebase", "save **Status**: blocked"), ("orchestrate", "say so and stop")):
+            self.assertNotIn(order, self.skill(name))
+
+    def test_the_start_texts_tell_nobody_to_wait_for_a_person(self) -> None:
+        fleet_: dict = {**self.definition(), "gates": {"push": "ask"}}
+        agent = fleet.launch_command(self.root, fleet_["agents"][0], fleet_)
+        boss = fleet.orchestrator_command(self.root, fleet_)
+        self.assertIn("fleet.py ask", agent)
+        self.assertIn("waiting:<who>", agent)
+        self.assertIn("never assume what cannot be undone", agent)
+        for order in ("wait for that approval", "decision only the human"):
+            self.assertNotIn(order, agent)
+        self.assertNotIn("blocked on a human", boss)
+        self.assertIn("fleet.py ask", boss)
+
+
+class Compact(Fleet):
+    def told(self, name: str) -> str:
+        env = {**os.environ, "SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_NAME": name, "SDLC_AGENT_WORKSPACE": str(self.root / name),
+               "SDLC_GATES": "push=auto,merge=ask"}
+        folder = self.root / name / "app"
+        return subprocess.run([sys.executable, str(REPO / "scripts" / "precompact.py")], input=json.dumps({"cwd": str(folder)}),
+                              cwd=folder, env=env, capture_output=True, text=True, check=True).stdout
+
+    def test_the_brief_gates_questions_and_next_step_are_said_again(self) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=self.root / "api" / "app", check=True)
+        (self.root / "api" / "BRIEF.md").write_text("do it\n")
+        (self.root / "api" / "app" / ".sdlc" / "context.md").write_text("**Status**: in-progress\n**Next**: /sdlc:red slice 2\n")
+        decisions.add(self.root, "api", "Keep the old column?", {"a": "keep", "b": "drop"}, "a", "slice 2", "it stays")
+        decisions.add(self.root, "web", "Not yours?", {"a": "x", "b": "y"}, "a", "m", "u")
+        said = self.told("api")
+        for part in (str(self.root / "api" / "BRIEF.md"), "push=ask", "merge=ask", "#1 Keep the old column?", "/sdlc:red slice 2", "fleet.py"):
+            self.assertIn(part, said)
+        self.assertNotIn("Not yours", said)
+
+    def test_a_damaged_record_does_not_stop_the_compaction(self) -> None:
+        decisions.record_file(self.root).write_text("{broken")
+        self.assertIn("could not be read", self.told("api"))
 
 
 if __name__ == "__main__":

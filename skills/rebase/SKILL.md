@@ -13,4 +13,4 @@ Base is `base_ref`/`base_sha` in `.sdlc/state.json`; `<base>` below is `base_ref
 
 Output, max 8 lines: commits merged or replayed, files touched on both sides, conflicts resolved, check result.
 Next: `/sdlc:save`.
-In a fleet session, an undecidable conflict goes to the orchestrator in one bus message with both sides; save **Status**: blocked and end the turn.
+In a fleet session never guess an undecidable conflict: abort, `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" ask` it (both sides, your recommendation), work on.

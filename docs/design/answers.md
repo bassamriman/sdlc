@@ -70,3 +70,23 @@ sequenceDiagram
 | Text of a session reaches the owner's page | decisions.shown | fixed: markup and links removed, lengths bounded |
 | A write by hand forges a question or an answer | decisions.record_file | deferred: the guard is another agent's file |
 | The orchestrator words `--said` itself | decisions.answer | deferred: not provable; the page shows how each answer came |
+
+## No orders to wait
+
+The fleet's way, said in the start text and in each skill that would ask a person: ask through the list, take the
+recommended answer when it can be undone, go on with other work, and save `waiting:<who>` only when nothing else is
+left. What cannot be undone is never done on an assumption. Outside a fleet the skills ask as before.
+
+| words | before | after |
+|---|---|---|
+| nine skills touched | 3461 | 3418 |
+| agent start text | 340 | 320 |
+| orchestrator start text | 59 | 56 |
+
+## After a compaction
+
+Before: `session.py` (source `compact`) said the gates and the saved Status, Branch and Next; `precompact.py` asked the
+summary to keep slices and decisions, and only with a stack pack. Missing were the brief's path and the open questions.
+`precompact.py` now puts them, with the gates and the next step, into the compaction instructions of every fleet session,
+the orchestrator's too. A damaged record is said and the compaction goes on. This relies on the summary keeping what
+the instructions ask; `session.py` is not changed.

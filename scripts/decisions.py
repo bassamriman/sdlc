@@ -39,7 +39,7 @@ def clean(text: str, longest: int) -> str:
 
 
 def now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now().astimezone()  # aware, and 3.9 has no datetime.UTC
 
 
 def record_file(root: Path) -> Path:
