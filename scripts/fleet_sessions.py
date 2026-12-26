@@ -91,12 +91,16 @@ def jobs_dir() -> Path:
     return Path(os.environ.get("SDLC_JOBS_DIR") or Path.home() / ".claude" / "jobs")
 
 
+def job_folder(row: dict) -> Path | None:
+    key = row.get("id") or str(row.get("sessionId") or "")[:8]
+    return jobs_dir() / str(key) if key else None
+
+
 def quiet_seconds(row: dict) -> float | None:
     """Seconds since the session's job record last changed; None when it has no record (then nothing proves it stuck)."""
-    key = row.get("id") or str(row.get("sessionId") or "")[:8]
-    if not key:
+    record = job_folder(row)
+    if record is None:
         return None
-    record = jobs_dir() / str(key)
     try:
         return time.time() - max(f.stat().st_mtime for f in record.iterdir() if f.is_file())
     except (OSError, ValueError):
@@ -115,7 +119,9 @@ def session_state(root: Path, name: str, listing: list[dict] | None = None) -> s
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
         quiet = quiet_seconds(row)
         limit = load_fleet(root).get("stuck_seconds", STUCK_SECONDS)
-        return "stuck" if quiet is not None and quiet > limit else "busy"
+        import fleet_delivery  # it reads session state from this module
+
+        return "stuck" if quiet is not None and quiet > limit and not fleet_delivery.working(root, name, row) else "busy"
     return "idle" if alive(row) else "stopped"
 
 
@@ -198,11 +204,11 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = (), *, force: b
     return result == "sent"
 
 
-QUIET_RESULTS = ("repeat", "pending", "live", "cooldown", "running")
+QUIET_RESULTS = ("paused", "repeat", "pending", "live", "cooldown", "running")
 
 
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> str:
-    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
+    """sent, or why nothing reached the session: held, cleaned, paused, locked, busy, waiting, absent, repeat, pending, live, cooldown,
     no-command,
     not-stopped, unconfirmed, running, forked or failed."""
     import fleet_delivery  # all three read session state from this module
@@ -213,6 +219,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
         return "held"
     if is_cleaned(root, name):
         return "cleaned"
+    if not force and keys and events.paused(root):  # no keys: a person asked
+        return "paused"  # the account failed: of the fleet's own wakes only the watcher's trial starts a turn
     with fleet_wakes.lock(root, name) as mine:
         if not mine:
             return "locked"
@@ -236,6 +244,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
         if not command:
             return "no-command"
         if live:
+            if not force and (session_state(root, name) != "idle" or not fleet_delivery.overdue(root, name)):
+                return "live"  # a turn or a check began while the command was built
             if not stop_and_wait(root, name):
                 return "not-stopped"
             fleet_wakes.record(root, name, list(keys), "stopped")

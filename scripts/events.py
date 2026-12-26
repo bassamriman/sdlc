@@ -2,9 +2,13 @@
 (record.identity), and carries no command text, file content or message body."""
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
+import fcntl
 import json
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -49,10 +53,197 @@ def classify_denial(reason: str) -> tuple[str, str]:
     return found, policy.group(1) if policy and found == "verdict" else ""
 
 
+# The documented StopFailure values that say the account, not the turn, is the trouble: every session on it fails alike.
+ACCOUNT = ("rate_limit", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error", "cloud_credential_error")
+TRY_EVERY = 720  # seconds
+SAME_OUTAGE = 1800  # a failure this soon after a recovery is not told again
+# The form a usage limit's rendered text takes, as in "resets 3am (Europe/Paris)". Any other wording means no time is known, and one is tried every TRY_EVERY.
+RESETS = re.compile(r"resets (\d{1,2})(?::(\d\d))? ?(am|pm) \(([A-Za-z_]+(?:/[A-Za-z_]+)+)\)")
+
+
+def named_time(text: str, now: float) -> float | None:
+    """The next time of day the text names as the reset; None when it names none."""
+    found = RESETS.search(text)
+    if not found:
+        return None
+    hour, minute, half, zone = found.groups()
+    try:
+        import zoneinfo
+
+        local = dt.datetime.fromtimestamp(now, zoneinfo.ZoneInfo(zone))
+        at = local.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0), minute=int(minute or 0), second=0, microsecond=0)
+    except (ImportError, KeyError, ValueError):
+        return None
+    delay = (at if at > local else at + dt.timedelta(days=1)).timestamp() - now
+    return None if delay > 23 * 3600 else now + delay  # a time just passed reads as almost a day away
+
+
+def pause_file(root: Path) -> Path:
+    return root / "orchestrator" / "pause.json"
+
+
+def pause_state(root: Path) -> dict:
+    try:
+        found = json.loads(pause_file(root).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+@contextlib.contextmanager
+def pause_edit(root: Path):
+    """The pause as a dict to change; several dying sessions write it at once, so under a lock and swapped in whole."""
+    path = pause_file(root)
+    path.parent.mkdir(exist_ok=True)
+    with path.with_suffix(".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        state = pause_state(root)
+        yield state
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, path)
+
+
+def paused(root: Path) -> dict | None:
+    state = pause_state(root)
+    return state if state.get("died") else None
+
+
+SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def own_session(root: Path, name: str, sid: str) -> bool:
+    """The death is this fleet's session: a listed name and, once known, its own id. A claude started from an agent's shell
+    inherits the environment, not the id."""
+    try:
+        fleet = json.loads((root / ".sdlc" / "fleet.json").read_text())
+        listed = [a["name"] for a in fleet["agents"]] + ["orchestrator"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    try:
+        known = json.loads((root / "orchestrator" / "sessions.json").read_text()).get(name)
+    except (OSError, ValueError, AttributeError):
+        known = None
+    return name in listed and (sid == known if known else SESSION_ID.fullmatch(sid) is not None)
+
+
+def account_death(event: dict) -> None:
+    """A fleet session's turn ended on the account: pause the fleet. Only the error's kind and times are kept."""
+    root, error = os.environ.get("SDLC_FLEET_ROOT"), event.get("error")
+    if not root or error not in ACCOUNT or event.get("agent_id"):
+        return
+    name = os.environ.get("SDLC_AGENT_NAME") or "orchestrator"
+    if not own_session(Path(root), name, str(event.get("session_id"))):
+        return
+    now = time.time()
+    said = f"{event.get('error_details', '')} {event.get('last_assistant_message', '')}"
+    named = named_time(said, now)
+    with contextlib.suppress(OSError), pause_edit(Path(root)) as state:
+        if not state.get("died") and (error != state.get("error") or now - state.get("recovered", 0) > SAME_OUTAGE):
+            state.clear()
+            state["since"] = now
+        died = {**state.get("died", {}), name: now}
+        state.update(died=died, error=error, next=named + 120 if named else now + TRY_EVERY)
+
+
+TRIAL_SECONDS = 120  # a trial that has not failed again by then works
+
+
+ADVICE = {"rate_limit": ("a usage limit", "wait for the reset, or raise the limit"),
+          "authentication_failed": ("an expired or invalid login", "run `claude` and /login"),
+          "oauth_org_not_allowed": ("a login the organisation refuses", "run `claude` and /login with an allowed account"),
+          "cloud_credential_error": ("cloud credentials that do not load", "refresh them")}
+
+
+def recovered(root: Path, pause: dict, listing: list[dict]) -> bool:
+    """A session works again: the trial has lasted without failing, or one that died is busy well after its failure. While
+    a trial is under way only its lasting counts."""
+    import fleet_delivery
+
+    trial = pause.get("trial")
+    if trial and time.time() - trial["at"] < TRIAL_SECONDS:
+        return False
+    if trial and all(died < trial["at"] for died in pause["died"].values()):
+        wrote = fleet_delivery.quiet_at(root, trial["name"], listing)[1]
+        if wrote is not None and wrote >= trial["at"]:
+            return True
+    for name, died in pause["died"].items():
+        row, wrote = fleet_delivery.quiet_at(root, name, listing)
+        if row and row.get("status") == "busy" and wrote is not None and wrote > died + TRIAL_SECONDS:
+            return True
+    return False
+
+
+def go_on(root: Path, pause: dict, listing: list[dict]) -> None:
+    """Every session that died goes on, not only the trial: its wakes are owed again, and one message gives it a reason, since
+    one that died with its mail read or its PR open has no other. The trial and a session at work already need none."""
+    import bus
+    import fleet_delivery
+    import fleet_single
+    import fleet_wakes
+
+    trial = pause.get("trial")
+    for name, died in pause["died"].items():
+        fleet_wakes.forget(root, name)
+        tried = trial and name == trial["name"] and died < trial["at"]
+        row = fleet_delivery.quiet_at(root, name, listing)[0]
+        busy = row and row.get("status") == "busy" and not fleet_wakes.turn_ended(root, name, listing)
+        if not tried and not busy:
+            bus.send((root, fleet_single.OUTSIDE), name, "Fleet: the account works again. Look at git status and your last check, "
+                                                         "and continue where you were.")
+
+
+def account_tick(root: Path, listing: list[dict]) -> None:
+    """While the account fails: tell the owner once, try one session when due, and lift the pause when one works."""
+    import fleet_core
+    import fleet_delivery
+    import fleet_single
+    import fleet_wakes
+
+    pause = paused(root)
+    if not pause or not listing:
+        return
+    now = time.time()
+    if recovered(root, pause, listing):
+        with pause_edit(root) as state:
+            if state.get("died") != pause["died"]:
+                return  # one failed while this was looked at
+            state.update(died={}, recovered=now, trial=None)
+        go_on(root, pause, listing)
+        return
+    gated = fleet_wakes.gated(root, "wake")
+    if not pause.get("told"):
+        what, do = ADVICE.get(pause["error"], ("a problem with the account", "check the account"))
+        then = ("the wake gate is not auto, so restart one yourself: fleet.py wake <name> --force-restart --run" if gated
+                else "one session tries again by itself, and the fleet goes on when it works")
+        since = dt.datetime.fromtimestamp(pause["since"]).strftime("%H:%M")
+        fleet_single.log_for_owner(root, f"The fleet is paused since {since}: {what} ({pause['error']}). Nothing is woken. "
+                                         f"You can {do}; {then}.")
+        with pause_edit(root) as state:
+            state["told"] = True
+    trial = pause.get("trial")
+    if now < pause["next"] or (trial and now - trial["at"] < TRIAL_SECONDS) or gated:
+        return
+    # an agent before the orchestrator: the owner types there
+    tries = pause.get("tries", {})  # when each was last tried: the longest ago goes first
+    names = sorted({*pause["died"], *fleet_core.active(root)},
+                   key=lambda n: (tries.get(n, 0), n == "orchestrator", n not in pause["died"], n))
+    tried = None
+    for name in (n for n in names if n not in fleet_core.parked(root)):
+        if result := fleet_delivery.try_one(root, name):
+            tried, tries = {"name": name, "at": now} if result == "sent" else None, {**tries, name: now}
+            break
+    with pause_edit(root) as state:
+        state.update(trial=tried, tries=tries)
+        if all(died < now for died in state.get("died", {}).values()):  # a death since then named its own time
+            state["next"] = now + TRY_EVERY
+
+
 def lifecycle(event: dict) -> dict | None:
     """The row for a session event no tool hook sees: an API error that ended the turn, a session end, an auto-mode denial."""
     name = event.get("hook_event_name")
     if name == "StopFailure":
+        account_death(event)
         helper = event.get("agent_id")  # a helper agent's death is not the fleet session's; the session id is in every row
         return {"kind": "death", "error": short(str(event.get("error", "unknown"))), **({"agent_id": str(helper)[:REASON_MAX]} if helper else {})}
     if name == "SessionEnd":
