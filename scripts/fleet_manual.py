@@ -58,7 +58,13 @@ def wake_active(root: Path, *, run: bool) -> dict:
     if run and fleet_wakes.gated(root, "wake"):
         return {"woken": []}  # the fleet's own wake after a message; the step lists what it holds back
     text = "Fleet: new broadcast, act on the message shown to you. Save only if your status changed."
-    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (own_wake(root, name, text) if run else True)]
+    woken = []
+    for name in (n for n in active(root) if session_state(root, n) in WAKEABLE):
+        sent = own_wake(root, name, text) if run else True
+        if sent is None:  # held lock or closed gate: the next one would only wait for the same
+            break
+        if sent:
+            woken.append(name)
     return {"woken": woken}
 
 

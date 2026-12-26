@@ -28,6 +28,7 @@ from fleet_core import (
     standing_names,
 )
 from fleet_launch import launch, write_settings
+from fleet_reap import release
 from fleet_sessions import (
     alive,
     listed_sessions,
@@ -42,7 +43,7 @@ from fleet_sessions import (
 )
 from fleet_single import HELD_LIMIT, alone, bounded, reset_refusal, stamp
 from fleet_state import agent_saved
-from fleet_store import (  # noqa: F401
+from fleet_store import (  # noqa: F401  (fleet.py re-exports git_out and landed_on from here)
     NotSaved,
     at_risk,
     clone,
@@ -117,23 +118,26 @@ def retire_run(root: Path, plan: dict) -> str | None:
     name = plan["agent"]
     own = os.environ.get("SDLC_AGENT_NAME") == name
     found = fleet_shells.of_agent(root, name) if plan["session"] else None
-    if plan["session"] and not own and not stop_and_wait(root, name) and (plan["delete"] or plan["force"]):
+    stopped = own or not plan["session"] or stop_and_wait(root, name)
+    if not stopped and (plan["delete"] or plan["force"]):
         return "its process did not stop"
-    from fleet_reap import (
-        release,  # here: fleet_reap imports fleet_waves, which imports this module's callers
-    )
-
-    if why := release(root, plan, next(a for a in load_fleet(root)["agents"] if a["name"] == name)):
+    if found is not None:  # before the folder goes: a shell still writing would lose what it wrote
+        plan["shells"] = fleet_shells.report(found) if stopped else "its process did not stop, so its shells were left"
+    fleet = load_fleet(root)
+    agent = next(a for a in fleet["agents"] if a["name"] == name)
+    repo = repo_dir(root, agent)
+    if plan["clone"] != "kept" and repo.exists() and (late := unpushed(repo, fleet.get("base", "main"))):
+        return f"work appeared while it stopped: {'; '.join(late[:3])}"
+    if why := release(root, plan, agent):
         return why
     _store(retired_file(root), sorted(retired(root) | {name}))
-    if found is not None:
-        plan["shells"] = fleet_shells.report(found)
     if plan["session"] and own:
         later = f"sleep 20; claude stop {plan['session']}"  # let this turn end first
         subprocess.Popen(["sh", "-c", later], cwd=root, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return None
 
 
+@alone("nothing was retired")
 def retire(root: Path, args: list[str]) -> int:
     """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session, which stays listed and marked retired.
     Refused, unless --force, while it has unread messages, is busy, or has not itself saved done. The clone stays unless

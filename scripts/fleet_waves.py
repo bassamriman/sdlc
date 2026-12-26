@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import NamedTuple
 
 from fleet_clean import prune
 from fleet_delivery import ending, overdue, post
@@ -20,13 +19,11 @@ from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrust
 from fleet_core import _load, _store, active, launched_file, load_fleet, parked, repo_dir, waves
 from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, start, turn  # noqa: F401
 from fleet_state import landed, pr_merged
-from fleet_store import contains_base, fetched
+from fleet_origin import Origin, ask_origin, base_sha, recorded_tip
+from fleet_store import contains_base
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import WAKEABLE, listing_or_none, session_state, wake_now
-
-
-LS_REMOTE_LIMIT = 30  # seconds: a command that never answers would stop the watcher without a word
 
 
 def launch_new(root: Path, ready: list[str], *, run: bool) -> list[str]:
@@ -123,41 +120,11 @@ def wake_waiting(root: Path, current: dict, *, run: bool, origin: Origin | None 
     return woken, stalled
 
 
-def base_sha(root: Path, fleet: dict) -> str | None:
-    """The base branch's tip as the origin sees it, read from any clone that exists."""
-    for agent in fleet["agents"]:
-        repo = repo_dir(root, agent)
-        if repo.exists():
-            try:
-                out = subprocess.run(["git", "ls-remote", "origin", fleet.get("base", "main")], cwd=repo, capture_output=True, text=True,
-                                     timeout=LS_REMOTE_LIMIT)
-            except subprocess.TimeoutExpired:
-                return None  # the other clones would ask the same origin and wait as long
-            if out.returncode == 0 and out.stdout.strip():
-                return out.stdout.split()[0]
-    return None
-
-
-class Origin(NamedTuple):
-    """What the origin and GitHub said, asked before the step's lock is taken, so nobody is held up by the network."""
-    tip: str | None
-    fetched: frozenset  # clones of open PRs whose fetch of the base worked
-    landed: frozenset  # agents with an open PR that is on the base now
-
-
-def ask_origin(root: Path) -> Origin:
-    fleet = load_fleet(root)
-    by_name = {a["name"]: repo_dir(root, a) for a in fleet["agents"]}
-    names = [e["name"] for e in waves(root)["running"] if e["status"] == "pr-open"]
-    fresh = frozenset(by_name[n] for n in names if by_name[n].exists() and fetched(by_name[n], fleet.get("base", "main")))
-    return Origin(base_sha(root, fleet), fresh, frozenset(n for n in names if landed(root, n)))
-
-
 def base_moved(root: Path, fleet: dict, *, run: bool, origin: Origin | None = None) -> str | None:
     """When the base advanced (a PR merged), tell every agent without waking any: each reads it at its next command or turn
     end. Only an open PR that lacks the new base is woken, by order_rebase."""
     marker, now = root / bus.ORCHESTRATOR / "base.sha", origin.tip if origin else base_sha(root, fleet)
-    before = marker.read_text().strip() if marker.exists() else None
+    before = recorded_tip(root)
     if now is None or now == before:
         return None
     if not run:
@@ -192,6 +159,8 @@ def one_step(root: Path, origin: Origin, *, run: bool, read: bool) -> dict:
         sync(root)
         one_each(root)  # before prune, which would remove a copy without a word
     fleet, current = load_fleet(root), waves(root)
+    if recorded_tip(root) != origin.marker:  # another step recorded a tip while this one waited: ours may be the older one
+        origin = origin._replace(tip=None)
     moved = base_moved(root, fleet, run=run, origin=origin)
     started = launch_new(root, current["ready"], run=run)
     untrusted = untrusted_agents(root, current["ready"], run=run)

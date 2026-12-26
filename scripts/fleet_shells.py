@@ -18,12 +18,14 @@ Groups = dict  # group id -> {(pid, start time)}
 
 
 def table() -> dict[int, tuple[int, int, str]] | None:
-    """pid -> (parent, group, start time) of every process; None when the list cannot be read."""
+    """pid -> (parent, group, start time) of every process still running; None when the list cannot be read. One that
+    ended and only waits to be collected is not running."""
     found = {}
-    for line in (probe(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "lstart="]) or "").splitlines():
+    for line in (probe(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart="]) or "").splitlines():
         with contextlib.suppress(ValueError):
-            pid, parent, group, started = line.split(None, 3)
-            found[int(pid)] = (int(parent), int(group), started.strip())
+            pid, parent, group, state, started = line.split(None, 4)
+            if not state.startswith("Z"):
+                found[int(pid)] = (int(parent), int(group), started.strip())
     return found or None
 
 
@@ -82,20 +84,31 @@ def signal_groups(groups: list[int], number: int) -> None:
             os.killpg(group, number)
 
 
+def wait_for(groups: Groups, seconds: float) -> list[int]:
+    """The proven groups still running after at most `seconds`; a list that cannot be read proves nothing ended."""
+    deadline = time.monotonic() + seconds
+    running = list(groups)
+    while running and time.monotonic() < deadline:
+        time.sleep(0.1)
+        if (seen := still(groups)) is not None:
+            running = seen[0]
+    return running
+
+
 def end(groups: Groups) -> tuple[list[int], list[int]]:
-    """(ended, left): asked to end, then killed. Who is in a group is asked again before each signal."""
+    """(ended, left): asked to end, then killed. Who is in a group is asked again before each signal, and only a group
+    that then has nobody in it is called ended."""
     found = still(groups)
     if found is None:
         return [], sorted(groups)
     ours, unproven = found
     signal_groups(ours, signal.SIGTERM)
-    deadline = time.monotonic() + TERM_WAIT
-    running = ours
-    while running and time.monotonic() < deadline:
-        time.sleep(0.1)
-        running = (still({g: groups[g] for g in ours}) or ([], []))[0]
+    running = wait_for({g: groups[g] for g in ours}, TERM_WAIT)
     signal_groups(running, signal.SIGKILL)
-    return sorted(ours), sorted(unproven)
+    wait_for({g: groups[g] for g in running}, TERM_WAIT)
+    procs = table()
+    ended = [] if procs is None else [g for g in ours if not members(procs, g)]
+    return sorted(ended), sorted({*unproven, *ours} - set(ended))
 
 
 def of_agent(root: Path, name: str) -> Groups | str:

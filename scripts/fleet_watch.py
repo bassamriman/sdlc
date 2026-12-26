@@ -19,7 +19,8 @@ from fleet_delivery import quiet_tick, working
 from fleet_disk import warning
 from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
-from fleet_waves import ask_origin, base_sha, log_merges, orchestrate, wake_waiting
+from fleet_origin import Origin, on_base, open_prs
+from fleet_waves import base_sha, log_merges, orchestrate, wake_waiting
 
 
 WATCH_INTERVAL = 60
@@ -108,10 +109,10 @@ def watch_step(root: Path) -> dict:
 def retry_owed(root: Path) -> None:
     """A wake that found its agent busy, or a SendMessage nobody sent, is owed until the ledger says it landed."""
     try:
-        origin = ask_origin(root)  # before the lock, as a step does
+        landed = on_base(root, open_prs(root))  # before the lock, as a step does; a wake needs nothing else of the origin
         with step(root) as mine:
             if mine:
-                wake_waiting(root, waves(root), run=True, origin=origin)
+                wake_waiting(root, waves(root), run=True, origin=Origin(None, frozenset(), landed, None))
     except Exception:
         log_watch_error(root)
 

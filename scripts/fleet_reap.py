@@ -161,6 +161,17 @@ def workspace_bytes(repo: Path) -> int:
     return allocated(repo, set(), {str(c) for c in shared_copies(repo)})
 
 
+def keep_mail(root: Path, name: str) -> list[str]:
+    """Write every unread message of this agent beside its archive; written whole, so a retry adds nothing twice. A row is
+    another session's text, so nothing in it is taken for granted."""
+    lines = [f"[{r.get('ts')}] {r.get('from')} -> {r.get('to')}: {r.get('text')}" for r in bus.pending(root, name)]
+    if lines:
+        archive = root / ".sdlc" / "archive" / name
+        archive.mkdir(parents=True, exist_ok=True)
+        (archive / "unread.md").write_text("".join(f"{line}\n" for line in lines))
+    return lines
+
+
 def remove(root: Path, agent: dict) -> str:
     """The one way a folder is given up: keep what the fleet still reads (status, PR) before it goes. Only an agent that
     is done is recorded, since the record makes it count as done; returns its status. Whatever cannot be written here
@@ -172,9 +183,7 @@ def remove(root: Path, agent: dict) -> str:
     if (repo / ".sdlc").is_dir():
         shutil.copytree(repo / ".sdlc", archive, dirs_exist_ok=True)
     carry(repo, archive / "ignored", skip={*CLEAN_DEFAULT, ".venv", ".sdlc", ".claude"})  # env files and the like
-    if unread := bus.pending(root, name):
-        with (archive / "unread.md").open("a") as out:
-            out.write("".join(f"{line}\n" for line in bus.lines(unread)))
+    keep_mail(root, name)
     remove_workspace(repo)
     if status["status"] == "done":
         _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": status["pr"]}})  # only what really went
@@ -184,14 +193,18 @@ def remove(root: Path, agent: dict) -> str:
 def release(root: Path, plan: dict, agent: dict) -> str | None:
     """Give up the folder the way the cleanup does, or clean a kept clone; why it could not."""
     if plan["clone"] != "kept":
-        repo = Path(plan["clone"])
-        unread = bus.lines(bus.pending(root, agent["name"]))
+        repo, name = Path(plan["clone"]), agent["name"]
+        archive = root / ".sdlc" / "archive" / name
         try:
-            status = remove(root, agent) if repo.exists() else "done"
+            unread = keep_mail(root, name)
+            if repo.exists():
+                status, plan["archived_to"] = remove(root, agent), str(archive)  # its saved state and ignored files
+            else:
+                status = read_status(root, agent)["status"]
         except (NotRemoved, OSError, shutil.Error) as e:
             return str(e)
         if unread:
-            plan["unread"], plan["unread_kept_in"] = unread, str(root / ".sdlc" / "archive" / agent["name"] / "unread.md")
+            plan["unread"], plan["unread_kept_in"] = unread, str(archive / "unread.md")
         if status != "done":
             plan["done"] = f"not recorded as done: the epic waits for it until `fleet.py reset {agent['name']} --run` or it leaves fleet.json"
         if repo.parent.is_dir() and {p.name for p in repo.parent.iterdir()} <= {"BRIEF.md"}:  # an outbox or notes stay

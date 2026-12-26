@@ -183,7 +183,8 @@ def circle(graph: dict[str, list[dict]]) -> list[str] | None:
 def required_mistakes(fleet: dict) -> list[str]:
     """What init cannot work without, and names it does not give out; a file already in use is not refused for them."""
     lines = []
-    standing = [s.get("name") for s in fleet.get("standing", []) if isinstance(s, dict)]  # each has a folder too
+    listed = fleet.get("standing")
+    standing = [s.get("name") for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []  # each has a folder too
     taken_names = {str(n).casefold() for n in (*FLEET_FOLDERS, *standing)}  # a disk may ignore case
     for agent in (a for a in fleet.get("agents", []) if isinstance(a, dict)):
         who = f"fleet.json: agent {agent.get('name')}: "

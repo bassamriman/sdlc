@@ -75,12 +75,12 @@ def saved_prs(page: Page) -> dict[str, str]:
     """Which agent saved which PR: it names the author of a merge whose branch did not, as after a squash read from git."""
     import merges
 
-    found = {}
+    claims: dict = {}
     for agent in page.fleet["agents"]:
         with contextlib.suppress(Exception):  # one unreadable agent only stays unnamed
             if (pr := saved_pr(page, agent)) and (key := merges.key_of(pr)):
-                found[key] = agent["name"]
-    return found
+                claims.setdefault(key, []).append(agent["name"])
+    return {key: names[0] for key, names in claims.items() if len(names) == 1}  # two claims name nobody
 
 
 def merged_lines(page: Page) -> list[str]:
