@@ -130,7 +130,7 @@ def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:
 
 
 def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), *, show_all: bool = False,
-            since: dt.datetime | None = None) -> dict:
+            since: dt.datetime | None = None, merge_rows: list[dict] | None = None) -> dict:
     return {
         "window": {"records": len(rows), "from": rows[0]["ts"] if rows else None, "to": rows[-1]["ts"] if rows else None},
         "skills": Counter(skill_names(rows)).most_common(),
@@ -143,7 +143,7 @@ def summary(rows: list[dict], feedback: list[dict], hooks: tuple | list = (), *,
         "scan_rules": Counter(rule for r in rows if r["kind"] == "scan" for rule in r.get("rules", [])).most_common(TOP),
         "hook_latency": hook_latency(hooks),
         "fleets": by_fleet(rows),
-        "mission": mission(rows, since),
+        "mission": mission(rows, since, merge_rows),
         "loop": events.summarise(rows),
         "feedback": feedback_view(feedback, show_all),
     }
@@ -168,7 +168,8 @@ def main() -> int:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))
         return 0
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)  # a merge is dated by merged_at, not by when its row was written
-    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:], since=since)}, indent=2))
+    before = only_fleet(read("usage", 2 * days + 14), fleet)  # followed_by_a_fix judges two periods that ended 14 days ago
+    print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:], since=since, merge_rows=before)}, indent=2))
     return 0
 
 
