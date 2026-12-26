@@ -446,7 +446,8 @@ class EndOfLife(Claude):
 
     def retires_itself(self, root: Path) -> None:
         with unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "a"}), contextlib.redirect_stdout(io.StringIO()), \
-                unittest.mock.patch.object(fleet_lifecycle.subprocess, "Popen") as later:
+                unittest.mock.patch.object(fleet_lifecycle.subprocess, "Popen") as later, \
+                fleetpatch.patch("of_agent", return_value="no process is read here"):  # every process starts through Popen
             self.assertEqual(fleet_lifecycle.retire(root, ["a", "--run"]), 0)
             self.assertEqual(self.released(root), [], "never its own folder")
         self.assertIn("claude stop", later.call_args[0][0][2])
