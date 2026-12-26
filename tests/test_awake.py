@@ -120,6 +120,7 @@ class Delivery(unittest.TestCase):
         self.jobs = Path(tempfile.mkdtemp())
         self.root = make_root()
         self.ps = "claude --bg\n"
+        self.lsof: str | None = ""
 
     def job_record(self, *, quiet: float, at: float, flight: dict | None) -> None:
         folder = self.jobs / SID[:8]
@@ -140,8 +141,8 @@ class Delivery(unittest.TestCase):
                 unittest.mock.patch.object(time, "time", return_value=now), \
                 fleetpatch.patch("listed_sessions", return_value=listed), fleetpatch.patch("alive", return_value=True), \
                 fleetpatch.patch("session_state", side_effect=lambda *_: seen.pop(0) if len(seen) > 1 else seen[0]), \
-                fleetpatch.patch("probe", side_effect=lambda command: self.ps if command[0] == "ps" else ""), \
-                fleetpatch.patch("processes", return_value=[]), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("probe", side_effect=lambda command: self.ps if command[0] == "ps" else self.lsof), \
+                fleetpatch.patch("processes", return_value=[(1, 0, 0.0)]), fleetpatch.patch("wake_command", return_value="true"), \
                 fleetpatch.patch("stop_and_wait", return_value=True) as stop, \
                 fleetpatch.patch("resume_with", return_value="sent"):
             keys = [fleet_wakes.unread_key(self.root, to) or "unread:x"]
@@ -198,6 +199,13 @@ class Delivery(unittest.TestCase):
     def test_a_turn_that_begins_before_the_stop_is_not_cut_off(self) -> None:
         self.assertEqual(self.wake(age=500, states=("idle", "busy")), ("live", 0))
 
+    def test_a_check_nobody_can_ask_about_stops_nothing(self) -> None:
+        lock = clone_of(self.root) / ".sdlc" / "check" / "running.lock"
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        self.lsof = None
+        self.assertEqual(self.wake(age=500), ("live", 0))
+
     def test_busy_and_waiting_are_never_stopped(self) -> None:
         for state in ("busy", "stuck", "waiting"):
             self.assertEqual(self.wake(age=5000, states=(state,)), (state, 0))
@@ -216,21 +224,25 @@ class Pause(unittest.TestCase):
         self.now = NOW
 
     def die(self, name: str = "api", error: str = "rate_limit", **extra) -> None:
-        event = {"hook_event_name": "StopFailure", "error": error, **extra}
+        event = {"hook_event_name": "StopFailure", "error": error, "session_id": SID, **extra}
         env = {"SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_NAME": name}
         with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(time, "time", return_value=self.now):
             events.lifecycle(event)
 
-    def tick(self, after: float, *, quiet: float = 0, status: str = "idle") -> int:
+    def tick(self, after: float, *, quiet: float = 0, status: str = "idle", states: tuple = ("stopped",), answer: str = "sent") -> int:
         """The watcher looks `after` seconds past the start; how many sessions it resumed."""
         now = NOW + after
         listed = [dict(row(status), pid=500)]
+        seen = list(states)
         with unittest.mock.patch.object(time, "time", return_value=now), fleetpatch.patch("quiet_seconds", return_value=quiet), \
-                fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("session_row", return_value=listed[0]), \
+                fleetpatch.patch("session_state", side_effect=lambda *_: seen.pop(0) if len(seen) > 1 else seen[0]), \
+                fleetpatch.patch("session_id", return_value=SID), fleetpatch.patch("stop_and_wait", return_value=True), \
+                fleetpatch.patch("processes", return_value=[(1, 0, 0.0)]), \
+                fleetpatch.patch("probe", side_effect=lambda command: "claude\n" if command[0] == "ps" else ""), fleetpatch.patch("session_row", return_value=listed[0]), \
                 fleetpatch.patch("confirm_gone", return_value=True), fleetpatch.patch("wake_command", return_value="true"), \
-                fleetpatch.patch("resume_with", return_value="sent") as resume, fleetpatch.patch("active", return_value=["api"]), \
+                fleetpatch.patch("resume_with", return_value=answer) as resume, fleetpatch.patch("active", return_value=["api"]), \
                 fleetpatch.patch("log_for_owner", side_effect=lambda _root, text: self.said.append(text)):
-            fleet_delivery.account_tick(self.root, listed)
+            events.account_tick(self.root, listed)
         return resume.call_count
 
     def test_a_usage_limit_pauses_the_fleet_until_the_time_it_names_and_keeps_no_message(self) -> None:
@@ -284,6 +296,63 @@ class Pause(unittest.TestCase):
         self.assertEqual(self.tick(900, quiet=10), 0)
         self.assertIsNotNone(events.paused(self.root))
         self.assertEqual(self.tick(1500), 1)
+
+    def test_a_death_from_a_session_that_is_not_the_fleets_pauses_nothing(self) -> None:
+        self.die("nobody")
+        self.die(session_id="s")
+        (self.root / "orchestrator").mkdir(exist_ok=True)
+        (self.root / "orchestrator" / "sessions.json").write_text(json.dumps({"api": "another-session"}))
+        self.die()
+        self.assertIsNone(events.paused(self.root))
+
+    def test_a_named_time_just_passed_is_not_read_as_tomorrow(self) -> None:
+        self.assertEqual(events.named_time(LIMIT, NOW), RESET)
+        self.assertIsNone(events.named_time(LIMIT, RESET + 120))
+        self.assertEqual(events.named_time(LIMIT, RESET + 5400), RESET + 86400)
+        self.assertEqual(events.named_time("resets 12:30am (America/New_York)", NOW), RESET + 4.5 * 3600)
+        for text in ("resets 8pm (Nowhere/Town)", "resets tomorrow"):
+            self.assertIsNone(events.named_time(text, NOW), text)
+
+    def test_a_trial_that_is_busy_does_not_lift_the_pause_before_it_has_lasted(self) -> None:
+        self.die()
+        self.assertEqual(self.tick(730), 1)
+        self.tick(800, status="busy")
+        self.assertIsNotNone(events.paused(self.root))
+
+    def test_a_failed_session_busy_well_after_its_failure_lifts_the_pause(self) -> None:
+        self.die()
+        self.tick(100, status="busy")
+        self.assertIsNotNone(events.paused(self.root))
+        self.tick(200, status="busy")
+        self.assertIsNone(events.paused(self.root))
+
+    def test_one_trial_stops_at_the_first_session_it_touched_whatever_came_of_it(self) -> None:
+        self.die()
+        self.die("orchestrator")
+        self.assertEqual(self.tick(730, answer="failed"), 1)
+
+    def test_an_idle_session_is_only_tried_when_nothing_of_its_own_is_at_work(self) -> None:
+        self.die()
+        self.assertEqual(self.tick(730, states=("idle",), quiet=10), 0)
+        self.assertEqual(self.tick(1500, states=("idle", "busy"), quiet=500), 0)
+        self.assertEqual(self.tick(2300, states=("idle",), quiet=500), 1)
+
+    def test_a_persons_wake_goes_through_a_pause_and_the_fleets_own_does_not(self) -> None:
+        self.die()
+        with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("confirm_gone", return_value=True), \
+                fleetpatch.patch("listed_sessions", return_value=[]), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("resume_with", return_value="sent"):
+            self.assertEqual(fleet_sessions.attempt_wake(self.root, "api", "go", ["unread:1"]), "paused")
+            self.assertEqual(fleet_sessions.attempt_wake(self.root, "api", "go"), "sent")
+
+    def test_another_kind_of_failure_after_a_recovery_is_told(self) -> None:
+        self.die()
+        self.tick(100)
+        self.tick(200, status="busy")
+        self.now = NOW + 300
+        self.die(error="authentication_failed")
+        self.tick(400)
+        self.assertEqual(len(self.said), 2)
 
     def test_the_status_page_shows_the_pause(self) -> None:
         self.die()

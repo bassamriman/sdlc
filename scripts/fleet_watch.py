@@ -15,7 +15,7 @@ import merges
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
-from fleet_delivery import account_tick, quiet_tick, working
+from fleet_delivery import quiet_tick, working
 from fleet_disk import warning
 from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
@@ -135,7 +135,7 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     if tight := warning(root):
         tell_owner(root, tight)
     last = last or now
-    account_tick(root, listing)
+    events.account_tick(root, listing)
     if events.paused(root):
         return last, owed, False  # whatever changed is looked at once a session works again
     quiet_tick(root, listing)

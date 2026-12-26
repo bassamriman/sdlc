@@ -219,8 +219,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
         return "held"
     if is_cleaned(root, name):
         return "cleaned"
-    if not force and events.paused(root):
-        return "paused"  # the account failed: only the watcher's one trial starts a turn
+    if not force and keys and events.paused(root):  # no keys: a person asked
+        return "paused"  # the account failed: of the fleet's own wakes only the watcher's trial starts a turn
     with fleet_wakes.lock(root, name) as mine:
         if not mine:
             return "locked"

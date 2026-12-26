@@ -13,7 +13,7 @@ import bus
 import events
 import fleet_sessions
 import fleet_wakes
-from fleet_core import _load, _store, active, load_fleet, parked, read_status, repo_dir
+from fleet_core import _load, _store, active, load_fleet, read_status, repo_dir
 from fleet_single import OUTSIDE, log_for_owner
 
 UNREAD_RESTART_SECONDS = 120
@@ -31,18 +31,18 @@ PROBE_LIMIT = 10  # seconds: ps and lsof
 BUSY_CPU = 5.0  # percent, over all of a session's children: idle servers stay under it
 
 
-def probe(command: list[str]) -> str:
-    """What a command printed; empty when it cannot run or does not answer in time."""
+def probe(command: list[str]) -> str | None:
+    """What a command printed; None when it cannot run or does not answer in time."""
     try:
         return subprocess.run(command, capture_output=True, text=True, timeout=PROBE_LIMIT, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
-        return ""
+        return None
 
 
 def processes() -> list[tuple[int, int, float]]:
     """(pid, parent, percent of a processor) of every process."""
     found = []
-    for line in probe(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pcpu="]).splitlines():
+    for line in (probe(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pcpu="]) or "").splitlines():
         with contextlib.suppress(ValueError):
             pid, parent, cpu = line.split()
             found.append((int(pid), int(parent), float(cpu.replace(",", "."))))
@@ -61,14 +61,17 @@ def children_cpu(pid: int) -> float:
     return total
 
 
-def clone_check_runs(root: Path, name: str) -> bool:
+def clone_check_runs(root: Path, name: str) -> bool | None:
     """A check holds .sdlc/check/running.lock open for as long as it runs. lsof only looks: a probe lock would make a check
-    that is starting wait."""
+    that is starting wait. None when lsof gave no answer."""
     agent = next((a for a in load_fleet(root)["agents"] if a["name"] == name), None)
     if not agent:
         return False
     lock = repo_dir(root, agent) / ".sdlc" / "check" / "running.lock"
-    return lock.exists() and bool(probe(["lsof", "-t", "--", str(lock)]).strip())
+    if not lock.exists():
+        return False
+    held = probe(["lsof", "-t", "--", str(lock)])
+    return None if held is None else bool(held.strip())
 
 
 def holds_slot(root: Path, name: str) -> bool:
@@ -89,12 +92,15 @@ def working(root: Path, name: str, row: dict) -> str | None:
 
 
 def in_flight(row: dict) -> bool:
-    """The job record lists work of the session's own that is still to come back: stopping it would lose that."""
+    """The job record lists work of the session's own that is still to come back, or it cannot be read."""
     folder = fleet_sessions.job_folder(row)
-    try:
-        flight = _load(folder / "state.json", {}).get("inFlight") if folder else None
-    except (OSError, ValueError, AttributeError):
+    record = folder / "state.json" if folder else None
+    if not record or not record.exists():
         return False
+    found = _load(record, None)
+    if not isinstance(found, dict):
+        return True
+    flight = found.get("inFlight")
     return isinstance(flight, dict) and bool(flight.get("tasks") or flight.get("queued"))
 
 
@@ -105,21 +111,32 @@ def attached(row: dict) -> bool:
     return not listed or re.search(rf"claude\S*\s+attach\s+{short}", listed) is not None
 
 
+def left_alone(root: Path, name: str, row: dict | None) -> float | None:
+    """Seconds the session has done nothing, when stopping it loses nothing: its job record is older than the limit, no work
+    of its own shows, no person is on it, and every question about that got an answer. Else None."""
+    quiet = fleet_sessions.quiet_seconds(row) if row else None
+    own = OWNER_RESTART_SECONDS if name == bus.ORCHESTRATOR else UNREAD_RESTART_SECONDS
+    if row is None or quiet is None or quiet <= load_fleet(root).get("unread_restart_seconds", own):
+        return None
+    if in_flight(row) or clone_check_runs(root, name) is None or working(root, name, row) or attached(row):
+        return None
+    if int(row.get("pid") or 0) > 1 and not processes():
+        return None
+    return quiet
+
+
 def overdue(root: Path, name: str) -> str | None:
-    """Why a live idle session may be restarted, else None: its oldest unread message and its job record are both older than
-    the limit, and nothing shows work of its own or a person on it. No job record proves nothing, so it restarts nothing."""
+    """Why a live idle session may be restarted, else None: its oldest unread message is older than the limit and it has been
+    left alone for as long. No job record proves nothing, so it restarts nothing."""
     waiting = bus.waking(root, name)
     if not waiting:
         return None
     age = time.time() - dt.datetime.fromisoformat(waiting[0]["ts"]).timestamp()
-    row = fleet_sessions.session_row(root, name)
-    quiet = fleet_sessions.quiet_seconds(row) if row else None
     own = OWNER_RESTART_SECONDS if name == bus.ORCHESTRATOR else UNREAD_RESTART_SECONDS
-    if row is None or quiet is None or min(age, quiet) <= load_fleet(root).get("unread_restart_seconds", own):
+    if age <= load_fleet(root).get("unread_restart_seconds", own):
         return None
-    if in_flight(row) or working(root, name, row) or attached(row):
-        return None
-    return f"unread {int(age)}s, idle {int(quiet)}s"
+    quiet = left_alone(root, name, fleet_sessions.session_row(root, name))
+    return None if quiet is None else f"unread {int(age)}s, idle {int(quiet)}s"
 
 
 def cooling(root: Path, name: str) -> bool:
@@ -171,109 +188,34 @@ def tell_forked(root: Path, name: str) -> None:
                      f"Look for a live process of its session in `claude agents`.")
 
 
-TRIAL_SECONDS = 120  # a trial that has not failed again by then works
-
-
 QUIET_FLEET_SECONDS = 900
-
-
-ADVICE = {"rate_limit": ("a usage limit", "wait for the reset, or raise the limit"),
-          "authentication_failed": ("an expired or invalid login", "run `claude` and /login"),
-          "oauth_org_not_allowed": ("a login the organisation refuses", "run `claude` and /login with an allowed account"),
-          "cloud_credential_error": ("cloud credentials that do not load", "refresh them")}
 
 
 def quiet_at(root: Path, name: str, listing: list[dict]) -> tuple[dict | None, float | None]:
     """The session's row, and when its job record last changed."""
-    row = next((r for r in listing if r.get("name") == fleet_sessions.session_name(root, name)), None)
+    row = fleet_sessions.row_of(listing, fleet_sessions.session_id(root, name, listing))
     quiet = fleet_sessions.quiet_seconds(row) if row else None
     return row, None if quiet is None else time.time() - quiet
 
 
-def recovered(root: Path, pause: dict, listing: list[dict]) -> bool:
-    """A session works again: the trial has lasted without failing, or one that died is busy well after its failure."""
-    trial = pause.get("trial")
-    if trial and time.time() - trial["at"] >= TRIAL_SECONDS and all(died < trial["at"] for died in pause["died"].values()):
-        wrote = quiet_at(root, trial["name"], listing)[1]
-        if wrote is not None and wrote >= trial["at"]:
-            return True
-    for name, died in pause["died"].items():
-        row, wrote = quiet_at(root, name, listing)
-        if row and row.get("status") == "busy" and wrote is not None and wrote > died + TRIAL_SECONDS:
-            return True
-    return False
-
-
-def try_one(root: Path, name: str) -> bool:
-    """Resume one session to see whether the account works; a live one only when stopping it loses nothing."""
-    with fleet_wakes.lock(root, name) as mine:
-        state = fleet_sessions.session_state(root, name) if mine else None
-        if state not in ("idle", "stopped"):
-            return False
-        if state == "idle":
-            row = fleet_sessions.session_row(root, name)
-            quiet = fleet_sessions.quiet_seconds(row) if row else None
-            if row is None or quiet is None or (name == bus.ORCHESTRATOR and quiet <= OWNER_RESTART_SECONDS):
-                return False
-            if in_flight(row) or working(root, name, row) or attached(row):
-                return False
-        command = fleet_sessions.wake_command(root, name, "Fleet: the account failed earlier. Continue where you were.")
-        if not command:
-            return False
-        stopped = fleet_sessions.stop_and_wait(root, name) if state == "idle" else fleet_sessions.confirm_gone(root, name)
-        if not stopped:
-            return False
-        result = fleet_sessions.resume_with(command)
-        log(root, name, "trial", result, "the account failed earlier")
-        return result == "sent"
-
-
-def account_tick(root: Path, listing: list[dict]) -> None:
-    """While the account fails: tell the owner once, try one session when due, and lift the pause when one works."""
-    pause = events.paused(root)
-    if not pause or not listing:
-        return
-    now = time.time()
-    if recovered(root, pause, listing):
-        for name in pause["died"]:
-            fleet_wakes.forget(root, name)  # its wakes never reached a turn: they are owed again
-        with events.pause_edit(root) as state:
-            state.update(died={}, recovered=now, trial=None)
-        return
-    if not pause.get("told"):
-        what, do = ADVICE.get(pause["error"], ("a problem with the account", "check the account"))
-        since = dt.datetime.fromtimestamp(pause["since"]).strftime("%H:%M")
-        log_for_owner(root, f"The fleet is paused since {since}: {what} ({pause['error']}). Nothing is woken. You can {do}; "
-                            f"one session tries again by itself, and the fleet goes on when it works.")
-        with events.pause_edit(root) as state:
-            state["told"] = True
-    trial = pause.get("trial")
-    if now < pause["next"] or (trial and now - trial["at"] < TRIAL_SECONDS) or fleet_wakes.gated(root, "wake"):
-        return
-    # an agent before the orchestrator: the owner types there
-    names = sorted({*pause["died"], *active(root)}, key=lambda n: (n == bus.ORCHESTRATOR, n not in pause["died"], n))
-    tried = next((n for n in names if n not in parked(root) and try_one(root, n)), None)
-    with events.pause_edit(root) as state:
-        state.update(next=now + events.TRY_EVERY, trial={"name": tried, "at": now} if tried else None)
-
-
 def last_activity(root: Path, names: list[str], listing: list[dict]) -> float | None:
-    """The newest turn, check, commit or message; None when there is no sign of any of them."""
-    times = []
-    for name in [*names, bus.ORCHESTRATOR]:
-        row, wrote = quiet_at(root, name, listing)
-        if row and row.get("status") == "busy" and working(root, name, row):
-            times.append(time.time())
-        times.append(wrote)
+    """The newest turn, check, commit or message; None when there is no sign of any of them. The signs that cost a process
+    are asked for only when the files alone say the fleet is quiet."""
+    rows = {name: quiet_at(root, name, listing) for name in [*names, bus.ORCHESTRATOR]}
+    times = [wrote for _, wrote in rows.values()]
     files = [p for p in root.glob("*/outbox.jsonl") if p.parent.name != OUTSIDE] + list((root / ".sdlc" / "slots").glob("*.lock"))
-    for agent in load_fleet(root)["agents"]:
-        repo = repo_dir(root, agent)
-        files += list((repo / ".sdlc" / "check").glob("*"))
-        committed = probe(["git", "-C", str(repo), "log", "-1", "--format=%ct"]).strip() if repo.exists() else ""
-        times.append(float(committed) if committed.isdigit() else None)
-    for path in files:
+    repos = [repo_dir(root, agent) for agent in load_fleet(root)["agents"]]
+    for path in files + [p for repo in repos for p in (repo / ".sdlc" / "check").glob("*")]:
         with contextlib.suppress(OSError):
             times.append(path.stat().st_mtime)
+    newest = max((t for t in times if t is not None), default=None)
+    if newest is not None and time.time() - newest < QUIET_FLEET_SECONDS:
+        return newest
+    if any(row and row.get("status") == "busy" and working(root, name, row) for name, (row, _) in rows.items()):
+        return time.time()
+    for repo in repos:
+        committed = (probe(["git", "-C", str(repo), "log", "-1", "--format=%ct"]) or "").strip() if repo.exists() else ""
+        times.append(float(committed) if committed.isdigit() else None)
     return max((t for t in times if t is not None), default=None)
 
 

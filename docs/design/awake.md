@@ -9,7 +9,8 @@ as working, and raises no alarm and reads as `busy` rather than `stuck`, when on
 - `lsof` shows the clone's `.sdlc/check/running.lock` open (`lsof` only looks, so a check that is starting never waits);
 - the session's descendants together use at least 5% of a processor (this covers the orchestrator, which has no clone).
 
-`lsof` and `ps` have a 10 second limit. No answer is no evidence, so the alarm is raised and says what was not found.
+`lsof` and `ps` have a 10 second limit. No answer is no evidence for an alarm, so it is raised and says what was not found;
+for a stop it is the opposite: nothing is stopped unless every question got an answer and the job record can be read.
 
 An alarm is one line: when the session last wrote, what was not found, how to look. A restart comes last.
 
@@ -75,7 +76,7 @@ Limit: someone attached from inside the agent view leaves no process or field th
 
 | Pitfall | Where | State |
 |---|---|---|
-| stopping a session that waits on its own background work | `fleet_delivery.in_flight`, `working` | fixed (verified by test) |
+| stopping a session that waits on its own background work | `fleet_delivery.left_alone` | fixed (verified by test) |
 | a turn begins between the decision and the stop | `fleet_sessions.attempt_wake` | narrowed to seconds |
 | the job record's `inFlight` field is not documented; if it goes, only the check and child signals remain | `fleet_delivery.in_flight` | deferred (inferred) |
 | attach from the agent view cannot be seen | `fleet_delivery.attached` | deferred, accepted |
@@ -85,8 +86,9 @@ Limit: someone attached from inside the agent view leaves no process or field th
 `StopFailure` gives `error`, and optionally `error_details` and `last_assistant_message`; no field carries a reset time.
 `rate_limit`, `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error` and
 `cloud_credential_error` are the account's: every session on it fails alike. The hook writes only the kind and times to
-`orchestrator/pause.json`, never the text. A usage limit's text was seen to end `resets 8pm (America/New_York)`: that
-form alone is read for a time; anything else is tried every 12 minutes.
+`orchestrator/pause.json`, never the text. A death counts only when its session id is that agent's (when none is known yet,
+an id of the right shape from a listed name), since a claude started from an agent's shell inherits the environment. A usage limit's text was seen to end `resets 8pm (America/New_York)`: that
+form alone is read for a time; a time just passed, or any other wording, means a try every 12 minutes.
 
 ```mermaid
 stateDiagram-v2
@@ -96,8 +98,9 @@ stateDiagram-v2
   paused --> working: a trial has lasted 120s, or a failed session is busy again
 ```
 
-While paused nothing is woken or asked to ring (`paused`), except `--force-restart` and the watcher's one trial, which
-the wake gate must allow. The owner is told once (log and desktop notification), and the status page shows the pause. A
+While paused the fleet's own wakes and rings are held back (`paused`). A person's `fleet.py wake` still goes through. The
+watcher's one trial needs the wake gate at auto, ends at the first session it touches, and stops a live one only under the
+same rules as delivery; when the gate is not auto the notice says to wake one by hand. The owner is told once (log and desktop notification), and the status page shows the pause. A
 failure within 30 minutes of a recovery is the same outage. On recovery the failed sessions' wake ledgers are cleared, so
 what they were owed is delivered again.
 
@@ -107,7 +110,10 @@ agent's status. Nothing open is silence; new activity starts a new spell.
 | Pitfall | Where | State |
 |---|---|---|
 | several dying sessions write the pause at once | `events.pause_edit` | fixed: lock and atomic swap |
-| the trial stops a session that is at work or attached | `fleet_delivery.try_one` | fixed (verified by the same guards as delivery) |
+| the trial stops a session that is at work or attached | `events.try_one`, `fleet_delivery.left_alone` | fixed (verified) |
+| a trial seen busy lifts the pause before it has lasted | `events.recovered` | fixed (verified) |
+| a death written while the watcher lifts the pause is lost | `events.account_tick` | fixed (inferred: compared under the lock) |
+| a limit raised early is not tried before the named time | `events.account_death` | deferred: a person's wake goes through |
 | the reset wording changes | `events.RESETS` | safe: falls back to every 12 minutes |
 | a trial that retries for over 120s before failing lifts the pause early | `fleet_delivery.recovered` | deferred: it pauses again, without a second notice |
 | a brief per-minute limit pauses the fleet for up to 12 minutes | `events.ACCOUNT` | deferred: the hook does not tell the two apart |
