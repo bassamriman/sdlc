@@ -2,7 +2,7 @@
 """Answers what the plugin only believes about Claude Code. The owner runs it once, from their own terminal.
 
 CLI: live_probe.py [--run] [--only <part>] [--folder <trusted folder>]. Without --run it says what it would do and
-starts nothing. Python 3.9+."""
+starts nothing. When the first session fails, the run ends there with exit code 1. Python 3.9+."""
 from __future__ import annotations
 
 import argparse
@@ -39,6 +39,7 @@ from live_probe_run import (
 
 INSIDE = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_EPIC")
 PREFIX = "sdlc-live-probe-"
+NOT_STARTED = Verdict(Answer.UNCLEAR, "not started, the first session already failed")
 
 
 @dataclass(frozen=True)
@@ -95,19 +96,23 @@ def attempt(part: Part, ledger: Ledger, folder: Path) -> Verdict:
         return Verdict(Answer.UNCLEAR, f"the probe itself failed ({type(problem).__name__})")
 
 
-def results(parts: tuple, root: Path) -> list:
-    """Every part's result. After a Ctrl-C no further part starts, and each one left says so."""
+def results(parts: tuple, root: Path) -> tuple:
+    """(every part's result, whether the first session failed). After that, or a Ctrl-C, no further part starts, and each
+    one left says so."""
     ledger, done, left = Ledger(deadline=time.monotonic() + TOTAL_SECONDS), [], list(parts)
     try:
         while left:
             before = ledger.spent
             done.append(Result(left[0].name, attempt(left[0], ledger, root / left[0].name), ledger.spent - before))
             left.pop(0)
+            if ledger.broken:
+                done += [Result(part.name, NOT_STARTED, 0.0) for part in left]
+                break
     except KeyboardInterrupt:
         stopped = Verdict(Answer.UNCLEAR, "the run was interrupted")
         unreported = ledger.spent - sum(result.usd for result in done)
         done += [Result(part.name, stopped, unreported if part is left[0] else 0.0) for part in left]
-    return done
+    return done, ledger.broken
 
 
 def version() -> str:
@@ -151,13 +156,13 @@ def run(parts: tuple, place: Path) -> int:
         signal.signal(name, interrupt)
     root = Path(tempfile.mkdtemp(prefix=PREFIX, dir=place))
     try:
-        done, claude = results(parts, root), version()
+        (done, broken), claude = results(parts, root), version()
     finally:
         removed(root)
     text = f"# Live probe\n\nClaude Code {claude}, model {MODEL}, {time.strftime('%Y-%m-%d')}.\n\n{table(done)}\n"
     print(text)
     print(shown(write(text)))
-    return 0
+    return 1 if broken else 0
 
 
 def arguments() -> argparse.ArgumentParser:

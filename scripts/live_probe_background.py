@@ -24,6 +24,7 @@ from live_probe_run import (
     Ledger,
     SessionFailed,
     Verdict,
+    complain,
     unstoppable,
 )
 
@@ -32,7 +33,7 @@ STATUSES = ("busy", "waiting", "idle")
 WAITS = ("permission prompt", "input needed", "sandbox request", "worker request", "dialog open")
 WORKTREE = "settings of a linked worktree: not possible to try, a git repository inside a trusted folder does not get its trust"
 NOT_POSSIBLE = ("not possible here: a background session needs a folder you already trust; "
-                "run --run --only background --folder <that folder>")
+                "run live_probe.py --run --only background --folder <that folder>")
 CAVEAT = "--bg reports no cost, so each start is counted and not measured; `claude --resume` still lists these conversations"
 
 
@@ -84,6 +85,7 @@ class Own:
             if "Workspace not trusted" in said.stdout + said.stderr:
                 del self.ids[name]
                 raise SessionFailed("the folder is not trusted by Claude Code, so no background session started")
+            complain(said.stderr.strip() or said.stdout)
             raise SessionFailed(f"claude --bg ended with code {said.returncode}")
         printed = re.search(r"backgrounded\W+([0-9a-f]{4,})\b", said.stdout)
         self.ids[name] = printed.group(1) if printed else None

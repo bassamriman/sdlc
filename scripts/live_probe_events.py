@@ -75,7 +75,7 @@ def missing_report(rows: list) -> Verdict:
 
 
 def review(ledger: Ledger, folder: Path) -> Verdict:
-    rows = reviewed(ledger, folder / "plain", "default")
+    rows = reviewed(ledger, folder / "plain", "manual")
     stops = [row for row in rows if row["mode"] == "stop" and str(row["agent_type"]).endswith("reviewer")]
     if not any(row["agent_type"] == REVIEWER for row in stops):
         return Verdict(Answer.NO, "the hook got the agent's type without the plugin's name")

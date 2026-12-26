@@ -2,7 +2,8 @@
 
 A session is started only while the sum of what was reported plus one session's cap stays under the total, and only
 before the deadline. One that reports no cost counts as its cap. It runs in its own process group, so that a session
-past its time, or an interrupted run, is ended with everything it started."""
+past its time, or an interrupted run, is ended with everything it started. Why a session failed goes to the screen
+only; a first session that fails marks the ledger, so that the run ends there."""
 from __future__ import annotations
 
 import contextlib
@@ -10,6 +11,8 @@ import json
 import os
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Generator
 from dataclasses import dataclass
@@ -22,6 +25,8 @@ TOTAL_USD = 2.00
 TOTAL_SECONDS = 15 * 60
 SESSION_SECONDS = 240
 ENDING_SECONDS = 5
+SHOWN_CHARACTERS = 200
+BOUNDS = ("error_max_turns", "error_max_budget_usd")
 
 
 class Answer(Enum):
@@ -49,6 +54,8 @@ class SessionFailed(Exception):
 class Ledger:
     deadline: float
     spent: float = 0.0
+    sessions: int = 0
+    broken: bool = False
 
     def seconds_for_next(self) -> float:
         left = self.deadline - time.monotonic()
@@ -144,9 +151,16 @@ def end(process: subprocess.Popen) -> None:
 
 
 def output_of(session: Session, seconds: float) -> tuple:
-    """(what it printed, its exit code). A session past its time, or one a Ctrl-C interrupts, is ended first."""
+    """(stdout, its exit code, stderr). A session past its time, or one a Ctrl-C interrupts, is ended first."""
+    with tempfile.TemporaryFile("w+", errors="replace") as errors:
+        printed, code = communicated(session, seconds, errors)
+        errors.seek(0)
+        return printed, code, errors.read()
+
+
+def communicated(session: Session, seconds: float, errors) -> tuple:
     process = subprocess.Popen(arguments(session), cwd=session.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                               stderr=errors, text=True, start_new_session=True,
                                env={**os.environ, **dict(session.connectors.env)})
     try:
         printed, _ = process.communicate(session.prompt, timeout=seconds)
@@ -165,17 +179,35 @@ def cost_of(events: tuple) -> float:
     return float(costs[-1]) if costs and isinstance(costs[-1], (int, float)) else SESSION_USD
 
 
+def complain(said: str) -> None:
+    """The last line of what went wrong, for the owner's screen. It is never part of a verdict or the result file."""
+    lines = ("".join(filter(str.isprintable, line)).strip() for line in said.splitlines())
+    last = next((line for line in reversed(tuple(lines)) if line), "")
+    if last:
+        print(f"live_probe: claude said: {last[:SHOWN_CHARACTERS]}", file=sys.stderr)
+
+
 def run_claude(ledger: Ledger, session: Session) -> tuple:
-    """The session's events. Raises LimitReached before starting one, SessionFailed when one gives no result."""
+    """The session's events. Raises LimitReached before starting one, SessionFailed when one gives no result or the
+    first one ends in an error that is not one of its own bounds."""
     seconds, events, code = ledger.seconds_for_next(), (), None
+    first = ledger.sessions == 0
+    ledger.sessions += 1
     try:
-        printed, code = output_of(session, seconds)
+        printed, code, errors = output_of(session, seconds)
         events = parsed(printed)
     finally:
         ledger.spent += cost_of(events)
-    if not any(e.get("type") == "result" for e in events):
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    failed = result is None or (bool(result.get("is_error")) and result.get("subtype") not in BOUNDS)
+    if failed:
+        complain(str((result or {}).get("result") or "") or errors)
+        ledger.broken = ledger.broken or first
+    if result is None:
         ended = "was stopped at its time limit" if code is None else f"ended with code {code}"
         raise SessionFailed(f"a session gave no result: it {ended}")
+    if failed and first:
+        raise SessionFailed("a session ended in an error")
     return events
 
 

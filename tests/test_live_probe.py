@@ -238,8 +238,12 @@ if MODE == "spawns":
     time.sleep(60)
 if MODE == "hang":
     time.sleep(60)
-if MODE == "broken":
-    print(NOISE, file=sys.stderr)
+if MODE == "broken" or (MODE == "later" and sum("-p" in line for line in open(os.environ["STUB_CALLS"])) > 1):
+    print("an earlier line\n\x1b[31mXERROR " + NOISE + " " + "y" * 300 + "\n", file=sys.stderr)
+    sys.exit(1)
+if MODE in ("loggedout", "turns"):
+    subtype = "error_max_turns" if MODE == "turns" else "success"
+    emit(type="result", subtype=subtype, is_error=True, result="XERROR Not logged in", total_cost_usd=0.01)
     sys.exit(1)
 prompt = sys.stdin.read()
 emit(type="system", subtype="init", permissionMode=flag("--permission-mode", "default"), cwd=NOISE,
@@ -329,9 +333,42 @@ class Frame(Probe):
         for mode in ("", "broken"):
             out = self.probe("--run", STUB=mode)
             written = "".join(p.read_text() for p in (self.tmp / "data" / "live-probe").glob("*.md"))
+            screen = out.stdout + ("" if mode else out.stderr)
             for private in (*MADE_UP, str(self.home)):
-                self.assertNotIn(private, out.stdout + out.stderr, mode)
+                self.assertNotIn(private, screen, mode)
                 self.assertNotIn(private, written, mode)
+
+    def test_a_failed_session_says_why_on_the_screen_and_never_in_the_file(self) -> None:
+        for mode in ("broken", "loggedout"):
+            shutil.rmtree(self.tmp / "data", ignore_errors=True)
+            out = self.probe("--run", "--only", "allow", STUB=mode)
+            self.assertIn("XERROR", out.stderr, mode)
+            self.assertNotIn("XERROR", out.stdout + self.report(), mode)
+            self.assertNotIn("\x1b", out.stderr, mode)
+            self.assertNotIn("an earlier line", out.stderr, mode)
+            self.assertLess(max(map(len, out.stderr.splitlines())), 230, mode)
+
+    def test_a_failed_first_session_ends_the_run(self) -> None:
+        for mode in ("broken", "loggedout"):
+            shutil.rmtree(self.tmp / "data", ignore_errors=True)
+            (self.tmp / "calls").unlink(missing_ok=True)
+            out = self.probe("--run", STUB=mode)
+            self.assertEqual(out.returncode, 1, mode)
+            self.assertEqual(len([c for c in self.calls() if "-p" in c["args"]]), 1, mode)
+            self.assertEqual(self.report().count("not started, the first session already failed"), 7, mode)
+
+    def test_a_later_failure_or_a_turn_limit_does_not_end_the_run(self) -> None:
+        for mode in ("later", "turns"):
+            shutil.rmtree(self.tmp / "data", ignore_errors=True)
+            out = self.probe("--run", STUB=mode)
+            self.assertEqual(out.returncode, 0, mode)
+            self.assertNotIn("not started", self.report(), mode)
+
+    def test_no_session_asks_for_a_mode_that_is_no_longer_listed(self) -> None:
+        self.probe("--run")
+        modes = {c["args"][c["args"].index("--permission-mode") + 1] for c in self.calls() if "--permission-mode" in c["args"]}
+        self.assertEqual(modes, {"auto", "dontAsk", "manual"})
+        self.assertIn("run live_probe.py --run --only background", self.report())
 
     def test_the_sum_over_all_sessions_stops_the_next_one(self) -> None:
         self.probe("--run", "--only", "allow", STUB_COST="1.90")

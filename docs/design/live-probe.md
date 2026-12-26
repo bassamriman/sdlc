@@ -77,7 +77,7 @@ sequenceDiagram
 - `--bg` takes no budget and no turn limit and reports no cost. The time limit bounds it, and each start counts as one
   session's cap (0.60 USD for the three). Claude Code keeps the removed sessions' conversations.
 - `sandbox` judges "yes" when the commit and the local push work and the write outside is blocked. Those sessions run
-  in default mode with no unsandboxed retry, so a "blocked" is the sandbox's and not the classifier's.
+  in manual mode with no unsandboxed retry, so a "blocked" is the sandbox's and not the classifier's.
 - `allow` puts the push command in a file of the throwaway repository: a command the user states can clear a block.
 - A "Bash" matcher gets a Monitor command as a Bash call, so `monitor` counts Bash calls on both hooks to tell.
 - `--folder` must be outside every git repository, so that no session works inside one of the owner's.
@@ -118,6 +118,12 @@ nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
 - A "no" needs the log to show the attempt. A model that did not try gives "unclear".
 - Sessions use `--setting-sources project` in an empty folder, so the owner's settings, hooks and installed plugins stay out.
 - Every session but those of `connectors` also gets `--strict-mcp-config` and no account connectors.
+
+- A session that fails shows the last line of its error on the screen only, at most 200 characters. When the first
+  session fails (no result, or an error that is not its turn or budget limit), the run ends there with exit code 1: a
+  login, a flag or the network would fail every part the same way.
+
+Repairs: none
 
 ## Pitfalls
 

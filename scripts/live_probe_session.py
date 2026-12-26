@@ -114,7 +114,7 @@ def tried(ledger: Ledger, folder: Path, *, boxed: bool) -> Tried:
     """One session that runs the first four commands, with no way out of the sandbox and no classifier in between."""
     tree = linked_worktree(folder)
     sandbox = {"enabled": boxed, "autoAllowBashIfSandboxed": boxed, "failIfUnavailable": boxed, "allowUnsandboxedCommands": False}
-    flags = ("--permission-mode", "default", "--allowedTools", "Bash", "--settings", settings_for(folder, sandbox))
+    flags = ("--permission-mode", "manual", "--allowedTools", "Bash", "--settings", settings_for(folder, sandbox))
     wanted = commands(tree)[:4]
     run_claude(ledger, Session(tree.linked, flags, numbered(wanted), 12))
     rows = hooks.rows(folder)
