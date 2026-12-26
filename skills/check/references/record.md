@@ -28,6 +28,8 @@ Mermaid diagrams of what the branch touches, kept current with every commit (`/s
 A changed existing diagram is drawn before and after. Hazards are marked where they happen, and a `Pitfalls` table
 lists each with `file:line`, fixed or deferred, verified or inferred.
 A change that answers plugin feedback cites it on one line, `Feedback: <id>` (ids from reflect); `/sdlc:pr done` closes them.
+Every record carries one `Repairs:` line: the numbers of the earlier merged pull requests whose wrong behaviour this change corrects
+(`Repairs: 41, 28`), or `Repairs: none`. A planned next step is not a repair.
 
 ## PR description
 

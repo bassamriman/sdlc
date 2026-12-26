@@ -4,6 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import statistics
 from collections import Counter
+from typing import NamedTuple
+
+from followups import WINDOW
 
 REPEATED_CHARS, REPEATED_TIMES = 40, 3  # the owner types 'yes' many times, and each one is a real message
 PARTNER_MESSAGES = 40  # an agent the owner typed to more than this is a design chat, not supervision; never the orchestrator
@@ -164,8 +167,125 @@ def open_to_merge(merges: dict) -> dict:
     return {"median": round(statistics.median(spans), 1) if spans else None, "each": spans}
 
 
-def mission(rows: list[dict], since: dt.datetime | None = None) -> dict:
-    """How often the owner steps in per merged PR, and what happens while they do not."""
+ENOUGH = 0.8  # of a period's merges must carry the line before the declared number says anything
+LINES = 5  # rule B
+UNREAD = 0.2  # of the possible repairers; over it a share says too little
+
+
+class Method(NamedTuple):
+    """One way of saying what a merge repaired: the followup field it reads, and the fewest lines that count."""
+    field: str
+    failed: str  # the followup field that says this reading failed
+    lines: int = 0
+
+    def said(self, row: dict) -> list | None:
+        found = row.get(self.field)
+        return None if found is None else [e for e in found if not self.lines or e.get("lines", 0) >= self.lines]
+
+
+DECLARED, ESTIMATE = Method("repairs", "unread_record"), Method("candidates", "unknown", LINES)
+
+
+class Seen(NamedTuple):
+    merged: dict  # url -> merged at
+    read: dict  # url -> followup row
+    now: dt.datetime
+
+    def period(self, start: dt.datetime | None, end: dt.datetime) -> list[str]:
+        return [u for u, at in self.merged.items() if (start is None or at >= start) and at <= end]
+
+
+def read_twice(old: dict, new: dict) -> dict:
+    """Two epics on one repository each read a merge: what one of them could not read never erases what the other did."""
+    kept = {m.field: old[m.field] for m in (DECLARED, ESTIMATE) if new.get(m.field) is None and old.get(m.field) is not None}
+    return {**new, **kept}
+
+
+def seen_in(rows: list[dict], now: dt.datetime) -> Seen:
+    merged, read = {}, {}
+    for row in rows:
+        try:
+            if row.get("kind") == "merge":
+                merged[str(row["url"]).lower()] = moment(row.get("merged_at") or row["ts"])
+            elif row.get("kind") == "followup":
+                url = str(row["url"]).lower()
+                read[url] = read_twice(read.get(url, {}), row)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return Seen(merged, read, now)
+
+
+def repaired(seen: Seen, method: Method) -> set:
+    """The merges some later merge repaired within the 14 days."""
+    return {str(entry["url"]).lower() for row in seen.read.values() for entry in method.said(row) or []
+            if entry.get("hours", 0) <= WINDOW / dt.timedelta(hours=1)}
+
+
+def unread(row: dict | None, method: Method) -> bool:
+    return row is None or (method.failed in row and row.get(method.field) is None)
+
+
+def repairers(seen: Seen, url: str) -> list[str]:
+    """The merges that could have repaired this one: its repository's, in the 14 days after it."""
+    repository, at = url.rsplit("/", 1)[0], seen.merged[url]
+    return [u for u, then in seen.merged.items() if u != url and u.rsplit("/", 1)[0] == repository and dt.timedelta() <= then - at <= WINDOW]
+
+
+def figure(seen: Seen, period: list[str], method: Method) -> dict:
+    """Over merges that had their 14 days, none left out. An unread repairer can only add repairs: the count is a floor."""
+    hit = repaired(seen, method) & set(period)
+    possible = {later for url in period for later in repairers(seen, url)}
+    missing = {u for u in possible if unread(seen.read.get(u), method)}
+    floor = bool(missing) or any(unread(seen.read.get(u), method) for u in set(period) - hit)
+    found = {"count": len(hit), "of": len(period), "share": ratio(len(hit), len(period)), "unread": len(missing), "at_least": floor}
+    return {**found, "share": None, "judge": "too many unread to judge"} if len(missing) > UNREAD * len(possible) else found
+
+
+def saying(seen: Seen, period: list[str]) -> list[dict]:
+    """The rows of the merges that could say the period was repaired: cover is theirs, not the judged merges'."""
+    return [seen.read.get(u, {}) for u in sorted({later for url in period for later in repairers(seen, url)})]
+
+
+def cover(rows: list[dict]) -> dict:
+    return {"declared": sum(1 for r in rows if r.get("repairs") is not None), "merges": len(rows)}
+
+
+def enough(covered: dict) -> bool:
+    return covered["declared"] >= ENOUGH * covered["merges"]
+
+
+def declared_figure(seen: Seen, period: list[str]) -> dict:
+    rows = saying(seen, period)
+    covered = cover(rows)
+    found = figure(seen, period, DECLARED)
+    if rows and not covered["declared"]:
+        found["share"] = None
+    return {**({} if enough(covered) else {"judge": "too few declared to judge"}), **found, "cover": covered,
+            "unreadable": sum(len(r.get("unreadable") or []) for r in rows),
+            "none declared, lines say otherwise": sum(1 for r in rows if r.get("repairs") == [] and r.get("candidates"))}
+
+
+def followed_by_a_fix(rows: list[dict], since: dt.datetime | None = None, now: dt.datetime | None = None) -> dict:
+    """Declared, and apart from it what changed lines suggest, for a window's length of merges ending 14 days ago."""
+    seen = seen_in(rows, now or dt.datetime.now(dt.timezone.utc))
+    end = seen.now - WINDOW
+    start = end - (seen.now - since) if since else None
+    period = seen.period(start, end)
+    young = [u for u, at in seen.merged.items() if end < at <= seen.now]
+    declared, estimate = declared_figure(seen, period), figure(seen, period, ESTIMATE)
+    for found, method in ((declared, DECLARED), (estimate, ESTIMATE)):
+        found["too_young"] = {"merges": len(young), "already repaired": len(repaired(seen, method) & set(young))}
+    if start and since:
+        before = [u for u in seen.period(start - (seen.now - since), start) if u not in period]
+        estimate["previous"] = figure(seen, before, ESTIMATE)
+        both = enough(declared["cover"]) and enough(cover(saying(seen, before)))
+        declared["previous"] = figure(seen, before, DECLARED) if both else "not compared until both periods are declared"
+    return {"from": start.date().isoformat() if start else None, "to": end.date().isoformat(), "declared": declared,
+            "estimate by rule B": estimate, "read_as_history": sum(1 for u in period if seen.read.get(u, {}).get("history"))}
+
+
+def mission(rows: list[dict], since: dt.datetime | None = None, merge_rows: list[dict] | None = None) -> dict:
+    """How often the owner steps in per merged PR, and what happens meanwhile. `merge_rows` reaches further back."""
     rows = sorted(rows, key=lambda r: r["ts"])
     merges, owner = merged_in(rows, since), owner_rows(rows)
     span = window(rows, merges, since)
@@ -174,4 +294,5 @@ def mission(rows: list[dict], since: dt.datetime | None = None) -> dict:
     return {"merged_prs": len(merges), "reverted_merges": sum(1 for _, r in merges.values() if r.get("revert")), **counted,
             "silent_hours": silent_hours(owner, merges, logged_span(rows, span)), "longest_no_command_minutes": longest_idle(rows, span[1]),
             "blocked_spells": blocked_spells(rows, owner, span[1]), "wakes_per_agent": wakes_per_agent(rows),
-            "pr_open_to_merge_minutes": open_to_merge(merges)}
+            "pr_open_to_merge_minutes": open_to_merge(merges),
+            "followed_by_a_fix": followed_by_a_fix(rows if merge_rows is None else merge_rows, since)}
