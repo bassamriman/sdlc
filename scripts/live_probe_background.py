@@ -79,9 +79,12 @@ class Own:
         self.ledger.seconds_for_next()
         name = f"sdlc-probe-{uuid.uuid4().hex[:8]}"
         self.ids[name] = None
+        first = self.ledger.sessions == 0
+        self.ledger.sessions += 1
         self.ledger.spent += SESSION_USD
         said = claude(work, *asked, *SHUT_OUT.flags, "--bg", "--model", MODEL, "--name", name, prompt)
         if said.returncode != 0:
+            self.ledger.broken = self.ledger.broken or first
             if "Workspace not trusted" in said.stdout + said.stderr:
                 del self.ids[name]
                 raise SessionFailed("the folder is not trusted by Claude Code, so no background session started")

@@ -1,6 +1,7 @@
 """The live probe the owner runs once: its frame and each part, against a stand-in for claude. Run: python3 -m unittest tests.test_live_probe."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -404,6 +405,16 @@ class Sessions(Probe):
         state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True, check=False).stdout.strip()
         self.assertIn(state[:1], ("", "Z"))
 
+    def test_a_claude_that_cannot_be_started_ends_the_run_and_says_so(self) -> None:
+        ledger = running.Ledger(deadline=time.monotonic() + 9)
+        with unittest.mock.patch.object(running.subprocess, "Popen", side_effect=FileNotFoundError("/Users/quillfeather")), \
+                unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as screen, \
+                self.assertRaises(running.SessionFailed) as failed:
+            running.run_claude(ledger, running.Session(cwd=self.tmp, flags=(), prompt="x"))
+        self.assertEqual((ledger.broken, ledger.spent), (True, 0.0))
+        self.assertEqual(str(failed.exception), "claude could not be started")
+        self.assertIn("could not be started", screen.getvalue())
+
     def test_no_session_starts_after_the_time_limit(self) -> None:
         with self.assertRaises(running.LimitReached):
             self.run_one(running.Ledger(deadline=time.monotonic() - 1), "")
@@ -502,6 +513,10 @@ class Background(Probe):
             out = self.background(mode)
             self.assertEqual({c["args"][1] for c in self.calls() if c["args"][0] == "rm"}, ids, mode)
         self.assertIn("Could not remove background session abcd0001", out.stdout)
+
+    def test_a_first_background_start_that_fails_ends_with_exit_code_1(self) -> None:
+        self.assertEqual(self.background("untrusted").returncode, 1)
+        self.assertEqual(self.background("").returncode, 0)
 
     def test_a_resume_keeps_the_owners_setup_and_connectors_out(self) -> None:
         self.background("")

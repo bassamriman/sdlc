@@ -196,8 +196,14 @@ def run_claude(ledger: Ledger, session: Session) -> tuple:
     try:
         printed, code, errors = output_of(session, seconds)
         events = parsed(printed)
-    finally:
-        ledger.spent += cost_of(events)
+    except OSError as problem:
+        ledger.broken = ledger.broken or first
+        complain("claude could not be started: is it a program on your PATH, not only a shell alias?")
+        raise SessionFailed("claude could not be started") from problem
+    except BaseException:
+        ledger.spent += SESSION_USD
+        raise
+    ledger.spent += cost_of(events)
     result = next((e for e in reversed(events) if e.get("type") == "result"), None)
     failed = result is None or (bool(result.get("is_error")) and result.get("subtype") not in BOUNDS)
     if failed:

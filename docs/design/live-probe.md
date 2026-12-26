@@ -121,7 +121,8 @@ nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
 
 - A session that fails shows the last line of its error on the screen only, at most 200 characters. When the first
   session fails (no result, or an error that is not its turn or budget limit), the run ends there with exit code 1: a
-  login, a flag or the network would fail every part the same way.
+  login, a flag or the network would fail every part the same way. The same holds when `claude` cannot be started, and for a first
+  `--bg` start that fails.
 
 Repairs: none
 
