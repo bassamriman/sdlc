@@ -9,11 +9,13 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import bus
 import fleet
 import fleet_state
+import hooktime
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -59,9 +61,10 @@ def block(reason: str) -> int:
     return 0
 
 
-def main() -> int:
+def main(seen: dict) -> int:
     if not sys.stdin.isatty():
-        json.load(sys.stdin)
+        event = json.load(sys.stdin)
+        seen["sid"] = event.get("session_id") if isinstance(event, dict) else None
     unread = bus.unread_lines()
     if unread:
         return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
@@ -74,7 +77,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    began, seen, code = time.perf_counter(), {}, 0
     try:
-        sys.exit(main())
+        code = main(seen)
     except Exception:  # a broken stop hook must never trap a session
-        sys.exit(0)
+        code = 0
+    hooktime.write_row("Stop", "", seen.get("sid"), (time.perf_counter() - began) * 1000, {})
+    sys.exit(code)
