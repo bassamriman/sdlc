@@ -17,7 +17,7 @@ One row per hook process (dispatcher, compaction, reviewer and stop hooks), no c
 - The packer is never started by a PreToolUse hook (a gate's time limit is not spent on housekeeping) or below 1 GB of free disk.
 - Writing a row prints nothing and never changes a decision or an exit code.
 - reflect reads line by line and opens only the months in its window. It compares a hook's latest commit with the one before by
-  median CPU time (20%, at least 5 ms and 5 calls on each side) and names both commits; wall p95 stays for the 50 ms budget, and
+  median CPU time (20%, at least 5 ms and 5 calls on each side) and names both commits (the baseline is the nearest earlier commit with 5 calls); wall p95 stays for the 50 ms budget, and
   the longest wall time makes a single slow call visible. A hook killed at its time limit writes no row.
 - A copy without a git commit writes the plugin's version instead, so it can still be told apart.
 - The packer is started at most once an hour.

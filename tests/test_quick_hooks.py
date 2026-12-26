@@ -266,6 +266,10 @@ class ReadTests(DataCase):
         self.assertFalse(self.regressed(*[self.new_row("a", 10)] * 50, *[self.new_row("b", 40)] * 4))
         self.assertFalse(self.regressed(*[self.new_row("a", 10)] * 4, *[self.new_row("b", 40)] * 50))
 
+    def test_a_commit_with_few_calls_does_not_hide_a_regression(self) -> None:
+        self.assertTrue(self.regressed(*[self.new_row("a", 10)] * 50, *[self.new_row("b", 10)] * 2, *[self.new_row("c", 40)] * 50))
+        self.assertEqual(self.reflect()["guard"]["previous_commit"], "a")
+
     def test_a_rise_below_the_floor_is_no_regression(self) -> None:
         self.assertFalse(self.regressed(*[self.new_row("a", 2)] * 5, *[self.new_row("b", 4)] * 5))
 

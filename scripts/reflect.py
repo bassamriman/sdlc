@@ -151,7 +151,8 @@ def timing(found: list[Sample]) -> dict:
     versions = list(dict.fromkeys(s.version for s in found))
     current = [s for s in found if s.version == versions[-1]]
     cpu_at = lambda version: [s.cpu for s in found if s.version == version and s.cpu is not None]
-    previous = next((version for version in reversed(versions[:-1]) if cpu_at(version)), None)
+    earlier = [version for version in reversed(versions[:-1]) if cpu_at(version)]
+    previous = next((v for v in earlier if len(cpu_at(v)) >= MIN_CALLS), earlier[0] if earlier else None)  # a commit hardly run is no baseline
     cpu, before = cpu_at(versions[-1]), cpu_at(previous)
     now, then = median(cpu) if cpu else None, median(before) if before else None
     enough = min(len(cpu), len(before)) >= MIN_CALLS
