@@ -53,7 +53,12 @@ def notify(text: str, ring: list | None = None) -> bool:
     root, me = bus.identity()
     if me == bus.ORCHESTRATOR:
         return False
+    last = root / me / "status-told"
+    if text.startswith("status ") and last.exists() and last.read_text() == text:
+        return False  # the same word, reason and PR as the last report: nothing to send and nobody to wake
     bus.send((root, me), bus.ORCHESTRATOR, text)
+    if text.startswith("status "):
+        last.write_text(text)
     if ring is not None and (line := ring_orchestrator()):
         ring.append(line)
     wake_orchestrator(root)

@@ -88,10 +88,10 @@ WHOM = r"(?:\b(?:wait(?:s|ing)? (?:on|for)|needs?|ask(?:ed|ing)?|blocked (?:on|b
 
 
 def saved_reason(context: Path) -> str:
-    """The first line of why an agent saved itself blocked: the rest of its status line, a Reason line, else its first open
+    """The first line of why an agent saved itself blocked or waiting: the rest of its status line, a Reason line, else its first open
     question; "" when it saved none."""
     lines = context.read_text(errors="replace").splitlines() if context.exists() else []
-    for pattern in (r"\*\*Status\*\*:\s*blocked\b[\s:,(\u2013\u2014-]*(?![\s:,(\u2013\u2014-])(.*)", r"\*\*(?:Reason|Blocked)\*\*:(.*)"):
+    for pattern in (r"\*\*Status\*\*:\s*(?:blocked|waiting:[\w.-]*\w)\b[\s:,.(\u2013\u2014-]*(?![\s:,.(\u2013\u2014-])(.*)", r"\*\*(?:Reason|Blocked)\*\*:(.*)"):
         said = (found.group(1).strip() for line in lines if (found := re.match(pattern, line, re.IGNORECASE)))
         if reason := next((r for r in said if r and r not in gates.ACTIONS), ""):  # "blocked:push" names a gate, not a reason
             return reason
@@ -118,7 +118,7 @@ def blocked_note(page: Page, agent: dict) -> str:
     said = " ".join(LINK.sub("", MARKUP.sub("", "".join(c for c in reason if c.isprintable()))).split())
     if not said:
         return " · reason not saved"
-    whom = waits_on(page, agent["name"], said)
+    whom = None if shown_status(agent_saved(page.root, agent)).startswith("waiting:") else waits_on(page, agent["name"], said)  # the status names it
     tail = f" (waits on {whom})" if whom else ""
     return f" · reason: {said[:LONGEST_REASON - len(tail)].rstrip()}{tail}"
 
@@ -147,7 +147,7 @@ def agent_line(page: Page, agent: dict, merged: set) -> str | None:
         import merges
 
         landed = ", PR merged" if merges.key_of(pr) in merged else ""  # added, never instead: an old link may linger
-    why = blocked_note(page, agent) if status == "blocked" else ""
+    why = blocked_note(page, agent) if status == "blocked" or status.startswith("waiting:") else ""
     return f"- {agent['name']}: saved {status}{landed} · {pr or 'no PR'} · saved {stamp(at) if at else 'unknown'}{why}"
 
 

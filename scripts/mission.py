@@ -145,7 +145,7 @@ def blocked_spells(rows: list[dict], owner: list[dict], end: dt.datetime) -> dic
     typed, since, ended = {id(r) for r in owner}, {}, []
     for r in (r for r in rows if isinstance(r.get("agent"), str)):
         agent = who_of(r)
-        if r["kind"] == "status" and str(r.get("status")).startswith("blocked"):
+        if r["kind"] == "status" and str(r.get("status")).startswith(("blocked", "waiting:owner")):  # both: nobody moves until the owner does
             since.setdefault(agent, moment(r["ts"]))  # later saves of the same spell do not restart it
         elif agent in since and (id(r) in typed or r["kind"] == "status"):
             ended.append(("ended by the owner" if id(r) in typed else "ended by the agent", moment(r["ts"]) - since.pop(agent)))

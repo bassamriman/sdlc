@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import bus
+import decisions
 import fleet_disk
 import fleet_wakes
 import gates
@@ -22,6 +23,7 @@ from fleet_core import (
     sessions_file,
 )
 from fleet_refusals import refusal_file
+from fleet_saved import saved_in
 from fleet_sessions import alive, listing_or_none, quiet_seconds, session_name
 from fleet_single import just_started, live_rows
 from fleet_state import agent_saved
@@ -29,6 +31,7 @@ from fleet_store import store_dir
 
 SHORT_ID = re.compile(r"[\w-]+")
 MOST_WAITING = 12
+LONGEST_REASON = 100
 REMEDY = re.escape("see what can be freed with fleet.py du, fleet.py cleanup and fleet.py sweep, then launch again")
 SIZE = r"[\d.]+ ?\w{1,3}"
 # only the plugin's own wording reaches the page: the file sits where a session could write a command of its own
@@ -135,18 +138,28 @@ def refused_items(look: Look) -> list[Item]:
     return [Item("launch-refused", None, mtime(path), said)]
 
 
+def on_owner(context: Path, name: str) -> str:
+    said = saved_in(context.read_text(errors="replace")) if context.exists() else None
+    why = decisions.clean(said.reason, LONGEST_REASON) if said else ""
+    return f"{name}: waits on you: {why or 'reason not saved'}"
+
+
 def gate_items(look: Look) -> list[Item]:
+    """What a saved status says only the owner can move: a refused gate, or a wait that names them."""
     items = []
     for name, agent in look.awake.items():
         try:
             head, _, gate = agent_saved(look.root, agent).partition(":")
+            context = repo_dir(look.root, agent) / ".sdlc" / "context.md"
+            if (head, gate) == ("waiting", "owner"):
+                items.append(Item(f"owner:{name}", name, mtime(context), on_owner(context, name)))
             if head != "blocked" or gate.strip() not in gates.ACTIONS:
                 continue
             ask = f"{name}: blocked at the {gate.strip()} gate; allow it? {attach((row_for(look, name) or {}).get('sessionId'))}"
-            items.append(Item(f"gate:{name}:{gate.strip()}", name, mtime(repo_dir(look.root, agent) / ".sdlc" / "context.md"), ask))
+            items.append(Item(f"gate:{name}:{gate.strip()}", name, mtime(context), ask))
         except Exception as error:  # noqa: BLE001 - one unreadable agent must not hide the others
             look.broken.append(unreadable(name, error))
-            look.unsure.append(f"gate:{name}:")
+            look.unsure.extend((f"gate:{name}:", f"owner:{name}"))
     return items
 
 
@@ -208,7 +221,7 @@ def session_items(look: Look) -> list[Item]:
 
 
 SOURCES = (("untrusted folders", untrusted_items, ("untrusted:",)), ("the launch refusal", refused_items, ("launch-refused",)),
-           ("saved gates", gate_items, ("gate:",)),
+           ("saved statuses", gate_items, ("gate:", "owner:")),
            ("held starts and wakes", held_items, ("held:",)), ("stalls", stall_items, ("stall:", "stuck:")), ("sessions", session_items, ("session:",)))
 
 

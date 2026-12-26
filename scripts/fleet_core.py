@@ -14,13 +14,13 @@ import subprocess
 from pathlib import Path
 
 
-STARTED = {"in-progress", "blocked", "pr-open", "done"}
+STARTED = {"in-progress", "waiting", "blocked", "pr-open", "done"}
 
 
 EXISTS = {"pr-open", "done"}
 
 
-RUNNING = {"in-progress", "blocked", "pr-open", "unknown"}  # an unreadable word is an agent at work, never a finished one
+RUNNING = {"in-progress", "waiting", "blocked", "pr-open", "unknown"}  # an unreadable word is an agent at work, never a finished one
 
 
 def _load(path: Path, default):
@@ -78,13 +78,13 @@ def read_status(root: Path, agent: dict) -> dict:
         status = "done"  # merged on GitHub without /sdlc:pr done: GitHub is the truth, the saved line is stale
     if hooked and status == "done" and repo.exists() and pr_is_open(repo, pr):
         status = "pr-open"  # a follow-up PR was opened after done; the epic is not finished while it is open
-    if status in ("in-progress", "blocked") and repo.exists() and (own := own_pr(sdlc, pr if hooked else None)) \
+    if status in ("in-progress", "waiting", "blocked") and repo.exists() and (own := own_pr(sdlc, pr if hooked else None)) \
             and merged_on_github(repo, agent, own) and nothing_newer(repo, own, _load(root / ".sdlc" / "fleet.json", {}).get("base", "main")):
         status, pr = "done", own  # its work merged while it was blocked or still saying in-progress
     found = {"name": agent["name"], "status": status if repo.exists() else "no-workspace", "pr": pr, "path": str(repo)}
     if found["status"] != said.word:
         return found  # GitHub or the folder overrode the saved word, so its reason no longer applies
-    return {**found, **({"reason": said.reason} if said.reason else {}), **({"gate": said.gate} if said.gate else {})}
+    return {**found, **({"reason": said.reason} if said.reason else {}), **({"gate": said.gate} if said.gate else {}), **({"who": said.who} if said.who else {})}
 
 
 def _merged_marker(sdlc: Path, pr: str) -> bool:
@@ -162,8 +162,8 @@ def classify(agent: dict, status: dict) -> tuple[str, object]:
         return "done", name
     if current in RUNNING:
         waits = [d for d in deps(agent, "merge") if status[d]["status"] != "done"]
-        gate = {"gate": status[name]["gate"]} if status[name].get("gate") else {}
-        return "running", {"name": name, "status": current, "pr": status[name]["pr"], "cannot_land_until": waits, **gate}
+        joined = {k: status[name][k] for k in ("gate", "who") if status[name].get(k)}
+        return "running", {"name": name, "status": current, "pr": status[name]["pr"], "cannot_land_until": waits, **joined}
     blockers = [d for d in deps(agent, "start") if status[d]["status"] not in EXISTS]
     return ("blocked", (name, blockers)) if blockers else ("ready", name)
 
