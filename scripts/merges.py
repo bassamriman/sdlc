@@ -168,19 +168,26 @@ def git_row(source: Source, slug: str, entry: str) -> dict | None:
             "agent": source.agents.get(found.group(2)), "revert": title.startswith("Revert "), "source": "git"}
 
 
-def known_merge(url: str, number: int, sha: str, merged_at: str, opened_at: str | None = None) -> followups.Merge:
-    return followups.Merge(number, sha, url, moment(merged_at), moment(opened_at or merged_at))
+def known_merge(url: str, number: int, sha: str, merged_at: str, opened_at: str | None = None, *, additions: int | None = None,
+                deletions: int | None = None) -> followups.Merge:
+    return followups.Merge(number, sha, url, moment(merged_at), moment(opened_at or merged_at), additions, deletions)
 
 
 def listed_merges(answer: list) -> dict:
     """What gh listed as merged into the base, by number."""
     return {pr["number"]: known_merge(pr["url"], pr["number"], (pr.get("mergeCommit") or {}).get("oid") or "", pr["mergedAt"],
-                                      pr.get("createdAt"))
+                                      pr.get("createdAt"), additions=pr.get("additions"), deletions=pr.get("deletions"))
             for pr in answer if pr["state"] == "MERGED" and key_of(pr["url"])}
 
 
-def read_followups(book: dict, source: Source, todo: dict, known: dict) -> None:
-    """One followup row per merge, once. A commit that is missing is fetched first; a failed fetch leaves it for later."""
+def is_history(source: Source, merge: followups.Merge, before: frozenset) -> bool:
+    """Known before this sweep, or merged before the first one: read after the fact, not as it happened."""
+    return key_of(merge.url) in before or (source.history_before is not None and merge.merged_at < source.history_before)
+
+
+def read_followups(book: dict, source: Source, todo: dict, known: dict, before: frozenset = frozenset()) -> None:
+    """One followup row per merge, once. A commit that is missing is fetched first; a failed fetch leaves it for later.
+    `before`: the keys the ledger held when this sweep began."""
     unread = [m for m in sorted(todo.values(), key=lambda m: m.merged_at, reverse=True)
               if (entry := book["seen"].get(key_of(m.url))) is not None and not entry.get("read")]
     if any(not followups.has_commit(source.repo, m.sha) for m in unread) and not fetched(source):
@@ -189,7 +196,8 @@ def read_followups(book: dict, source: Source, todo: dict, known: dict) -> None:
     for merge in unread:
         if time.monotonic() > until:
             return
-        write_row(source, "followup", followups.reading(source.repo, merge, known))
+        row = followups.reading(source.repo, merge, known)
+        write_row(source, "followup", {**row, "history": is_history(source, merge, before)})
         book["seen"][key_of(merge.url)]["read"] = True
 
 
@@ -221,10 +229,11 @@ def visit(book: dict, source: Source) -> None:
     answer = pr_list(source.repo, source.base)
     if answer is not None:
         first_look = source._replace(history_before=None if noted else started)
+        before = frozenset(key for key, entry in book["seen"].items() if entry.get("merged_at"))
         for pr in answer:
             note(book, first_look, pr)
         known = listed_merges(answer)
-        read_followups(book, source, known, known)
+        read_followups(book, first_look, known, known, before)
         book["tips"][source.key] = tip
         book["named"][source.key] = True
     elif noted and tip != noted and fetched(source):

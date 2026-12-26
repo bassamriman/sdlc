@@ -113,3 +113,53 @@ The thresholds and words were chosen while looking at this history, so the rates
 
 Signals that did not hold up: a `Feedback:` line (in no design record here); a test that fails on the old code (not
 measured: running tests per merge is far over one second).
+
+## Flow: the changed lines of a merge (rule A, and B from its counts)
+```mermaid
+flowchart TD
+  M[merge commit] --> S{shallow clone?}
+  S -- yes --> U[unknown]
+  S -- no --> P{one parent and fewer changes than GitHub counted?}
+  P -- yes, a rebase merge --> U
+  P -- no --> D[diff against the first parent, code files only]
+  D --> F[drop tests and prose, lines moved within the merge, hunks only reformatted, blanks and imports]
+  F --> B[blame at the first parent, bounded to the 14 days]
+  B --> O[count lines per earlier merge of those 14 days]
+  D -. over BUDGET_SECONDS, or git does not answer .-> U
+```
+The row keeps every candidate with its line count; rule B is applied where the figure is computed.
+
+The built rule, run on the history above, gives the measured rule B again (19 flagged, 3 wrong, 9 missed), no unknown
+merge, and at most 0.6 s per merge on a loaded machine.
+
+| Pitfall | Where | State |
+|---|---|---|
+| a rebase merge leaves only its last commit's changes | `followups.whole` | fixed: unknown, tested |
+| a long file makes blame walk its whole history | `followups.candidates` | fixed: `--since` and a time budget, tested |
+| a reformat that adds parentheses looks like a change | `followups.squashed` | fixed: brackets and commas ignored; a moved bracket that changes meaning is missed |
+| lines moved and edited, or moved by an earlier merge (a split), are blamed on the mover | blame | deferred: rates above include it |
+
+## The figure: `mission.followed_by_a_fix`
+```mermaid
+flowchart TD
+  P[merges of the period] --> H{repaired by a later merge within 14 days?}
+  H -- yes --> C[count]
+  H -- no --> R{was the merge itself read?}
+  R -- no --> U[unknown, shown]
+  R -- yes --> A{14 days old?}
+  A -- no --> Y[too young, shown]
+  A -- yes --> G[counted as not repaired]
+```
+`share` is count over count plus not repaired. Two answers stand side by side and are never added: `declared` (the
+`Repairs:` lines, with its cover, unreadable names and "none declared, lines say otherwise") and `estimate by rule B`.
+`previous` is the period of the same length before; for `declared` only when both periods carry the line in 4 of 5 merges.
+
+History: merges the ledger already knew, or merged before the first sweep, are read once and marked (`read_as_history`),
+newest first, at most `READ_SECONDS` per sweep, the rest when the base next moves. No GitHub call is added.
+
+| Pitfall | Where | State |
+|---|---|---|
+| a young merge counted as good | `mission.figure` | fixed: too young, tested |
+| 0 shown as the declared share before anybody declared | `mission.declared_figure` | fixed: no share without a single line |
+| telemetry rows are never rewritten, so a repair cannot be noted on the repaired row | rows | the figure derives it from the later row |
+| two repositories of one epic are summed into one figure | `mission.followed_by_a_fix` | deferred: the other merge measures are summed too |

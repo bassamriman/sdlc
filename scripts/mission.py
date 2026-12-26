@@ -4,6 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import statistics
 from collections import Counter
+from typing import NamedTuple
+
+from followups import WINDOW
 
 REPEATED_CHARS, REPEATED_TIMES = 40, 3  # the owner types 'yes' many times, and each one is a real message
 PARTNER_MESSAGES = 40  # an agent the owner typed to more than this is a design chat, not supervision; never the orchestrator
@@ -164,8 +167,102 @@ def open_to_merge(merges: dict) -> dict:
     return {"median": round(statistics.median(spans), 1) if spans else None, "each": spans}
 
 
-def mission(rows: list[dict], since: dt.datetime | None = None) -> dict:
-    """How often the owner steps in per merged PR, and what happens while they do not."""
+ENOUGH = 0.8  # of a period's merges must carry the line before the declared number says anything
+LINES = 5  # rule B
+TOO_FEW = "too few declared to judge"
+
+
+def declared_in(row: dict) -> list | None:
+    return row.get("repairs")
+
+
+def estimated_in(row: dict) -> list | None:
+    found = row.get("candidates")
+    return None if found is None else [c for c in found if c.get("lines", 0) >= LINES]
+
+
+class Seen(NamedTuple):
+    merged: dict  # url -> merged at
+    read: dict  # url -> followup row
+    now: dt.datetime
+
+    def period(self, start: dt.datetime | None, end: dt.datetime) -> list[str]:
+        return [u for u, at in self.merged.items() if (start is None or at >= start) and at <= end]
+
+
+def seen_in(rows: list[dict], now: dt.datetime) -> Seen:
+    merged, read = {}, {}
+    for row in rows:
+        try:
+            if row.get("kind") == "merge":
+                merged[str(row["url"]).lower()] = moment(row.get("merged_at") or row["ts"])
+            elif row.get("kind") == "followup":
+                read[str(row["url"]).lower()] = row
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return Seen(merged, read, now)
+
+
+def repaired(seen: Seen, said) -> set:
+    """The merges some later merge repaired within the 14 days; `said` picks which method speaks."""
+    return {str(entry["url"]).lower() for row in seen.read.values() for entry in said(row) or []
+            if entry.get("hours", 0) <= WINDOW / dt.timedelta(hours=1)}
+
+
+def unread(row: dict | None, field: str) -> bool:
+    return row is None or ("unknown" in row and row.get(field) is None)
+
+
+def figure(seen: Seen, period: list[str], said, field: str) -> dict:
+    """A merge not repaired is good only when it could be read and had the 14 days to be repaired in."""
+    hit = repaired(seen, said) & set(period)
+    unknown = [u for u in period if u not in hit and unread(seen.read.get(u), field)]
+    young = [u for u in period if u not in hit and u not in unknown and seen.now - seen.merged[u] < WINDOW]
+    of = len(period) - len(unknown) - len(young)
+    return {"count": len(hit), "of": of, "share": ratio(len(hit), of), "too_young": len(young),
+            "unknown": len(unknown)}
+
+
+def cover(seen: Seen, period: list[str]) -> dict:
+    return {"declared": sum(1 for u in period if seen.read.get(u, {}).get("repairs") is not None), "merges": len(period)}
+
+
+def enough(covered: dict) -> bool:
+    return bool(covered["merges"]) and covered["declared"] >= ENOUGH * covered["merges"]
+
+
+def declared_figure(seen: Seen, period: list[str]) -> dict:
+    rows, covered = [seen.read.get(u, {}) for u in period], cover(seen, period)
+    found = figure(seen, period, declared_in, "repairs")
+    if not covered["declared"]:
+        found["share"] = None
+    return {**found, "cover": covered, **({} if enough(covered) else {"judge": TOO_FEW}),
+            "unreadable": sum(len(r.get("unreadable") or []) for r in rows),
+            "none declared, lines say otherwise": sum(1 for r in rows if r.get("repairs") == [] and r.get("candidates"))}
+
+
+def brief(found: dict) -> dict:
+    return {part: found[part] for part in ("count", "of", "share")}
+
+
+def followed_by_a_fix(rows: list[dict], since: dt.datetime | None = None, now: dt.datetime | None = None) -> dict:
+    """The declared number, and beside it, never added to it, what changed lines alone suggest."""
+    seen = seen_in(rows, now or dt.datetime.now(dt.timezone.utc))
+    period = seen.period(since, seen.now)
+    declared, estimate = declared_figure(seen, period), figure(seen, period, estimated_in, "candidates")
+    if since:
+        before = [u for u in seen.period(since - (seen.now - since), since) if u not in period]
+        estimate["previous"] = brief(figure(seen, before, estimated_in, "candidates"))
+        both = enough(declared["cover"]) and enough(cover(seen, before))
+        declared["previous"] = (brief(figure(seen, before, declared_in, "repairs")) if both
+                                else "not compared until both periods are declared")
+    return {"declared": declared, "estimate by rule B": estimate,
+            "read_as_history": sum(1 for u in period if seen.read.get(u, {}).get("history"))}
+
+
+def mission(rows: list[dict], since: dt.datetime | None = None, merge_rows: list[dict] | None = None) -> dict:
+    """How often the owner steps in per merged PR, and what happens while they do not. `merge_rows` reaches further back
+    than `rows`, for the period before."""
     rows = sorted(rows, key=lambda r: r["ts"])
     merges, owner = merged_in(rows, since), owner_rows(rows)
     span = window(rows, merges, since)
@@ -174,4 +271,5 @@ def mission(rows: list[dict], since: dt.datetime | None = None) -> dict:
     return {"merged_prs": len(merges), "reverted_merges": sum(1 for _, r in merges.values() if r.get("revert")), **counted,
             "silent_hours": silent_hours(owner, merges, logged_span(rows, span)), "longest_no_command_minutes": longest_idle(rows, span[1]),
             "blocked_spells": blocked_spells(rows, owner, span[1]), "wakes_per_agent": wakes_per_agent(rows),
-            "pr_open_to_merge_minutes": open_to_merge(merges)}
+            "pr_open_to_merge_minutes": open_to_merge(merges),
+            "followed_by_a_fix": followed_by_a_fix(rows if merge_rows is None else merge_rows, since)}
