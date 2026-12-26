@@ -283,15 +283,27 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual((found["count"], found["of"]), (0, 1))
 
     def test_under_four_of_five_declared_is_too_few_to_judge(self) -> None:
-        rows = [merged_row(n, 20) for n in range(1, 6)] + [read_row(n, []) for n in (1, 2, 3)] + [read_row(4), read_row(5)]
+        rows = [merged_row(n, 30 - n) for n in range(1, 7)] + [read_row(n, []) for n in (1, 2, 3, 4)] + [read_row(5), read_row(6)]
         found = figure(rows)["declared"]
         self.assertEqual((found["cover"], found["judge"]), ({"declared": 3, "merges": 5}, "too few declared to judge"))
-        enough = figure([*rows, read_row(4, [])])["declared"]
-        self.assertNotIn("judge", enough)
+        self.assertNotIn("judge", figure([*rows, read_row(5, [])])["declared"])
+
+    def test_cover_counts_the_merges_that_could_have_repaired_not_the_judged_ones(self) -> None:
+        judged, later = [merged_row(1, 20), merged_row(2, 19)], [merged_row(3, 10), merged_row(4, 9)]
+        silent_repairers = judged + later + [read_row(1, []), read_row(2, []), read_row(3), read_row(4)]
+        found = figure(silent_repairers, days=7)["declared"]
+        self.assertEqual((found["cover"], found["judge"]), ({"declared": 1, "merges": 3}, "too few declared to judge"))
+        silent_judged = judged + later + [read_row(1), read_row(2, []), read_row(3, [(1, 96.0)]), read_row(4, [])]
+        found = figure(silent_judged, days=7)["declared"]
+        self.assertEqual((found["cover"], found["share"], "judge" in found), ({"declared": 3, "merges": 3}, 0.5, False))
 
     def test_with_no_line_at_all_there_is_no_declared_share(self) -> None:
-        found = figure([merged_row(1, 20), read_row(1)])["declared"]
+        found = figure([merged_row(1, 20), merged_row(2, 19), read_row(1), read_row(2)])["declared"]
         self.assertEqual((found["share"], found["judge"]), (None, "too few declared to judge"))
+
+    def test_a_merge_without_a_line_whose_lines_could_not_be_read_hides_no_declared_repair(self) -> None:
+        rows = [merged_row(1, 30), merged_row(2, 25), read_row(1, []), {**read_row(2), "candidates": None, "unknown": "x"}]
+        self.assertEqual(figure(rows)["declared"]["unknown"], 0)
 
     def test_the_estimate_takes_five_lines_and_is_kept_apart(self) -> None:
         rows = [merged_row(1, 20), merged_row(2, 19), merged_row(3, 18), read_row(1), read_row(2),
@@ -307,8 +319,8 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual((found["declared"]["unknown"], found["declared"]["of"]), (1, 2))
 
     def test_a_merge_whose_later_merge_could_not_be_read_is_unknown(self) -> None:
-        rows = [merged_row(1, 30), merged_row(2, 25), read_row(1, []), {**read_row(2), "candidates": None, "unknown": "x"}]
-        found = figure(rows)
+        failed = {**read_row(2), "candidates": None, "unknown": "x", "unread_record": True}
+        found = figure([merged_row(1, 30), merged_row(2, 25), read_row(1, []), failed])
         for method in ("declared", "estimate by rule B"):
             self.assertEqual((found[method]["of"], found[method]["unknown"]), (0, 2))
 
@@ -325,10 +337,10 @@ class MeasureTests(unittest.TestCase):
         now = [merged_row(3, 16), read_row(3, [])]
         before = [merged_row(1, 60), merged_row(2, 59), read_row(1), read_row(2, candidates=[(1, 24.0, 9)])]
         found = figure(now + before, days=30)
-        self.assertEqual(found["estimate by rule B"]["previous"], {"count": 1, "of": 2, "share": 0.5})
+        self.assertEqual(found["estimate by rule B"]["previous"], {"count": 1, "of": 2, "share": 0.5, "unknown": 0})
         self.assertEqual(found["declared"]["previous"], "not compared until both periods are declared")
         declared = [merged_row(1, 60), merged_row(2, 59), read_row(1, []), read_row(2, [(1, 24.0)])]
-        self.assertEqual(figure(now + declared, days=30)["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5})
+        self.assertEqual(figure(now + declared, days=30)["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5, "unknown": 0})
 
     def test_history_is_marked(self) -> None:
         rows = [merged_row(1, 20), merged_row(2, 19), read_row(1, [], history=True), read_row(2, [])]
@@ -341,7 +353,7 @@ class ShownTests(unittest.TestCase):
         older = [merged_row(1, 60), merged_row(2, 59), read_row(1, []), read_row(2, [(1, 24.0)])]
         self.assertEqual(mission.mission(rows)["followed_by_a_fix"]["declared"]["of"], 1)
         shown = reflect.summary(rows, [], since=ago(30), merge_rows=rows + older)["mission"]
-        self.assertEqual(shown["followed_by_a_fix"]["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5})
+        self.assertEqual(shown["followed_by_a_fix"]["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5, "unknown": 0})
         self.assertEqual(shown["merged_prs"], 1)
 
 
@@ -439,6 +451,20 @@ class SweepReadingTests(loop.Fleet):
         with unittest.mock.patch.object(followups, "reading", second_one_dies), self.assertRaises(KeyboardInterrupt):
             self.sweep(answer)
         self.assertEqual(sum(1 for e in self.ledger()["seen"].values() if e.get("read")), 1)
+
+
+class SweepBudgetTests(loop.Fleet):
+    def test_a_slow_listing_does_not_use_up_the_time_for_reading(self) -> None:
+        clock = [0.0]
+
+        def slow_listing(repo, base):
+            clock[0] += 100
+            return [loop.pr(1)]
+
+        with unittest.mock.patch.object(merges.time, "monotonic", lambda: clock[0]), \
+                unittest.mock.patch.object(merges, "pr_list", slow_listing):
+            merges.sweep(self.root, [])
+        self.assertEqual(len(self.rows("followup")), 1)
 
 
 class SweepRowTests(loop.Fleet):

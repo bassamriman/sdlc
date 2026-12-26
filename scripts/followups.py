@@ -236,7 +236,7 @@ def reading(repo: Path, merge: Merge, known: dict) -> dict:
     try:
         repaired, unreadable = named(declared(read, merge.sha), merge, known)
     except Unread as failed:
-        return {**row, "repairs": None, "unreadable": [], "candidates": None, "unknown": str(failed)}
+        return {**row, "repairs": None, "unreadable": [], "candidates": None, "unknown": str(failed), "unread_record": True}
     row = {**row, "repairs": repaired, "unreadable": unreadable}
     try:
         return {**row, "candidates": candidates(read, merge, known)}

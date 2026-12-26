@@ -155,7 +155,9 @@ flowchart TD
 ```
 `share` is count over count plus not repaired. Two answers stand side by side and are never added: `declared` (the
 `Repairs:` lines, with its cover, unreadable names and "none declared, lines say otherwise") and `estimate by rule B`.
-`previous` for `declared` is shown only when both periods carry the line in 4 of 5 merges.
+`cover`, `unreadable` and "none declared, lines say otherwise" are counted over the merges that could have repaired a
+judged one (same repository, in its 14 days): the lines sit on the repairing merge. `previous` for `declared` is shown
+only when both periods have the line in 4 of 5 of those.
 
 History: merges the ledger already knew, or merged before the first sweep, are read once and marked (`read_as_history`),
 newest first, `READ_SECONDS` per sweep over all repositories, the rest when the base next moves. No GitHub call is added.
@@ -167,6 +169,8 @@ One deadline (`BUDGET_SECONDS`) covers everything read about one merge, and the 
 | Pitfall | Where | State |
 |---|---|---|
 | a young merge counted as good, or a short window that can only say 1 | `mission.followed_by_a_fix` | fixed: only merges with their 14 days, tested |
+| GitHub's listing time used up the reading time, so a large repository was never read | `merges.read_followups` | fixed: only reading spends it, tested |
+| cover counted on the judged merges, not on those that could declare | `mission.saying` | fixed, tested |
 | a repair that could not be read leaves the repaired merge looking clean | `mission.clouded` | fixed: unknown, tested |
 | 0 shown as the declared share before anybody declared | `mission.declared_figure` | fixed: no share without a single line |
 | a huge number in a `Repairs:` line stops every later sweep | `followups.NAMED` | fixed: unreadable, tested |

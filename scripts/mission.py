@@ -26,10 +26,6 @@ def moment(stamp: str) -> dt.datetime:
     return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
-def utc_now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
-
-
 def minutes(span: dt.timedelta) -> float:
     return round(span.total_seconds() / 60, 1)
 
@@ -67,7 +63,7 @@ def merged_in(rows: list[dict], since: dt.datetime | None) -> dict:
 
 def window(rows: list[dict], merges: dict, since: dt.datetime | None) -> tuple:
     """From `since` to now; without it, from the first thing seen to the last."""
-    now = utc_now()
+    now = dt.datetime.now(dt.timezone.utc)
     if since:
         return since, now
     seen = [moment(r["ts"]) for r in rows] + [at for at, _ in merges.values()]
@@ -178,6 +174,7 @@ LINES = 5  # rule B
 class Method(NamedTuple):
     """One way of saying what a merge repaired: the followup field it reads, and the fewest lines that count."""
     field: str
+    failed: str  # the followup field that says this reading failed
     lines: int = 0
 
     def said(self, row: dict) -> list | None:
@@ -185,7 +182,7 @@ class Method(NamedTuple):
         return None if found is None else [e for e in found if not self.lines or e.get("lines", 0) >= self.lines]
 
 
-DECLARED, ESTIMATE = Method("repairs"), Method("candidates", LINES)
+DECLARED, ESTIMATE = Method("repairs", "unread_record"), Method("candidates", "unknown", LINES)
 
 
 class Seen(NamedTuple):
@@ -224,14 +221,18 @@ def repaired(seen: Seen, method: Method) -> set:
 
 
 def unread(row: dict | None, method: Method) -> bool:
-    return row is None or ("unknown" in row and row.get(method.field) is None)
+    return row is None or (method.failed in row and row.get(method.field) is None)
+
+
+def repairers(seen: Seen, url: str) -> list[str]:
+    """The merges that could have repaired this one: its repository's, in the 14 days after it."""
+    repository, at = url.rsplit("/", 1)[0], seen.merged[url]
+    return [u for u, then in seen.merged.items() if u != url and u.rsplit("/", 1)[0] == repository and dt.timedelta() <= then - at <= WINDOW]
 
 
 def clouded(seen: Seen, method: Method, url: str) -> bool:
-    """The merge, or one of its repository in the 14 days after it, could not be read: it may have been repaired."""
-    repository, at = url.rsplit("/", 1)[0], seen.merged[url]
-    return any(other.rsplit("/", 1)[0] == repository and dt.timedelta() <= then - at <= WINDOW and unread(seen.read.get(other), method)
-               for other, then in seen.merged.items())
+    """The merge, or one that could have repaired it, could not be read."""
+    return any(unread(seen.read.get(u), method) for u in [url, *repairers(seen, url)])
 
 
 def figure(seen: Seen, period: list[str], method: Method) -> dict:
@@ -242,46 +243,45 @@ def figure(seen: Seen, period: list[str], method: Method) -> dict:
     return {"count": len(hit), "of": of, "share": ratio(len(hit), of), "unknown": len(unknown)}
 
 
-def too_young(seen: Seen, young: list[str], method: Method) -> dict:
-    return {"merges": len(young), "already repaired": len(repaired(seen, method) & set(young))}
+def saying(seen: Seen, period: list[str]) -> list[dict]:
+    """The rows of the merges that could say the period was repaired: cover is theirs, not the judged merges'."""
+    return [seen.read.get(u, {}) for u in sorted({later for url in period for later in repairers(seen, url)})]
 
 
-def cover(seen: Seen, period: list[str]) -> dict:
-    return {"declared": sum(1 for u in period if seen.read.get(u, {}).get("repairs") is not None), "merges": len(period)}
+def cover(rows: list[dict]) -> dict:
+    return {"declared": sum(1 for r in rows if r.get("repairs") is not None), "merges": len(rows)}
 
 
 def enough(covered: dict) -> bool:
-    return bool(covered["merges"]) and covered["declared"] >= ENOUGH * covered["merges"]
+    return covered["declared"] >= ENOUGH * covered["merges"]
 
 
 def declared_figure(seen: Seen, period: list[str]) -> dict:
-    rows, covered = [seen.read.get(u, {}) for u in period], cover(seen, period)
+    rows = saying(seen, period)
+    covered = cover(rows)
     found = figure(seen, period, DECLARED)
-    if not covered["declared"]:
+    if rows and not covered["declared"]:
         found["share"] = None
     return {**found, "cover": covered, **({} if enough(covered) else {"judge": "too few declared to judge"}),
             "unreadable": sum(len(r.get("unreadable") or []) for r in rows),
             "none declared, lines say otherwise": sum(1 for r in rows if r.get("repairs") == [] and r.get("candidates"))}
 
 
-def brief(found: dict) -> dict:
-    return {part: found[part] for part in ("count", "of", "share")}
-
-
 def followed_by_a_fix(rows: list[dict], since: dt.datetime | None = None, now: dt.datetime | None = None) -> dict:
     """Declared, and apart from it what changed lines suggest, for a window's length of merges ending 14 days ago."""
-    seen = seen_in(rows, now or utc_now())
+    seen = seen_in(rows, now or dt.datetime.now(dt.timezone.utc))
     end = seen.now - WINDOW
     start = end - (seen.now - since) if since else None
     period = seen.period(start, end)
     young = [u for u, at in seen.merged.items() if end < at <= seen.now]
     declared, estimate = declared_figure(seen, period), figure(seen, period, ESTIMATE)
-    declared["too_young"], estimate["too_young"] = too_young(seen, young, DECLARED), too_young(seen, young, ESTIMATE)
+    for found, method in ((declared, DECLARED), (estimate, ESTIMATE)):
+        found["too_young"] = {"merges": len(young), "already repaired": len(repaired(seen, method) & set(young))}
     if start and since:
         before = [u for u in seen.period(start - (seen.now - since), start) if u not in period]
-        estimate["previous"] = brief(figure(seen, before, ESTIMATE))
-        both = enough(declared["cover"]) and enough(cover(seen, before))
-        declared["previous"] = brief(figure(seen, before, DECLARED)) if both else "not compared until both periods are declared"
+        estimate["previous"] = figure(seen, before, ESTIMATE)
+        both = enough(declared["cover"]) and enough(cover(saying(seen, before)))
+        declared["previous"] = figure(seen, before, DECLARED) if both else "not compared until both periods are declared"
     return {"from": start.date().isoformat() if start else None, "to": end.date().isoformat(), "declared": declared,
             "estimate by rule B": estimate, "read_as_history": sum(1 for u in period if seen.read.get(u, {}).get("history"))}
 

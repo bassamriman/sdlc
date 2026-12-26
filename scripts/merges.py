@@ -186,26 +186,29 @@ def is_history(source: Source, merge: followups.Merge, before: frozenset) -> boo
 
 
 class Reading(NamedTuple):
-    """One sweep's reading of followups, shared by its repositories."""
-    until: float
+    """One sweep's reading of followups, shared by its repositories: the seconds left, and how to store the ledger."""
+    seconds: list[float]
     save: Callable[[], None]
 
 
 def read_followups(book: dict, source: Source, known: dict, before: frozenset, reading: Reading) -> None:
     """One followup row per merge, once, newest first. A commit that is missing is fetched first; a failed fetch leaves
-    its merge for later. `before`: the keys the ledger held when this visit began."""
+    its merge for later. Only reading spends the seconds, not GitHub or a fetch. `before`: the keys the ledger held when
+    this visit began."""
     unread = [m for m in sorted(known.values(), key=lambda m: m.merged_at, reverse=True)
               if (entry := book["seen"].get(key_of(m.url))) is not None and not entry.get("read")]
-    if not unread or time.monotonic() > reading.until:
+    if not unread or reading.seconds[0] <= 0:
         return
     here = followups.present(source.repo, [m.sha for m in unread])
     if len(here) < len(unread) and not fetched(source):
         unread = [m for m in unread if m.sha in here]
     reading.save()  # the rows of the merges themselves are already written
     for merge in unread:
-        if time.monotonic() > reading.until:
+        if reading.seconds[0] <= 0:
             return
+        started = time.monotonic()
         row = followups.reading(source.repo, merge, known)
+        reading.seconds[0] -= time.monotonic() - started
         write_row(source, "followup", {**row, "history": is_history(source, merge, before)})
         book["seen"][key_of(merge.url)]["read"] = True
         reading.save()
@@ -256,7 +259,7 @@ def sweep(root: Path, done: list[str]) -> None:
         except BlockingIOError:
             return
         book = read_ledger(root)
-        reading = Reading(time.monotonic() + READ_SECONDS, lambda: _store(ledger(root), book))
+        reading = Reading([READ_SECONDS], lambda: _store(ledger(root), book))
         for source in sources(root):
             try:
                 visit(book, source, reading)
