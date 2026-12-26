@@ -201,18 +201,25 @@ def filled(text: str, name: str, value: str) -> str:
     return "".join(out)
 
 
+SHELL_SETS = {"PWD", "OLDPWD", "REPLY", "RANDOM", "SECONDS", "LINENO", "OPTARG", "OPTIND", "_"}  # the shell changes these itself
+
+
 def with_assigned(command: str) -> str:
     """The command with each name it surely assigns once read as that value; every other name stays as written."""
     masked = mask(command)
     if NOT_STRAIGHT.search(masked) or len(ASSIGNED.findall(masked)) > 50:  # each one costs a pass over the line
         return command
-    at = 0
-    while found := ASSIGNED.search(mask(command), at):
-        at = found.end()
-        if surely_assigned(command, mask(command), found):
-            value = command[found.start("value"):found.end("value")]
-            command = command[:at] + filled(command[at:], found["name"], value)
-    return command
+    told, at, room = command, 0, 2 * len(command) + 4096
+    while found := ASSIGNED.search(masked, at):
+        at, name = found.end(), found["name"]
+        if name in SHELL_SETS or f"${name}" not in told[at:] and f"${{{name}}}" not in told[at:]:
+            continue
+        if surely_assigned(told, masked, found):
+            told = told[:at] + filled(told[at:], name, told[found.start("value") : found.end("value")])
+            if len(told) > room:  # values built from each other double at every step
+                return command
+            masked = mask(told)
+    return told
 
 
 def segments(command: str, separators: re.Pattern = SEPARATOR) -> list[tuple[str, str]]:

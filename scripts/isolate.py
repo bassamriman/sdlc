@@ -96,17 +96,20 @@ def config_reads(flags: set, operands: list) -> bool:
     return len(operands) == 1 and operands[0] not in ("edit", "set", "unset")  # `git config user.name` prints it
 
 
-FETCH_WRITES = {"--prune-tags", "--update-head-ok", "--upload-pack", "--stdin"}  # --upload-pack runs a program
+FETCH_FLAGS = {  # none writes past the remote refs or runs a program; any other flag, or an abbreviation, counts as a write
+    "--all", "--prune", "--tags", "--no-tags", "--quiet", "--verbose", "--dry-run", "--force", "--progress", "--no-progress", "--multiple",
+    "--atomic", "--append", "--jobs", "--recurse-submodules", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance",
+    "--write-fetch-head", "--no-write-fetch-head", "--show-forced-updates", "--no-show-forced-updates", "--porcelain",
+}
 
 
 def fetches_only(words: list[str]) -> bool:
     """A fetch that changes nothing but remote refs, which every worktree shares already."""
-    words = [w.strip("\"'") for w in words]
     for word in words:
-        flag, _, value = word.partition("=")
-        if flag in FETCH_WRITES or re.fullmatch(r"-[a-zA-Z]*[uP][a-zA-Z]*", word):
-            return False
-        if flag == "--refmap" and not remote_only(value):
+        flag, joined, value = word.partition("=")
+        if not word.startswith("-"):
+            continue
+        if not (flag in FETCH_FLAGS or re.fullmatch(r"-[qvptnfa46j]+\d*", word) or flag == "--refmap" and joined and remote_only(value)):
             return False
     operands = [w for w in words if not w.startswith("-")]
     return "tag" not in operands[1:] and all(remote_only(spec) for spec in operands[1:])
@@ -119,6 +122,8 @@ def remote_only(refspec: str) -> bool:
 
 def git_read_only(verb: str, rest: str) -> bool:
     """The forms of a git command that only read. Anything else stays a write: fail closed."""
+    if verb == "fetch":
+        return fetches_only(shell_words(rest))
     words = re.sub(r"\d*>>?\s*\S+|\d*>", " ", rest).split()
     flags = {w.split("=", 1)[0] for w in words if w.startswith("-")}
     operands = [w for w in words if not w.startswith("-")]
@@ -128,8 +133,6 @@ def git_read_only(verb: str, rest: str) -> bool:
         return config_reads(flags, operands)
     if verb == "stash":
         return words[:1] in (["list"], ["show"], ["create"])
-    if verb == "fetch":
-        return fetches_only(words)
     if verb in FIRST_WORD_READS:
         return (words if verb == "worktree" else operands)[:1] in FIRST_WORD_READS[verb]
     if verb == "tag":
@@ -199,9 +202,14 @@ class OtherRepository(str):
     """A repository written by a git verb that edits no source file of this one."""
 
 
+def git_rest(segment: str, git: re.Match) -> str:
+    """The text after the verb. A fetch is read to the end of its command, so a refspec built from names is still seen."""
+    return segment[git.start(3):] if git.group(2) == "fetch" else segment[git.start(3):git.end(3)]
+
+
 def git_targets(segment: str, git: re.Match | None, cwd: str) -> list[str]:
     """The repository a git write at command position changes; `git` matched the masked segment, so its words are read back from the original."""
-    if not git or git_read_only(git.group(2), segment[git.start(3):git.end(3)]):
+    if not git or git_read_only(git.group(2), git_rest(segment, git)):
         return []
     places = [resolve(p, cwd) for p in GIT_PLACE.findall(segment[git.start(1):git.end(1)])] or [cwd]
     if git.group(2) in SOURCE_VERBS:
@@ -644,7 +652,7 @@ def repository_of(options: str, here: str) -> str:
 def git_reaches(segment: str, shown: str, here: str) -> list[Write]:
     """What a git command writes besides its repository: a new worktree, or a config file outside it."""
     git = GIT_WRITE.match(shown, command_start(shown))
-    if not git or git_read_only(git.group(2), segment[git.start(3):git.end(3)]):
+    if not git or git_read_only(git.group(2), git_rest(segment, git)):
         return []
     repo = repository_of(segment[git.start(1):git.end(1)], here)
     reached = beyond_repository(git.group(2), shell_words(segment[git.end(2):]), repo)

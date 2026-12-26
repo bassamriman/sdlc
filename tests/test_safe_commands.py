@@ -295,16 +295,19 @@ NAMED = (
     + rows("refused", "isolate", "agent",
            "T=<other>; cd $T; git tag x", "T=<other>; git -C $T pull", "T=<other>\ncd \"$T\"\ngit add -A",
            "T=<other>; rm -rf $T/.git", "T=<other>; git -C ${T} config user.name x", "export T=<other> && git -C $T stash",
-           "T=<other>; echo x > $T/models.js", "T=<other>; find $T -delete", "A=<other>; B=$A; git -C $B tag x")
+           "T=<other>; echo x > $T/models.js", "PWD=<own>; cd <other>; rm -rf $PWD/docs", "T=<other>; find $T -delete", "A=<other>; B=$A; git -C $B tag x")
 )
 FETCH = (
     rows("passes", "isolate", "agent",
          "git -C <other> fetch", "git -C <other> fetch -q", f"cd {ROOT} && git fetch -q", "git -C <other> fetch --all --prune --tags",
-         "git -C <other> fetch origin main", "git -C <other> fetch origin +main:refs/remotes/origin/main 2>&1")
+         "git -C <other> fetch origin main", "git -C <other> fetch origin +main:refs/remotes/origin/main 2>&1",
+         'git -C <other> fetch -qp --no-tags origin "$base"')
     + rows("refused", "isolate", "agent",
            "git -C <other> fetch origin +main:refs/heads/x", "git -C <other> fetch . main:main", "git -C <other> fetch --prune-tags",
            "git -C <other> fetch -u origin", "git -C <other> fetch --update-head-ok origin", "git -C <other> fetch origin tag v1",
-           "git -C <other> fetch --upload-pack=x .", "git -C <other> fetch --refmap=+refs/heads/*:refs/heads/* origin main")
+           "git -C <other> fetch --upload-pack=x .", "git -C <other> fetch --refmap=+refs/heads/*:refs/heads/* origin main",
+           'git -C <other> fetch origin "$B:$B"', "git -C <other> fetch --refmap +main:refs/heads/x origin main",
+           "git -C <other> fetch --upload-pac=x .", "git -C <other> fetch --depth 1 origin")
 )
 SED_LINE = """sed -i '' "s|f(F, 'b'), 12 / 5|abs(f - 12 / 5) < 1e-9|" notes.md"""
 QUOTED_REDIRECT = (
@@ -329,6 +332,13 @@ class Everyday(Hooks):
 
     def test_a_name_the_line_assigns_is_judged_by_its_value(self) -> None:
         self.assert_table(NAMED)
+
+    def test_names_that_grow_each_other_are_left_as_written(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import shellread
+
+        line = "V0=aaaaaaaaaaaaaaaa; " + "".join(f"V{n}=$V{n - 1}$V{n - 1}; " for n in range(1, 24)) + "echo $V23"
+        self.assertLess(len(shellread.with_assigned(line)), 2 * len(line) + 5000)
 
     def test_a_fetch_writes_only_where_a_refspec_does(self) -> None:
         self.assert_table(FETCH)
@@ -364,7 +374,8 @@ class SharedRepository(Hooks):
 
     def setUp(self) -> None:
         super().setUp()
-        (self.own / ".git" / "worktrees" / "peer").mkdir(parents=True)
+        # a real worktree: git's background maintenance prunes a made-up entry in the middle of a test
+        subprocess.run([*GIT, "worktree", "add", "-q", "-b", "peer", str(self.home / "peer-tree")], cwd=self.own, check=True, capture_output=True)
 
     def test_reading_the_stash_passes(self) -> None:
         self.assert_table(KEEP_STASH)

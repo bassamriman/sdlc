@@ -93,3 +93,5 @@ the old median.
 - A `find` whose every action only reads may start anywhere.
 - Deferred: other tools that write (archivers, sorting and splitting into a file, argument runners, loops) are not judged by
   where they land.
+- A name the shell sets itself, and values that grow each other past a cap, are left as written.
+- A fetch is read to the end of its command, and only listed flags count as reading.
