@@ -3,14 +3,16 @@ definition, and hold that tree in one reused worktree."""
 from __future__ import annotations
 
 import contextlib
-import fcntl
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
+import check_queue
 import fleet_deps
 import fleet_store
 import state as st
@@ -141,22 +143,32 @@ def definition_of(store: Path, base: str, name: str) -> tuple[dict, list[str]]:
 
 
 @contextlib.contextmanager
-def one_at_a_time(folder: Path):
-    """Two runs never share the worktree."""
+def one_at_a_time(folder: Path, arrived: int | None = None):
+    """Two runs never share the worktree; they take it in the order they came, and a run that waits says so. Yields the
+    seconds it waited."""
     folder.parent.mkdir(parents=True, exist_ok=True)
-    with folder.with_name(folder.name + ".lock").open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+    lock, places = folder.with_name(folder.name + ".lock"), folder.with_name(folder.name + ".turn")
+    places.mkdir(exist_ok=True)
+
+    def held() -> list[str]:
+        return [f"WAIT: another land of this repository is running (pid {check_queue.read_holder(lock).get('pid', 'unknown')})"]
+
+    began = time.monotonic()
+    with check_queue.take_turn(check_queue.Line(places, [lock], held), check_queue.Turn("land", arrived)) as handle:
+        handle.truncate(0)
+        handle.write(json.dumps({"pid": os.getpid()}))
+        handle.flush()
+        yield time.monotonic() - began
 
 
 @contextlib.contextmanager
-def slot(stack: dict):
+def slot(stack: dict, arrived: int | None = None):
     """One of the fleet's check slots for these steps; the caller's environment is left as it was."""
     import check  # lazy: check imports fleet, which imports this module
 
     nested = check.HELD in os.environ
     try:
-        with check.check_slot(stack, "land"):
+        with check.check_slot(stack, check_queue.Turn("land", arrived)):
             yield
     finally:
         if not nested:

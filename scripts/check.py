@@ -19,7 +19,7 @@ import gates
 import guard
 import perf
 import state as st
-from check_queue import acquire_slot, read_holder, slot_limit
+from check_queue import Turn, acquire_slot, read_holder, slot_limit
 
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
@@ -262,9 +262,10 @@ def queues(stack: dict) -> bool:
 
 
 @contextlib.contextmanager
-def check_slot(stack: dict | None = None, kind: str = "check"):
+def check_slot(stack: dict | None = None, turn: Turn | None = None):
     """Hold one of the fleet's check slots while the gate runs, so many agents do not run heavy tests at once; given a
-    definition that only lints, take none. `kind` is the queue it waits in (check_queue.RANKS). The lock goes with the process, so a killed check frees its slot."""
+    definition that only lints, take none. `turn` says what waits and since when. The lock goes with the process, so a
+    killed check frees its slot."""
     root = os.environ.get("SDLC_FLEET_ROOT")
     limit = slot_limit(Path(root)) if root and not os.environ.get(HELD) and (stack is None or queues(stack)) else None
     if limit is None:
@@ -272,7 +273,7 @@ def check_slot(stack: dict | None = None, kind: str = "check"):
         return
     folder = Path(root) / ".sdlc" / "slots"
     folder.mkdir(parents=True, exist_ok=True)
-    with acquire_slot(folder, limit, kind) as handle:
+    with acquire_slot(folder, limit, turn) as handle:
         os.environ[HELD] = "1"
         end_orphan(read_holder(Path(handle.name)))
         holder = {"agent": os.environ.get("SDLC_AGENT_NAME") or "unknown", "pid": os.getpid(), "since": time.time()}

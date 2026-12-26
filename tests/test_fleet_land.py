@@ -3,6 +3,7 @@ insteadOf), gh is patched. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -10,12 +11,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
 from typing import Any, ClassVar
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_queue
 import fixtures
 import fleet_land
 import fleetpatch
@@ -135,6 +138,39 @@ class Verdict(Land):
         self.assertEqual((row["tree"], row["green"]), (verdict["tree"], True))
         self.assertNotIn("new.txt", json.dumps(row))
         self.assertEqual(git(self.root / "orchestrator" / "land" / "app", "for-each-ref", "refs/land"), "", "fetched refs are removed")
+
+    def waited_for(self, lock: Path) -> str:
+        """land while this test holds `lock`, which it lets go once land has looked and gone to sleep."""
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        os.environ["SDLC_FLEET_ROOT"] = str(self.root)
+        fleet = json.loads((self.root / ".sdlc" / "fleet.json").read_text())
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({**fleet, "check_slots": 1}))
+        handle, sleep = lock.open("a"), time.sleep
+        self.addCleanup(handle.close)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+        def release(seconds: float) -> None:
+            handle.close()
+            sleep(seconds)
+
+        with unittest.mock.patch.object(check_queue.time, "sleep", release):
+            code, out = self.land()
+        self.assertEqual(code, 0, out)
+        return out
+
+    def test_land_says_it_waits_and_how_long(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        out = self.waited_for(self.root / ".sdlc" / "slots" / "0.lock")
+        self.assertRegex(out, r"^WAIT: slot 0 is held by .*\nWAIT: place 1 in the queue, next to run\nSTART: waited \d+s\n")
+        self.assertRegex(out, r"\nwaited \d+s, tested \d+s\n")
+        self.assertNotIn("WAIT", (self.root / "orchestrator" / "land" / "app-1.log").read_text())
+        row, = self.rows()
+        self.assertEqual((row["waited"], row["testing"]), (self.verdict()["waited"], self.verdict()["testing"]))
+
+    def test_land_says_that_another_land_of_the_repository_runs(self) -> None:
+        self.pull(1, {"new.txt": "x\n"})
+        out = self.waited_for(self.root / "orchestrator" / "land" / "app.lock")
+        self.assertTrue(out.startswith("WAIT: another land of this repository is running"), out)
 
     def test_the_last_line_of_a_green_run_merges_exactly_what_was_tested(self) -> None:
         head = self.pull(1, {"new.txt": "x\n"})

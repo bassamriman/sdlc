@@ -15,6 +15,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import fleet_delivery
 import test_leftovers
 
 test_leftovers.claim()
@@ -108,6 +109,17 @@ class Order(unittest.TestCase):
         said = self.finish(oldest, youngest, first_land, second_land)
         self.assertEqual(said, whole("land1", "land2", "oldest", "youngest"))
         self.assertEqual(sorted(p.name for p in self.slots.iterdir()), ["0.lock"], "no place outlives its waiter")
+
+    def test_a_waiter_says_its_place_and_when_it_starts_and_the_watcher_can_read_it(self) -> None:
+        holder = self.hold()
+        first, second = self.start("first"), self.start("second")
+        assert first.stdout and second.stdout
+        self.assertEqual(first.stdout.readline(), "WAIT: place 1 in the queue, next to run\n")
+        self.assertEqual(second.stdout.readline(), f"WAIT: place 2 in the queue, behind check of first (pid {first.pid})\n")
+        self.assertTrue(fleet_delivery.holds_slot(self.fleet, "second"), "a waiting check is not a silent agent")
+        holder.close()
+        self.assertRegex(first.communicate(timeout=60)[0], r"^START: waited \d+s\n")
+        self.assertRegex(second.communicate(timeout=60)[0], r"START: waited \d+s\n")
 
     def test_a_hung_waiter_is_passed_over_and_keeps_its_place_for_when_it_moves(self) -> None:
         holder = self.hold()

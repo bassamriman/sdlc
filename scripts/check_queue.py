@@ -9,9 +9,9 @@ import fcntl
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
-
-import fleet
+from typing import NamedTuple
 
 RANKS = {"land": 0, "check": 1}
 WAIT_REPEAT_S = 60
@@ -31,6 +31,8 @@ def read_holder(path: Path) -> dict:
 def slot_limit(fleet_root: Path) -> int | None:
     """fleet.json "check_slots": a value that is not a positive number tightens to one. Unset: a fleet of more than three agents
     gets cores divided by four (at least one), a smaller fleet is unlimited."""
+    import fleet  # lazy: fleet imports fleet_land, which imports this module
+
     spec = fleet._load(fleet_root / ".sdlc" / "fleet.json", {})
     value = spec.get("check_slots")
     if value is None:
@@ -75,12 +77,18 @@ def abandoned(path: Path) -> bool:
     return True
 
 
+class Turn(NamedTuple):
+    """Who waits: a "check" or a "land", and since when (time_ns); None means from now."""
+    kind: str
+    arrived: int | None = None
+
+
 class Place:
     """This process's place in the queue, for as long as it waits."""
 
-    def __init__(self, folder: Path, kind: str) -> None:
-        self.folder, self.seen = folder, {}
-        self.path = folder / f"wait-{RANKS[kind]}-{time.time_ns()}-{os.getpid()}.lock"
+    def __init__(self, folder: Path, turn: Turn) -> None:
+        self.folder, self.seen, kind = folder, {}, turn.kind
+        self.path = folder / f"wait-{RANKS[kind]}-{turn.arrived or time.time_ns()}-{os.getpid()}.lock"
         new = folder / f".new-{os.getpid()}"
         self.handle = new.open("w")  # locked before it gets its name: a place is never seen unheld while its owner lives
         fcntl.flock(self.handle, fcntl.LOCK_EX)
@@ -112,28 +120,57 @@ class Place:
         self.handle.close()
 
 
-def wait_lines(folder: Path, limit: int, ahead: list[Path]) -> list[str]:
-    busy = []
-    for slot in range(limit):
-        handle = try_lock(folder / f"{slot}.lock")
-        if handle:
-            handle.close()
-        else:
-            busy.append(held_by(folder, slot))
-    return ["WAIT: " + ", ".join(busy)] if busy else [f"WAIT: {len(ahead)} waiting before this one"]
+def span(seconds: float) -> str:
+    minutes, rest = divmod(round(seconds), 60)
+    return f"{minutes}m {rest}s" if minutes else f"{rest}s"
 
 
-def acquire_slot(folder: Path, limit: int, kind: str = "check"):
-    """A free slot's locked file, when it is this waiter's turn; until then it says once a minute what it waits for."""
-    place, said = Place(folder, kind), None
+def place_line(ahead: list[Path]) -> str:
+    if not ahead:
+        return "WAIT: place 1 in the queue, next to run"
+    others = [read_holder(path) for path in ahead]
+    named = ", ".join(f"{o.get('waits')} of {o.get('agent')} (pid {o.get('pid')})" for o in others)
+    return f"WAIT: place {len(ahead) + 1} in the queue, behind {named}"
+
+
+class Line(NamedTuple):
+    """What is waited for: where the places are, the locks that give the turn, and what to say of who holds them."""
+    places: Path
+    locks: list[Path]
+    held: Callable[[], list[str]]
+
+
+def take_turn(line: Line, turn: Turn):
+    """One of the line's locks, held, when it is this waiter's turn. Until then it says at once, then once a minute, who holds
+    them and which place it has; after a wait it says that it starts."""
+    place, said, began = Place(line.places, turn), None, time.monotonic()
     try:
         while True:
             ahead = place.ahead()
-            if not ahead and (handle := next(filter(None, (try_lock(folder / f"{i}.lock") for i in range(limit))), None)):
+            if not ahead and (handle := next(filter(None, map(try_lock, line.locks)), None)):
+                if said is not None:
+                    print(f"START: waited {span(time.monotonic() - began)}", flush=True)
                 return handle
             if said is None or time.monotonic() - said >= WAIT_REPEAT_S:
-                print("\n".join(wait_lines(folder, limit, ahead)), flush=True)
+                print("\n".join([*line.held(), place_line(ahead)]), flush=True)
                 said = time.monotonic()
             time.sleep(POLL_S if ahead else HEAD_POLL_S)
     finally:
         place.leave()
+
+
+def acquire_slot(folder: Path, limit: int, turn: Turn | None = None):
+    """A free slot's locked file, taken in the order of the queue."""
+    locks = [folder / f"{i}.lock" for i in range(limit)]
+
+    def held() -> list[str]:
+        busy = []
+        for slot, lock in enumerate(locks):
+            handle = try_lock(lock)
+            if handle:
+                handle.close()
+            else:
+                busy.append(held_by(folder, slot))
+        return ["WAIT: " + ", ".join(busy)] if busy else []
+
+    return take_turn(Line(folder, locks, held), turn or Turn("check"))

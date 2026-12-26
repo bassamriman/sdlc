@@ -17,6 +17,7 @@ import events
 import fleet_store
 import record
 import state as st
+from check_queue import span
 from fleet_core import gh_out, load_fleet
 from land_holds import holds
 from land_tree import (
@@ -51,6 +52,8 @@ class Job(NamedTuple):
     number: int
     agent: dict
     path: Path
+    arrived: int = 0  # time_ns when this run was asked for: its place among those who wait
+    queued: float = 0.0  # seconds it waited for another run of the same repository
 
 
 class Merge(NamedTuple):
@@ -112,22 +115,31 @@ def timed(name: str, stack: dict, tree: Path) -> dict:
     return {"step": name, "verdict": verdict, "seconds": round(time.monotonic() - started, 1)}
 
 
-def run_steps(suite: Suite, log: Path) -> tuple[list[dict], bool]:
-    """Each step's row, up to the first that fails, and whether all of them and the perf gate passed. Output goes to `log`."""
+class Ran(NamedTuple):
+    rows: list[dict]
+    green: bool
+    spent: dict  # seconds "waited" for a slot and "testing"
+
+
+def run_steps(suite: Suite, log: Path, arrived: int) -> Ran:
+    """Each step's row, up to the first that fails, and whether all of them and the perf gate passed. The steps' output goes
+    to `log`; what is waited for before them is said at once."""
     import check
     import perf
 
-    said, rows, green = io.StringIO(), [], False
+    said, rows, green, began = io.StringIO(), [], False, time.monotonic()
     try:
-        with contextlib.redirect_stdout(said), slot({**suite.stack, "check": suite.steps}), scrubbed():
-            for name in suite.steps:
-                rows.append(timed(name, suite.stack, suite.tree))
-                if rows[-1]["verdict"] not in PASSING:
-                    break
-            green = rows[-1]["verdict"] in PASSING and perf.gate(suite.stack, suite.tree, check.note_step)
+        with slot({**suite.stack, "check": suite.steps}, arrived):
+            started = time.monotonic()
+            with contextlib.redirect_stdout(said), scrubbed():
+                for name in suite.steps:
+                    rows.append(timed(name, suite.stack, suite.tree))
+                    if rows[-1]["verdict"] not in PASSING:
+                        break
+                green = rows[-1]["verdict"] in PASSING and perf.gate(suite.stack, suite.tree, check.note_step)
     finally:
         log.write_text(said.getvalue())
-    return rows, green
+    return Ran(rows, green, {"waited": round(started - began, 2), "testing": round(time.monotonic() - started, 2)})
 
 
 def facts(job: Job, merge: Merge, **found) -> dict:
@@ -148,6 +160,7 @@ def report(job: Job, verdict: dict) -> int:
     print(f"land {job.url}: {'green' if verdict['green'] else 'RED'}")
     print(f"steps: {steps}{'' if verdict['tested'] else ' (no test step ran)'}")
     print(f"output: {job.path.with_suffix('.log')}")
+    print(f"waited {span(verdict['waited'])}, tested {span(verdict['testing'])}")
     if verdict["holds"]:
         print(f"the owner merges this one: {'; '.join(verdict['holds'])}")
         return 3
@@ -178,14 +191,15 @@ def tried(job: Job, merge: Merge, tree: str) -> dict:
     """The verdict of the steps on the merged tree; none when a step could not start."""
     suite = prepare(job, merge, tree)
     log = job.path.with_suffix(".log")
-    rows, green = run_steps(suite, log)
+    rows, green, spent = run_steps(suite, log, job.arrived)
     missing = next((s["step"] for s in rows if s["verdict"] == "missing"), None)
     if missing:
         raise Stop(2, f"step {missing} could not start in {suite.tree}: install its tool or the dependencies there, then run land again (output: {log})")
     import check
 
     ran = check.tested({s["step"]: s["verdict"] for s in rows})
-    return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=ran)
+    return facts(job, merge, tree=tree, definition=st.fingerprint(suite.stack), steps=rows, green=green, tested=ran,
+                 waited=round(spent["waited"] + job.queued, 2), testing=spent["testing"])
 
 
 def unmoved(job: Job, before: dict) -> dict:
@@ -250,7 +264,8 @@ def settle(job: Job, pr: dict) -> int:
 
 
 def run(job: Job) -> int:
-    with one_at_a_time(job.path.with_name(job.path.stem.rsplit("-", 1)[0])):
+    with one_at_a_time(job.path.with_name(job.path.stem.rsplit("-", 1)[0]), job.arrived) as queued:
+        job = job._replace(queued=queued)
         pr = current(job)
         if pr["state"] == "MERGED":
             return settle(job, pr)
@@ -273,7 +288,7 @@ def job_of(root: Path, found: re.Match) -> Job:
         if (read(path) or {}).get("url") == url:  # the file name has no owner: another's verdict is not this PR's
             revoke(path)
         raise
-    return Job(root, url, slug, number, agent, path)
+    return Job(root, url, slug, number, agent, path, time.time_ns())
 
 
 def land(root: Path, args: list[str]) -> int:
