@@ -52,6 +52,34 @@ the seconds of each step.
 A place is `slots/wait-*.lock` with `agent` and `pid`, touched while its owner waits. The watcher already reads `slots/*.lock`
 this way, so a waiting check counts as a check that runs, with no change there.
 
+## One check per clone (check.py)
+Before: two checks of one working tree each took a place and a slot. After:
+
+```mermaid
+sequenceDiagram
+    participant B as second check
+    participant L as .sdlc/check/running.lock
+    participant A as first check (waiting or running)
+    A->>L: hold exclusively
+    B->>L: try: busy
+    B->>B: "WAIT: a check is running in this clone since HH:MM (pid)"
+    A-->>L: release (result.json written; none if it was killed)
+    B->>L: hold exclusively
+    alt the result speaks for now
+        B->>B: "result of the check that ran here since HH:MM", its output, its exit code
+    else no result, or tree, definition or base differ
+        B->>B: run, queuing with the time it arrived
+    end
+```
+
+`speaks_for` is the one rule: same definition and base; green by the record (`recorded_green`, as `--wait` reads it), red only on
+the very tree it ran on, and passed on with its output. A check run by the steps of this clone's own check does not wait
+(`SDLC_CHECK_CLONE`). An older copy holds the file shared: each waits for the other, and its result, which names no
+definition or base, is never taken.
+
+The second holds no place for a slot while it waits, so a slot the first frees goes to whoever is queued then. Its arrival time
+puts it before everybody who came after it from there on.
+
 ## Cost
 One directory listing per waiter every 0.5 s (0.1 s for the first in line). A newly arrived waiter sees a hung one as live for
 `STALE_S` seconds before it passes it.

@@ -332,18 +332,72 @@ def check_folder(root) -> Path:
     return folder
 
 
+NESTED = "SDLC_CHECK_CLONE"  # inherited by the steps: a check they run in this clone does not wait for its own parent
+
+
+def clock(since) -> str:
+    return time.strftime("%H:%M", time.localtime(since))
+
+
+@contextlib.contextmanager
+def one_in_clone(root):
+    """One check per clone: a second one waits here and takes no place for a slot. Yields whether it waited."""
+    if os.environ.get(NESTED) == str(root):
+        yield False
+        return
+    lock = check_folder(root) / RUNNING
+    with lock.open("a") as handle:
+        waited = False
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            first = read_holder(lock)
+            named = f" since {clock(first['since'])} (pid {first['pid']})" if {"pid", "since"} <= first.keys() else ""
+            print(f"WAIT: a check is running in this clone{named}", flush=True)
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            waited = True
+        write_holder(handle, {"pid": os.getpid(), "since": time.time()})
+        os.environ[NESTED] = str(root)
+        try:
+            yield waited
+        finally:
+            os.environ.pop(NESTED, None)
+
+
+def speaks_for(root, result: dict) -> bool:
+    """Whether an earlier run's answer holds now: the same definition and base, and for a green one the record of this tree,
+    for a red one the very tree it ran on."""
+    current = st.definition(root)
+    if isinstance(current, str) or result.get("code") is None or result.get("definition") != st.fingerprint(current):
+        return False
+    if result.get("base") != st.base_tip(st.load(str(root)), str(root)):
+        return False
+    return recorded_green(root) if result["code"] == 0 else result.get("tree") == st.tree_hash(str(root))
+
+
+def passed_on(root) -> int | None:
+    """Print the answer of the check this one waited for and return its exit code; None when this one has to run."""
+    result = read_holder(check_folder(root) / RESULT)  # a run that died left none
+    try:
+        if not speaks_for(root, result):
+            return None
+    except st.GitError:
+        return None  # its own run says what git said
+    print(f"result of the check that ran here since {clock(result.get('since'))}")
+    print(result.get("lines", ""), end="")
+    return int(result["code"])
+
+
 @contextlib.contextmanager
 def announced(root):
-    """Say that a check runs in this clone, and leave its lines and verdict behind; a run that dies leaves none."""
+    """Leave the run's lines and verdict behind; a run that dies leaves none."""
     folder = check_folder(root)
-    with (folder / RUNNING).open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_SH)
-        (folder / RESULT).unlink(missing_ok=True)
-        ran: dict = {}
-        said = Tee(sys.stdout)
-        with contextlib.redirect_stdout(said):
-            yield ran
-        st.replace(folder / RESULT, json.dumps({**ran, "lines": "".join(said.said)}))
+    (folder / RESULT).unlink(missing_ok=True)
+    ran: dict = {}
+    said = Tee(sys.stdout)
+    with contextlib.redirect_stdout(said):
+        yield ran
+    st.replace(folder / RESULT, json.dumps({**ran, "lines": "".join(said.said)}))
 
 
 def wait_for_running(root) -> tuple[bool, dict]:
@@ -403,13 +457,18 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(stack, str):
         print(stack)
         return 2
-    with announced(root) as ran:
-        try:
-            ran["code"] = gate(root, stack, ran)
-        except st.GitError as exc:
-            print(f"NOT GREEN, nothing was recorded: git could not read the tree: {exc}")
-            ran["code"] = 1
-    return ran["code"]
+    arrived = time.time_ns()  # kept through a wait for this clone, so being polite sends nobody to the end of the queue
+    with one_in_clone(root) as waited:
+        if waited and (code := passed_on(root)) is not None:
+            return code
+        with announced(root) as ran:
+            ran.update(arrived=arrived, since=time.time())
+            try:
+                ran["code"] = gate(root, stack, ran)
+            except st.GitError as exc:
+                print(f"NOT GREEN, nothing was recorded: git could not read the tree: {exc}")
+                ran["code"] = 1
+        return ran["code"]
 
 
 def gate(root, stack: dict, ran: dict) -> int:
@@ -419,7 +478,7 @@ def gate(root, stack: dict, ran: dict) -> int:
         print(f"WARNING: {st.DEFINITION}: no test step in check or land, so no test ever runs for this repository", flush=True)
     perf_ran: dict = {}
     began = time.monotonic()
-    with check_slot(stack):
+    with check_slot(stack, Turn("check", ran.get("arrived"))):
         waited = time.monotonic() - began
         for line in warnings:
             print(line, flush=True)
@@ -429,7 +488,7 @@ def gate(root, stack: dict, ran: dict) -> int:
             return 2
         stack = current
         before = what_ran_on(stack, root)
-        ran["tree"] = st.hash_of(before[0])
+        ran.update(tree=st.hash_of(before[0]), definition=before[1], base=before[2])
         committed: list = []
 
         def unmoved() -> list[str]:

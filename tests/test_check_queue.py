@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -59,7 +60,9 @@ def whole(*names: str) -> list[str]:
     return [f"{word} {name}" for name in names for word in ("start", "end")]
 
 
-class Order(unittest.TestCase):
+class Fleet(unittest.TestCase):
+    """A fleet with one slot, and waiters in processes of their own."""
+
     def setUp(self) -> None:
         self.fleet = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.fleet, True)
@@ -99,6 +102,8 @@ class Order(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
         return self.log.read_text().splitlines()
 
+
+class Order(Fleet):
     def test_land_goes_first_then_the_longest_waiting_and_a_killed_waiter_blocks_nobody(self) -> None:
         holder = self.hold()
         oldest, killed, youngest = self.start("oldest"), self.start("killed"), self.start("youngest")
@@ -140,6 +145,124 @@ class Order(unittest.TestCase):
         self.assertEqual(sorted(said), sorted(whole("old", "new1", "new2")))
         self.assertEqual(said, whole(*(line.split()[1] for line in said[::2])), "two ran at once")
 
+
+class Clone(Fleet):
+    """A second check of one clone: one runs or waits there, the other takes its answer or runs after it."""
+
+    # says which run it is, then holds until the test lets it go; red when the tracked file says so
+    STEP = "echo run >> .sdlc/runs; n=$(wc -l < .sdlc/runs); while [ ! -f .sdlc/go$((n)) ]; do sleep 0.05; done; echo saw $(cat value); test $(cat value) != red"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clone = self.fleet / "clone"
+        (self.clone / ".sdlc").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(self.clone)], check=True)
+        (self.clone / ".sdlc" / "stack.json").write_text(json.dumps({"check": ["test"], "commands": {"test": self.STEP}}))
+        (self.clone / "value").write_text("one\n")
+
+    def check(self) -> subprocess.Popen:
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_FLEET_ROOT": str(self.fleet),
+               "SDLC_AGENT_NAME": "api", "SDLC_DATA_DIR": str(self.fleet / "data")}
+        proc = subprocess.Popen([sys.executable, str(SCRIPTS / "check.py")], cwd=self.clone, env=env, stdout=subprocess.PIPE, text=True)
+        assert proc.stdout
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def runs(self, count: int) -> None:
+        log, until = self.clone / ".sdlc" / "runs", time.monotonic() + 60
+        while len(log.read_text().split() if log.exists() else []) < count:
+            self.assertLess(time.monotonic(), until, f"run {count} never started")
+            time.sleep(0.05)
+
+    def let_go(self, *numbers: int) -> None:
+        for number in numbers:
+            (self.clone / ".sdlc" / f"go{number}").touch()
+
+    def pair(self) -> tuple[subprocess.Popen, subprocess.Popen]:
+        """A running check and a second one that has said it waits for it."""
+        first = self.check()
+        self.addCleanup(self.let_go, 1, 2)  # a step outlives a killed check
+        self.runs(1)
+        second = self.check()
+        assert second.stdout
+        self.assertTrue(select.select([second.stdout], [], [], 60)[0], "the second check said nothing")
+        self.assertRegex(second.stdout.readline(), rf"^WAIT: a check is running in this clone since \d\d:\d\d \(pid {first.pid}\)")
+        self.assertEqual(sorted(p.name for p in self.slots.glob("wait-*")), [], "the second takes no place")
+        return first, second
+
+    def test_a_second_check_of_a_clone_takes_the_first_ones_answer(self) -> None:
+        for value, code, word in (("one", 0, "GREEN"), ("red", 1, "FAIL test")):
+            (self.clone / "value").write_text(value + "\n")
+            (self.clone / ".sdlc" / "runs").unlink(missing_ok=True)
+            for old in (self.clone / ".sdlc").glob("go*"):
+                old.unlink()
+            first, second = self.pair()
+            self.let_go(1)
+            first.communicate(timeout=60)
+            out = second.communicate(timeout=60)[0]
+            self.assertRegex(out, r"^result of the check that ran here since \d\d:\d\d\n")
+            self.assertIn(word, out)
+            self.assertEqual((first.returncode, second.returncode), (code, code), out)
+            self.assertEqual((self.clone / ".sdlc" / "runs").read_text(), "run\n", "one run for both")
+
+    def test_a_second_check_runs_itself_when_the_tree_changed(self) -> None:
+        first, second = self.pair()
+        (self.clone / "value").write_text("two\n")
+        self.let_go(1, 2)
+        first.communicate(timeout=60)
+        out = second.communicate(timeout=60)[0]
+        self.assertEqual((first.returncode, second.returncode), (1, 0), out)
+        self.assertIn("GREEN", out)
+        self.assertNotIn("result of the check", out)
+        self.runs(2)
+
+    def test_a_second_check_goes_on_at_once_when_the_first_is_killed(self) -> None:
+        first, second = self.pair()
+        first.kill()
+        self.runs(2)
+        self.let_go(1, 2)
+        out = second.communicate(timeout=60)[0]
+        self.assertEqual(second.returncode, 0, out)
+        self.assertNotIn("result of the check", out)
+
+    def test_a_second_check_that_must_run_keeps_the_time_it_arrived(self) -> None:
+        first, second = self.pair()
+        other, late = self.holding("other"), self.start("late")
+        os.kill(second.pid, signal.SIGSTOP)  # until the other one has the slot the first frees
+        (self.clone / "value").write_text("two\n")
+        self.let_go(1, 2)
+        first.communicate(timeout=60)
+        assert other.stdout and second.stdout
+        while not (line := other.stdout.readline()).startswith("START:"):
+            self.assertTrue(line, "the other waiter never got the slot")
+        os.kill(second.pid, signal.SIGCONT)
+        while "place" not in (line := second.stdout.readline()):
+            self.assertTrue(line, "the second check never joined the queue")
+        self.assertIn("place 1 in the queue", line, "it arrived before the waiter that joined while it was polite")
+        other.kill()
+        second.communicate(timeout=60)
+        self.assertEqual(self.finish(late), whole("late"))
+        self.assertEqual(second.returncode, 0)
+
+    def holding(self, name: str) -> subprocess.Popen:
+        """A waiter that keeps its slot until it is killed."""
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_FLEET_ROOT": str(self.fleet),
+               "SDLC_AGENT_NAME": name, "SDLC_DATA_DIR": str(self.fleet / "data")}
+        proc = self.process(HOLDING.format(scripts=str(SCRIPTS)), env=env)
+        assert proc.stdout
+        self.assertTrue(proc.stdout.readline().startswith("WAIT:"))
+        return proc
+
+
+HOLDING = """
+import sys, time
+sys.path.insert(0, {scripts!r})
+import check
+with check.check_slot():
+    time.sleep(600)
+"""
 
 if __name__ == "__main__":
     unittest.main()
