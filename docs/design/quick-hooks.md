@@ -21,6 +21,14 @@ One row per hook process (dispatcher, compaction, reviewer and stop hooks), no c
 
 SessionStart and the hooks that only run record.py write no row.
 
+## Slice 2: start-up
+
+- Loaded at the place of use: the notifier in isolate, the guard set in prlink, the bus and fleet modules in the stop hook,
+  subprocess in targets. An import that fails where a refusal needs it still refuses (isolate) or fails the hook loudly (stop:
+  exit 1 with the traceback, no decision).
+- targets looks up no alias for words built into git for many years (git ignores such an alias); a test compares the list with
+  `git --list-cmds=builtins`. A lookup has a time limit and raises when it passes, which refuses.
+
 ```mermaid
 sequenceDiagram
   participant H as hook process

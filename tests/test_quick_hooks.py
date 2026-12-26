@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPTS))
 
 import hooktime
 import reflect
+import targets
 
 NOW = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
 LONG_AGO = time.time() - 3 * 86400
@@ -239,6 +240,99 @@ class ReadTests(DataCase):
         (self.data / f"hooks-{NOW[:7]}.abc.jsonl.gz").write_bytes(gzip.compress(row(NOW).encode())[:-9])
         (self.data / f"hooks-{NOW[:7]}.jsonl").write_text(row(NOW))
         self.assertGreaterEqual(self.reflect()["guard"]["count"], 1)
+
+
+LOADED = """
+import contextlib, json, runpy, sys
+sys.path.insert(0, {scripts!r})
+with contextlib.suppress(SystemExit):
+    {run}
+print(json.dumps(sorted(sys.modules)), file=sys.stderr)
+"""
+
+
+class StartUpTests(DataCase):
+    def setUp(self) -> None:
+        super().setUp()
+        (self.data / "telemetry.on").unlink()
+
+    def loaded(self, run: str, stdin: str = "{}", **env: str) -> tuple[set, str]:
+        done = subprocess.run([sys.executable, "-c", LOADED.format(scripts=str(SCRIPTS), run=run)], cwd=self.cwd, input=stdin,
+                              capture_output=True, text=True, env={**self.env, **env}, check=True)
+        return set(json.loads(done.stderr.splitlines()[-1])), done.stdout
+
+    def stop(self, **env: str) -> tuple[set, str]:
+        return self.loaded(f"runpy.run_path({str(SCRIPTS / 'stopgate.py')!r}, run_name='__main__')", **env)
+
+    def test_the_stop_hook_loads_nothing_without_work(self) -> None:
+        modules, said = self.stop()
+        self.assertEqual((modules & {"bus", "fleet", "fleet_core", "fleet_state", "subprocess"}, said), (set(), ""))
+
+    def test_a_workspace_outside_a_fleet_still_gets_its_plan_reminder(self) -> None:
+        (self.cwd / ".sdlc").mkdir()
+        (self.cwd / ".sdlc" / "plan.md").write_text("- [ ] slice")
+        (self.cwd / ".sdlc" / "context.md").write_text("**Status**: in-progress\n")
+        subprocess.run(["git", "init", "-q"], cwd=self.cwd, check=True)
+        modules, said = self.stop(SDLC_AGENT_WORKSPACE=str(self.cwd))
+        self.assertEqual(json.loads(said)["decision"], "block")
+        self.assertNotIn("fleet", modules)
+
+    def test_prlink_loads_the_guard_only_for_a_pr_command(self) -> None:
+        run = "import prlink; prlink.main()"
+        modules, _ = self.loaded(run, stdin=self.bash("ls -la"))
+        self.assertEqual(modules & {"guard", "notify", "record", "state", "subprocess"}, set())
+        modules, _ = self.loaded(run, stdin=self.bash("gh pr create --fill"))
+        self.assertIn("guard", modules)
+
+    def test_isolate_loads_no_notifier_for_a_call_it_lets_through(self) -> None:
+        modules, _ = self.loaded("import isolate; isolate.main()", stdin=self.bash("ls"))
+        self.assertEqual(modules & {"notify", "bus", "state", "subprocess", "hashlib"}, set())
+
+    def broken(self, module: str) -> Path:
+        copy = self.cwd / "plugin" / "scripts"
+        shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__"))
+        (copy / f"{module}.py").write_text("raise ImportError('broken on purpose')\n")
+        return copy
+
+    def test_a_stop_hook_that_cannot_import_says_so(self) -> None:
+        """The session sees a failed Stop hook with the traceback: exit 1 and no decision, so the turn ends and nothing is hidden."""
+        for module in ("bus", "fleet_core"):
+            copy = self.broken(module)
+            env = {**self.env, "SDLC_FLEET_ROOT": str(self.cwd), "SDLC_AGENT_NAME": "a", "SDLC_AGENT_WORKSPACE": str(self.cwd)}
+            done = subprocess.run([sys.executable, str(copy / "stopgate.py")], input="{}", capture_output=True, text=True, env=env, check=False)
+            self.assertEqual((done.returncode, done.stdout), (1, ""), module)
+            self.assertIn("broken on purpose", done.stderr)
+            shutil.rmtree(copy)
+
+    def test_a_refusal_that_needs_the_notifier_refuses_when_it_cannot_load(self) -> None:
+        copy = self.broken("notify")
+        env = {**self.env, "SDLC_AGENT_WORKSPACE": str(self.cwd), "SDLC_GATES": "message=ask"}
+        event = self.event(tool_name="SendMessage", tool_input={"to": "other", "message": "x"}, permission_mode="bypassPermissions")
+        done = subprocess.run([sys.executable, str(copy / "dispatch.py"), "PreToolUse"], input=event, capture_output=True, text=True, env=env,
+                              check=False)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("broken on purpose", done.stderr)
+
+
+class AliasTests(DataCase):
+    def test_every_listed_word_is_a_git_builtin(self) -> None:
+        out = subprocess.run(["git", "--list-cmds=builtins"], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(targets.BUILTINS - set(out), set())
+
+    def test_a_builtin_is_not_looked_up_and_push_still_counts(self) -> None:
+        with unittest.mock.patch.object(targets, "read", side_effect=AssertionError("looked up")):
+            self.assertEqual([targets.pushes_as(w, ".") for w in ("status", "diff", "commit", "push", "send-pack")], [False] * 3 + [True] * 2)
+
+    def test_an_alias_is_still_followed(self) -> None:
+        with unittest.mock.patch.object(targets, "read", side_effect=["ship", "push origin"]):
+            self.assertTrue(targets.pushes_as("up", "."))
+
+    def test_a_lookup_that_times_out_raises(self) -> None:
+        def late(*args, **kwargs):
+            raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+        with unittest.mock.patch.object(subprocess, "run", late), self.assertRaises(subprocess.TimeoutExpired):
+            targets.read(str(self.cwd), "config", "--get", "alias.up")
 
 
 if __name__ == "__main__":

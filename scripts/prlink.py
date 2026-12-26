@@ -6,17 +6,19 @@ import json
 import re
 import sys
 
-import guard
-import notify
-import record
-import state as st
-
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
 
 
 def main() -> int:
     event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     command = event.get("tool_input", {}).get("command", "")
+    if "gh" not in command or "pr" not in command:  # PR_ACTION needs both words, and the guard is slow to load
+        return 0
+    import guard
+    import notify
+    import record
+    import state as st
+
     created = guard.PR_ACTION.search(command)  # the same forms the PR gate judges: gh pr create|new, gh -R x, env gh
     if created and created.group("verb") != "merge":
         found = PR_URL.search(json.dumps(event.get("tool_response", "")))

@@ -13,7 +13,6 @@ from typing import NamedTuple
 
 import fleetenv
 import gates
-import notify
 import shellread
 from fleetenv import shell_strings
 
@@ -864,6 +863,8 @@ def message_decision(tool_input: dict, event: dict) -> None:
     text = "sdlc fleet: confirm outbound message"
     if gate != "ask" or not gates.unattended(MODE[0]):
         return decide("ask", text)
+    import notify  # it loads the bus and the state, which no other call needs; failing here refuses the call
+
     notify.gate_blocked("message", f"SendMessage to {to}")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                              "permissionDecisionReason": text + gates.next_step("message")}}))
