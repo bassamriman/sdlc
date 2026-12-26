@@ -1,0 +1,265 @@
+"""What takes the room is shown, job folders and session records included, and nothing of it is deleted.
+Run: python3 -m unittest discover -s tests."""
+from __future__ import annotations
+
+import builtins
+import json
+import os
+import pwd
+import re
+import tempfile
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import fleetpatch  # isort: skip  (first: it puts scripts/ on the path)
+import test_0hermetic  # noqa: F401  # isort: skip  (HOME is a scratch folder before anything reads it)
+
+import bus
+import fleet_disk
+import fleet_status_waits
+from test_store_disk import disk, set_limits
+from test_store_worktree import Hermetic, clone_of, make_fleet
+
+MB = 1024 ** 2
+REAL_CLAUDE = os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"))
+
+
+def sid_of(n: int) -> str:
+    return f"{n:08x}-0000-0000-0000-000000000000"
+
+
+def fill(path: Path, size: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+
+
+def slug(path: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path.resolve()))
+
+
+class Claude(Hermetic):
+    """A private ~/.claude, reached through the one place the code asks for it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        patched = unittest.mock.patch.dict(os.environ, {"SDLC_JOBS_DIR": str(self.home / "jobs")})
+        patched.start()
+        self.addCleanup(patched.stop)
+        unused = fleetpatch.patch("listing_or_none", return_value=[])
+        unused.__enter__()
+        self.addCleanup(unused.__exit__, None, None, None)
+
+    def job(self, n: int, name: str, size: int, cwd: str = "") -> Path:
+        folder = self.home / "jobs" / sid_of(n)[:8]
+        fill(folder / "tmp" / "big", size)
+        (folder / "state.json").write_text(json.dumps({"name": name, "sessionId": sid_of(n), "cwd": cwd}))
+        return folder
+
+    def record(self, n: int, size: int, project: str = "some-project") -> None:
+        fill(self.home / "projects" / project / f"{sid_of(n)}.jsonl", size)
+        fill(self.home / "projects" / project / sid_of(n) / "subagents" / "a.jsonl", size)
+
+
+def line(report: dict, start: str) -> str:
+    return next(row for row in report["report"] if row.startswith(start))
+
+
+class Show(Claude):
+    def test_each_agent_has_its_job_folder_and_record_earlier_sessions_included(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/a", 2 * MB)
+        self.job(2, "sdlc/epic/a", 3 * MB)  # an earlier session of the same name
+        self.record(1, MB)
+        self.record(2, MB)
+        self.job(3, "renamed by someone", MB)  # found by the saved session id
+        (root / "orchestrator").mkdir(exist_ok=True)
+        (root / "orchestrator" / "sessions.json").write_text(json.dumps({"b": sid_of(3)}))
+        report = fleet_disk.du(root)
+        a, b = report["agents"]["a"], report["agents"]["b"]
+        self.assertGreaterEqual(a["job_bytes"], 5 * MB)
+        self.assertGreaterEqual(a["record_bytes"], 4 * MB)
+        self.assertGreaterEqual(b["job_bytes"], MB)
+        self.assertEqual(a["all_bytes"], a["bytes"] + a["job_bytes"] + a["record_bytes"])
+        self.assertGreaterEqual(report["all_bytes"], a["all_bytes"] + b["all_bytes"])
+        self.assertEqual(list(report["agents"]), ["a", "b"])
+        self.assertIn("job folder", line(report, "a "))
+
+    def test_a_record_left_in_the_agents_own_workspace_is_the_agents(self) -> None:
+        root = make_fleet()
+        self.record(7, MB, slug(clone_of(root, "a")))  # its job record is gone
+        self.assertGreaterEqual(fleet_disk.du(root)["agents"]["a"]["record_bytes"], 2 * MB)
+
+    def test_lines_are_sorted_by_size_the_orchestrator_and_shared_too(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/orchestrator", 20 * MB, str(root))
+        self.job(2, "sdlc/epic/b", 30 * MB)
+        report = fleet_disk.du(root)
+        rows = [row.split()[0] for row in report["report"][1:] if not row.startswith(("other", "job folders"))]
+        self.assertEqual(rows[:2], ["b", "orchestrator"])
+        self.assertEqual(sorted(rows[2:]), ["a", "shared"])
+
+    def test_sessions_of_no_agent_are_one_line_with_no_name(self) -> None:
+        root = make_fleet()
+        self.job(4, "sdlc/other-fleet/a", 3 * MB)
+        self.job(5, "a private title", MB)
+        self.job(6, "sdlc/epic/a", MB, "/somewhere/else")  # a fleet of the same name elsewhere
+        self.record(4, MB, "their-project")
+        report = fleet_disk.du(root)
+        self.assertGreaterEqual(report["other_sessions"]["job_bytes"], 5 * MB)
+        self.assertGreaterEqual(report["other_sessions"]["record_bytes"], 2 * MB)
+        self.assertEqual(report["agents"]["a"]["job_bytes"], 0)
+        text = "\n".join(report["report"])
+        for name in ("other-fleet", "private title", "their-project", sid_of(4)[:8]):
+            self.assertNotIn(name, text)
+        self.assertEqual(len([r for r in report["report"] if r.startswith("other sessions")]), 1)
+
+    def test_a_folder_that_vanishes_while_it_is_read_is_skipped(self) -> None:
+        root = make_fleet()
+        folder = self.job(1, "sdlc/epic/a", 2 * MB)
+        real = os.scandir
+
+        def gone(path):
+            if str(path) == str(folder / "tmp"):
+                raise FileNotFoundError(path)
+            return real(path)
+
+        with unittest.mock.patch.object(fleet_disk.os, "scandir", gone):
+            self.assertLess(fleet_disk.du(root)["agents"]["a"]["job_bytes"], MB)
+
+    def test_a_walk_past_its_time_limit_says_at_least_on_every_sum_holding_it(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/a", MB)
+        self.job(2, "not ours", MB)
+        with unittest.mock.patch.object(fleet_disk, "DU_SECONDS", -1):
+            report = fleet_disk.du(root)
+        self.assertIn("at least", report["report"][0])
+        for start in ("a ", "b ", "shared", "other sessions"):
+            self.assertIn("at least", line(report, start))
+        self.assertTrue(report["agents"]["a"]["at_least"])
+
+    def test_tens_of_thousands_of_small_files_stay_quick(self) -> None:
+        root = make_fleet()
+        folder = self.job(1, "sdlc/epic/a", 1)
+        for d in range(100):
+            (folder / "tmp" / str(d)).mkdir()
+            for f in range(300):
+                os.close(os.open(folder / "tmp" / str(d) / str(f), os.O_CREAT | os.O_WRONLY))
+        started = time.monotonic()
+        report = fleet_disk.du(root)
+        self.assertLess(time.monotonic() - started, fleet_disk.DU_SECONDS + 2)
+        self.assertFalse(report["agents"]["a"]["at_least"])
+
+    def test_nothing_under_the_real_claude_folder_is_opened(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/a", MB)
+        self.record(1, 10)
+        opened: list = []
+
+        def seen(real):
+            def spy(path, *args, **kwargs):
+                if not isinstance(path, int):
+                    opened.append(os.path.realpath(path))
+                return real(path, *args, **kwargs)
+            return spy
+
+        with unittest.mock.patch.object(os, "scandir", seen(os.scandir)), unittest.mock.patch("builtins.open", seen(builtins.open)), \
+                unittest.mock.patch("io.open", seen(builtins.open)), disk(1):
+            fleet_disk.du(root)
+            fleet_disk.refusal(root)
+            fleet_disk.warning(root)
+        self.assertTrue(any(str(self.home) in p for p in opened))
+        self.assertEqual([p for p in opened if p == REAL_CLAUDE or p.startswith(REAL_CLAUDE + os.sep)], [])
+
+
+class Named(Claude):
+    def test_the_refusal_names_the_three_largest_and_keeps_its_first_line(self) -> None:
+        root = make_fleet()
+        set_limits(root, {})
+        self.job(1, "sdlc/epic/a", 30 * MB)
+        self.record(2, 8 * MB, slug(clone_of(root, "b")))
+        self.job(3, "not ours", 20 * MB)
+        with disk(1):
+            said = str(fleet_disk.refusal(root)).splitlines()
+        self.assertIsNotNone(fleet_status_waits.FLOOR_REFUSAL.fullmatch(said[0]))
+        self.assertIn("job folder of agent a: 30", said[1])
+        self.assertIn("delete what it no longer needs", said[1])
+        self.assertIn("not this fleet's", said[2])
+        self.assertIn("session record of agent b: 16", said[3])
+        self.assertNotIn("not ours", "\n".join(said))
+
+    def test_the_early_warning_names_them_too(self) -> None:
+        root = make_fleet()
+        set_limits(root, {})
+        self.job(1, "sdlc/epic/a", 30 * MB)
+        with disk(25):
+            self.assertIn("job folder of agent a", str(fleet_disk.warning(root)))
+
+    def test_the_cap_counts_and_names_only_what_it_counted_before(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/a", 30 * MB)
+        set_limits(root, {"free_gb": 0, "disk_gb": 0.02})
+        self.assertIsNone(fleet_disk.refusal(root))
+        set_limits(root, {"free_gb": 0, "disk_gb": 0.0001})
+        said = str(fleet_disk.refusal(root)).splitlines()
+        self.assertIsNotNone(fleet_status_waits.CAP_REFUSAL.fullmatch(said[0]))
+        self.assertNotIn("job folder", "\n".join(said))
+
+
+class Told(Claude):
+    """An agent whose job folder passes the limit hears it once."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = make_fleet()
+        self.clock = [1_000_000.0]
+        for target, value in (("HEAVY_BYTES", 5 * MB), ("now", lambda: self.clock[0])):
+            patched = unittest.mock.patch.object(fleet_disk, target, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def look(self, later: float = 0) -> list:
+        self.clock[0] += later
+        fleet_disk.warning(self.root)
+        return [m for m in bus.all_messages(self.root) if "job folder" in m["text"]]
+
+    def test_told_once_and_again_only_after_it_fell_below_and_rose(self) -> None:
+        folder = self.job(1, "sdlc/epic/a", 6 * MB)
+        self.assertEqual([(m["to"], m.get("quiet")) for m in self.look()], [("a", True)])
+        self.assertEqual(len(self.look(3600)), 1)
+        (folder / "tmp" / "big").unlink()
+        self.assertEqual(len(self.look(3600)), 1)
+        fill(folder / "tmp" / "big", 6 * MB)
+        self.assertEqual(len(self.look(3600)), 2)
+
+    def test_it_looks_at_most_every_15_minutes(self) -> None:
+        folder = self.job(1, "sdlc/epic/a", MB)
+        self.assertEqual(self.look(), [])
+        fill(folder / "tmp" / "more", 6 * MB)
+        self.assertEqual(self.look(60), [])
+        self.assertEqual(len(self.look(900)), 1)
+
+    def test_a_done_agent_is_not_told(self) -> None:
+        self.job(1, "sdlc/epic/a", 6 * MB)
+        (clone_of(self.root, "a") / ".sdlc").mkdir(exist_ok=True)
+        (clone_of(self.root, "a") / ".sdlc" / "context.md").write_text("**Status**: done\n")
+        self.assertEqual(self.look(), [])
+
+    def test_a_pass_that_runs_out_of_time_starts_the_next_with_the_agent_it_did_not_reach(self) -> None:
+        self.job(1, "sdlc/epic/a", MB)
+        self.job(2, "sdlc/epic/b", 6 * MB)
+        real, spent = fleet_disk.walk, [0.0]
+
+        def slow(path, seen, skip=None, deadline=None):
+            spent[0] += 10  # one folder uses up the whole pass
+            return real(path, seen)[0], False
+
+        with unittest.mock.patch.object(fleet_disk, "walk", slow), unittest.mock.patch.object(fleet_disk, "clock", lambda: spent[0]):
+            self.assertEqual(self.look(), [])
+            self.assertEqual([m["to"] for m in self.look(900)], ["b"])
+
+
+if __name__ == "__main__":
+    unittest.main()
