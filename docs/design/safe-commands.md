@@ -44,7 +44,7 @@ flowchart TD
 - Protected: anything in `.git`, Claude's settings and the records; a removal also covers the control folders themselves and
   anything that holds the repository the command runs in.
 
-Still not judged: files named only through a variable nobody set, through `xargs`, or by another program's own options.
+The hooks read common shell forms; they are not a sandbox.
 
 ## Pushes, and text that only names things
 ```mermaid
@@ -91,7 +91,5 @@ the old median.
   nothing. This replaces the earlier refusal of `push` and of a bare `git stash`.
 - Redirect signs are read from the masked line, so a quoted one stays part of its word.
 - A `find` whose every action only reads may start anywhere.
-- Deferred: other tools that write (archivers, sorting and splitting into a file, argument runners, loops) are not judged by
-  where they land.
 - A name the shell sets itself, and values that grow each other past a cap, are left as written.
 - A fetch is read to the end of its command, and only listed flags count as reading.

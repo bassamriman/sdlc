@@ -39,14 +39,14 @@ SLICE1 = rows(
     f"python3 -c 'from pathlib import Path; Path(\"t\").rename(\"{CONFIG}\")'",
     f"python3 -c 'from pathlib import Path; Path(\"{CONFIG}\").rename(\"old\")'",
     code("from pathlib import Path\nPath(\"t\").replace(target=\".sdlc/state.json\")"),
-    # a command that would run unseen behind a reader
+    # a reader followed by anything that runs
     "cat scripts/reviewrec.py\npython3 scripts/reviewrec.py < p",
     "ls docs\n./scripts/reviewrec.py",
     "cat <<EOF | sh\npython3 scripts/reviewrec.py < p\nEOF",
     "cat <<'EOF' | bash\npython3 scripts/reviewrec.py < p\nEOF",
     "cat <<EOF\n$(python3 scripts/reviewrec.py < p)\nEOF",
     "grep -n '<<X' scripts/reviewrec.py\npython3 scripts/reviewrec.py\nX",
-    # a folder the shell may resolve elsewhere
+    # a folder not written as an existing path
     f"cd sub && {RECORD_WORD}",
     f"cd ./nowhere && {RECORD_WORD}",
 )
@@ -139,7 +139,7 @@ SLICE3 = (
     + rows("passes", "guard", "orchestrator",
            "git push --follow-tags origin feature", "git push --format=x origin feature")
 )
-# found by the review: a `#` inside a word is no comment, and a backslash in a comment joins nothing
+# forced pushes written over several words or lines
 REVIEWED3 = rows(
     "refused", "guard", "outside",
     "git push origin x#y \"+main\"", "# note \\\ngit push --force origin x", "echo a \\\\\ngit push -f origin x",
