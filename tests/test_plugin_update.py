@@ -536,6 +536,15 @@ class Spellings(unittest.TestCase):
         self.check("launch", "echo a\\\\\\\npython3 /p/fleet.py up --run", "python3 /p/fleet.py up --run&>/tmp/l")
         self.check("clone_delete", "# note \\\npython3 /p/fleet.py retire a --delete-clone --run")
 
+    def test_an_earlier_plugin_call_takes_no_gate_from_a_later_one(self) -> None:
+        first = "python3 /p/fleet.py plugin && python3 /p/fleet.py "
+        self.check("launch", first + "up --run&>/tmp/l")
+        self.check("clone_delete", first + "retire a --delete-clone --run&>/tmp/l")
+
+    def test_a_read_of_the_plugin_followed_by_other_lines_is_no_update(self) -> None:
+        self.check(None, "python3 /p/fleet.py plugin\nls *.py", 'python3 /p/fleet.py plugin\necho "$HOME"')
+        self.check("plugin_update", "python3 /p/fleet.py plugin\npython3 /p/fleet.py plugin --update --run&>/tmp/l")
+
     def test_the_first_filter_loses_nothing_to_the_cleaned_copy(self) -> None:
         self.assertTrue(guard.concerns("# note \\\ngit push --force origin x"))  # cleaned alone reads "notegit"
         self.assertTrue(guard.concerns('python3 /p/fle""et.py up --run'))

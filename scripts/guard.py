@@ -43,7 +43,8 @@ PYTHON = re.compile(r"python[\d.]*")
 VERB_GATES = {**dict.fromkeys(("launch", "relaunch", "reset", "rename", "orchestrate", "up", "deps"), "launch"),
               "wake": "wake", "fanout": "wake", "retire": "retire", "prune": "cleanup", "cleanup": "cleanup",
               "trust": "trust"}  # trust is the owner's own yes: asked for whatever the gates say
-AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust|plugin)\b(?P<rest>[^|&;]*)""")
+AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust)\b(?P<rest>[^|&;]*)""")  # main's pattern, unchanged
+PLUGIN_AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?[ \t]+(?P<verb>plugin)\b(?P<rest>[^|&;\n]*)""")
 NOT_SPELLED = "sdlc: this line does not spell out the fleet.py verb, so it is held to the strictest gate"
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
@@ -580,7 +581,8 @@ def fleet_calls(line: str) -> list[list[str]]:
             found = next((at for at in range(len(words)) if runs_fleet(words, at)), None)
             if found is not None:
                 calls.append(words[found + 1:])
-    if written := AS_WRITTEN.search(line):  # a floor: what the line shows as it stands is judged whatever the words say
+    # a floor: what the line shows as it stands is judged whatever the words say
+    for written in filter(None, (AS_WRITTEN.search(line), *PLUGIN_AS_WRITTEN.finditer(line))):
         calls.append([written.group("verb"), *written.group("rest").split()])
     return calls
 
