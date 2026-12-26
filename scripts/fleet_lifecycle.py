@@ -121,7 +121,8 @@ def retire_run(root: Path, plan: dict) -> str | None:
     stopped = own or not plan["session"] or stop_and_wait(root, name)
     if not stopped and (plan["delete"] or plan["force"]):
         return "its process did not stop"
-    if found is not None and not own:  # before the folder goes: a shell still writing would lose what it wrote
+    early = not own or plan["clone"] != "kept"  # before a folder goes: a shell still writing would lose what it wrote
+    if found is not None and early:
         plan["shells"] = fleet_shells.report(found) if stopped else "its process did not stop, so its shells were left"
     fleet = load_fleet(root)
     agent = next(a for a in fleet["agents"] if a["name"] == name)
@@ -131,7 +132,7 @@ def retire_run(root: Path, plan: dict) -> str | None:
     if why := release(root, plan, agent):
         return why
     _store(retired_file(root), sorted(retired(root) | {name}))
-    if found is not None and own:  # it is alive: a refusal above must leave it its shells
+    if found is not None and not early:  # it is alive: a refusal above must leave it its shells
         plan["shells"] = fleet_shells.report(found)
     if plan["session"] and own:
         later = f"sleep 20; claude stop {plan['session']}"  # let this turn end first

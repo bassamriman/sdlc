@@ -18,6 +18,7 @@ from pathlib import Path
 import fixtures  # noqa: F401  (puts scripts/ on sys.path)
 import fleetpatch
 import bus
+import fleet_shells
 import fleet
 import fleet_delivery
 import fleet_deps
@@ -96,6 +97,21 @@ class StopsWhenACommandFails(Hermetic):
                 unittest.mock.patch.object(subprocess, "Popen", side_effect=popen), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(fleet.retire(root, ["a", "--delete-clone", "--run"]), 0)
         self.assertEqual(seen, [(False, {"a"})])
+
+    def test_retiring_oneself_ends_the_shells_before_a_folder_goes_and_last_when_it_stays(self) -> None:
+        for flags, expected in ((["--delete-clone"], ["shells", "release"]), ([], ["release", "shells"])):
+            root = make_fleet(names=("a",))
+            save_done(clone_of(root, "a"))
+            order: list = []
+            with no_sessions(), fleetpatch.patch("session_id", return_value=None), fleetpatch.patch("retire_plan", return_value={
+                    "agent": "a", "session": "0" * 8, "delete": bool(flags), "force": False, "clone": str(clone_of(root, "a")) if flags else "kept"}), \
+                    unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "a"}), unittest.mock.patch.object(subprocess, "Popen"), \
+                    unittest.mock.patch.object(fleet_shells, "of_agent", return_value={}), \
+                    unittest.mock.patch.object(fleet_shells, "report", side_effect=lambda _: order.append("shells")), \
+                    fleetpatch.patch("unpushed", return_value=[]), fleetpatch.patch("release", side_effect=lambda *_: order.append("release")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                fleet.retire(root, ["a", *flags, "--run"])
+            self.assertEqual(order, expected, flags)
 
     def reset(self, broken: str, listed: "list | None", *, refuses: bool = True) -> tuple[Path, str]:
         root = make_fleet(names=("a",))

@@ -1,6 +1,6 @@
 # Loose ends: an epic that ends, no wake for nothing, input that is checked
 
-Repairs: 15, 21, 22, 24, 33, 41, 46, 49
+Repairs: 7, 15, 21, 22, 24, 33, 37, 41, 42, 46, 49
 
 ## One way out of a folder
 `retire --delete-clone` and the cleanup give up a folder through the same function. The saved state and the ignored files go
@@ -31,7 +31,7 @@ Claude Code gives each shell a process group of its own, led by a direct child o
 lives, `retire` records those groups and each process in them with its start time. After the session stopped, a group is
 signalled only while one recorded process, with that start time, is still in it, and it is called ended only when
 nobody is in it any more. Shells are ended only after the session's stop was confirmed; a session retiring itself is still alive, so its shells
-are ended last, once nothing can refuse any more. The caller's own group is never one of them.
+are ended last, once nothing can refuse any more, unless its folder is to go: then they are ended first. The caller's own group is never one of them.
 
 Not done, and said in the output instead: a session with no process, or no process list, gives nothing to prove by, so
 nothing is ended. A process that left its group for one of its own is not followed.
