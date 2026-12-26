@@ -6,7 +6,7 @@ allowed-tools: Read, Write, Bash(git:*), Bash(python3:*)
 Only the status or PR url changed? Run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/state.py" status <value> [--pr <url>]` and stop: it edits those two fields and reports them. Any one field: `state.py context set <branch|base|pr|uncommitted|next|progress|decisions|references|open-questions> <value|->`; never an ad hoc script.
 Gather: `git log --oneline -1`, `git status --porcelain`, `.sdlc/state.json` (base, pr_url, timebox), `.sdlc/plan.md`.
 
-Overwrite `.sdlc/context.md`, hard cap 40 lines:
+Overwrite `.sdlc/context.md`, hard cap 40 lines (an orchestrator's is `<root>/orchestrator/.sdlc/context.md`, no other file, holding only what needs the owner, what runs and next: history and the owner's decisions go where `/sdlc:orchestrate` step 6 says):
 ```
 # Saved context
 **Status**: not-started | in-progress | waiting:<who> | blocked | pr-open | done

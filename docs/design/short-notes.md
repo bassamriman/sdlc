@@ -48,6 +48,21 @@ sequenceDiagram
   Note over J,O: an unreadable file is said, not skipped
 ```
 
+## Splitting an old long snapshot
+`note --split` shows the result and changes nothing; with `--run` it first writes the whole old file, byte for byte, to a
+new `context-before-split-<time>.md`, then a snapshot with the old headings and their last lines. It writes no decision: it
+lists the lines that look like one, for the orchestrator to copy those the owner typed.
+
+```mermaid
+stateDiagram-v2
+  [*] --> long: over 40 lines or 3000 characters
+  long --> long: --split (shows)
+  long --> archived: --split --run writes a new archive file
+  long --> long: archive cannot be written, nothing changes
+  archived --> short: snapshot replaced
+  short --> short: --split says there is nothing to split
+```
+
 ## Pitfalls
 | Hazard | Where | Status |
 |---|---|---|

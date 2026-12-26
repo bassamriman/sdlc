@@ -31,7 +31,7 @@ for i in range(int(sys.argv[4])):
 
 
 def at(month: int) -> dt.datetime:
-    return dt.datetime(2026, month, 3, 4, 5, 6, tzinfo=dt.timezone.utc)
+    return dt.datetime.fromisoformat(f"2026-{month:02d}-03T04:05:06+00:00")
 
 
 class Folder(unittest.TestCase):
@@ -189,6 +189,75 @@ class Start(Folder):
         self.assertIn(str(self.home / "policy.md"), said)
         self.assertIn("next step: /sdlc:orchestrate", said)
         self.assertNotIn("policy.md", self.compaction("api"))
+
+
+LONG = ("# Saved context\n**Status**: in-progress\n**Next**: /sdlc:orchestrate " + "n" * 900 + "\n## Progress\n"
+        + "".join(f"- wave {i} landed " + "w" * 120 + "\n" for i in range(150))
+        + '## Decisions\n- the owner said: "never publish on a Friday"\n- newest decision line\n## Open questions\n- none\n')
+
+
+class Split(Folder):
+    def setUp(self) -> None:
+        super().setUp()
+        self.snapshot = self.home / ".sdlc" / "context.md"
+        self.snapshot.parent.mkdir(parents=True)
+        self.snapshot.write_bytes(LONG.encode() + b"caf\xe9\n")
+
+    def archives(self) -> list[Path]:
+        return sorted(self.home.glob("context-before-split-*.md"))
+
+    def test_without_run_it_shows_and_changes_nothing(self) -> None:
+        before = self.snapshot.read_bytes()
+        code, out, _ = self.command("--split")
+        self.assertEqual(code, 0)
+        self.assertEqual((self.snapshot.read_bytes(), self.archives()), (before, []))
+        for said in ("context-before-split-", "policy.md", "never publish on a Friday", "## Progress", "--run"):
+            self.assertIn(said, out)
+        self.assertFalse((self.home / "policy.md").exists())
+
+    def test_run_keeps_the_whole_old_file_then_writes_a_short_one(self) -> None:
+        before = self.snapshot.read_bytes()
+        code, out, _ = self.command("--split", "--run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([a.read_bytes() for a in self.archives()], [before])
+        text = self.snapshot.read_text()
+        self.assertLessEqual(len(text.splitlines()), 40)
+        self.assertLessEqual(len(text.rstrip("\n")), 3000)
+        for kept in ("**Status**: in-progress", "**Next**: /sdlc:orchestrate", "## Progress", "wave 149", "## Decisions",
+                     "newest decision line", "## Open questions", self.archives()[0].name):
+            self.assertIn(kept, text)
+        self.assertNotIn("wave 3 ", text)
+        self.assertNotIn("over 40 / 3000", "\n".join(journal.start_text(self.root)))
+        self.assertFalse((self.home / "policy.md").exists())
+
+    def test_a_second_run_has_nothing_to_split(self) -> None:
+        self.command("--split", "--run")
+        after = self.snapshot.read_bytes()
+        code, out, _ = self.command("--split", "--run")
+        self.assertEqual(code, 0)
+        self.assertIn("nothing to split", out)
+        self.assertEqual((self.snapshot.read_bytes(), len(self.archives())), (after, 1))
+
+    def test_many_headings_still_fit(self) -> None:
+        self.snapshot.write_text("".join(f"## part {i}\n- line {i}\n" for i in range(200)))
+        self.command("--split", "--run")
+        text = self.snapshot.read_text()
+        self.assertLessEqual(len(text.splitlines()), 40)
+        self.assertIn("## part 199", text)
+
+    def test_no_archive_means_the_snapshot_stays(self) -> None:
+        before = self.snapshot.read_bytes()
+        stamped = self.home / f"context-before-split-{at(5):%Y%m%d-%H%M%S}.md"
+        stamped.write_text("an earlier one")
+        with self.assertRaises(FileExistsError):
+            journal.split(self.root, run=True, now=at(5))
+        self.assertEqual((self.snapshot.read_bytes(), stamped.read_text()), (before, "an earlier one"))
+
+    def test_other_shapes_are_refused(self) -> None:
+        for args in (("--split", "now"), ("--split", "--force"), ("--run",)):
+            self.assertEqual(self.command(*args)[0], 2, args)
+        self.snapshot.unlink()
+        self.assertEqual(self.command("--split")[0], 2)
 
 
 if __name__ == "__main__":
