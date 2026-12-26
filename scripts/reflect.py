@@ -18,7 +18,7 @@ from mission import mission, who_of
 
 DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
 HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # wall p95 per hook; a commit 20% above the one before in median CPU time is a regression
-REGRESSION_MS = 5  # less than this is the clock's grain, not the code
+REGRESSION_MS, MIN_CALLS = 5, 5  # a smaller rise, or fewer timed calls on either side, is noise and not the code
 
 
 def read(log: str, days: float | None = None) -> list[dict]:
@@ -121,7 +121,7 @@ def p95(values: list[float]) -> float:
 class Sample(NamedTuple):
     name: str  # a check, or "<event> <tool>" for a whole hook process
     how: object  # the way it was timed: wall times measured differently are not compared
-    version: str  # the plugin's commit
+    version: str  # the plugin's commit, or its version in a copy without one
     ms: float
     cpu: float | None
 
@@ -136,7 +136,7 @@ def samples(row: dict) -> list[Sample]:
         name, ms = row.get("hook"), row.get("ms")
         version = str(row.get("sha") or row.get("v"))
         return [Sample(name, row.get("how"), version, ms, None)] if isinstance(name, str) and is_number(ms) else []
-    event, version = row.get("event"), str(row.get("sha"))
+    event, version = row.get("event"), str(row.get("sha") or row.get("v"))
     how = "dispatch" if event else "process"
     found = [Sample(name, how, version, *times) for name, times in checks.items()
              if isinstance(times, list) and len(times) == 2 and all(map(is_number, times))]
@@ -146,17 +146,19 @@ def samples(row: dict) -> list[Sample]:
 
 
 def timing(found: list[Sample]) -> dict:
-    """One hook at its latest commit: wall p95 against the budget, and median CPU against the commit before that has it."""
+    """One hook at its latest commit: wall time against the budget, and median CPU against the commit before that has it."""
     found = [s for s in found if s.how == found[-1].how]  # a whole process and one check inside it cost differently
     versions = list(dict.fromkeys(s.version for s in found))
     current = [s for s in found if s.version == versions[-1]]
     cpu_at = lambda version: [s.cpu for s in found if s.version == version and s.cpu is not None]
-    before = next((median(cpu) for version in reversed(versions[:-1]) if (cpu := cpu_at(version))), None)
-    cpu = cpu_at(versions[-1])
-    now = median(cpu) if cpu else None
+    previous = next((version for version in reversed(versions[:-1]) if cpu_at(version)), None)
+    cpu, before = cpu_at(versions[-1]), cpu_at(previous)
+    now, then = median(cpu) if cpu else None, median(before) if before else None
+    enough = min(len(cpu), len(before)) >= MIN_CALLS
     wall = p95([s.ms for s in current])
-    return {"count": len(current), "p95_ms": wall, "over_budget": wall > HOOK_BUDGET_MS, "cpu_ms": now, "previous_cpu_ms": before,
-            "regressed": now is not None and before is not None and now > before * REGRESSION and now - before >= REGRESSION_MS}
+    return {"count": len(current), "p95_ms": wall, "max_ms": max(s.ms for s in current), "over_budget": wall > HOOK_BUDGET_MS,
+            "cpu_ms": now, "previous_cpu_ms": then, "regressed": enough and now is not None and then is not None and now > then * REGRESSION and now - then >= REGRESSION_MS,
+            "commit": versions[-1], "previous_commit": previous}
 
 
 def hook_latency(rows: tuple | list) -> dict:

@@ -109,8 +109,11 @@ def merge(event_name: str, outputs: list) -> str:
 
 def clock() -> tuple[float, float]:
     """(wall ms, CPU ms of this process and the programs it waited for)."""
-    used = os.times()
-    return time.perf_counter() * 1000, (time.process_time() + used.children_user + used.children_system) * 1000
+    try:
+        import hooktime
+        return time.perf_counter() * 1000, hooktime.cpu_ms()
+    except Exception:  # telemetry must never turn a gate's answer into a crash
+        return 0.0, 0.0
 
 
 def spent(began: tuple[float, float]) -> list:

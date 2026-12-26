@@ -25,6 +25,14 @@ def clone(workspace: Path) -> Path:
     return next((p for p in sorted(workspace.iterdir()) if (p / ".git").exists()), workspace)
 
 
+def load(name: str):
+    """A module this hook needs to decide; whatever stops it loading is an ImportError, which is never silent."""
+    try:
+        return __import__(name)
+    except Exception as error:
+        raise ImportError(f"{name} could not load: {error}") from error
+
+
 def head(repo: Path) -> str:
     import subprocess
 
@@ -35,9 +43,7 @@ def should_continue(repo: Path) -> bool:
     """In progress, with a plan, and a commit landed since the last nudge (or no nudge yet)."""
     if not (repo / ".sdlc" / "plan.md").exists():
         return False
-    import fleet_state
-
-    if not fleet_state.saved_status(repo).startswith("in-progress"):
+    if not load("fleet_state").saved_status(repo).startswith("in-progress"):
         return False
     marker = repo / ".sdlc" / "nudged-at"
     now = head(repo)
@@ -51,9 +57,7 @@ def paused() -> bool:
     root = os.environ.get("SDLC_FLEET_ROOT")
     if not root:
         return False
-    import fleet_core
-
-    return os.environ.get("SDLC_AGENT_NAME") in fleet_core.held(Path(root))
+    return os.environ.get("SDLC_AGENT_NAME") in load("fleet_core").held(Path(root))
 
 
 def outside_the_plan() -> bool:
@@ -63,9 +67,7 @@ def outside_the_plan() -> bool:
         return True
     if not (root and name):
         return False
-    import bus
-
-    return bus.standing(Path(root), name)
+    return load("bus").standing(Path(root), name)
 
 
 def block(reason: str) -> int:
@@ -78,9 +80,7 @@ def main(seen: dict) -> int:
         event = json.load(sys.stdin)
         seen["sid"] = event.get("session_id") if isinstance(event, dict) else None
     if os.environ.get("SDLC_FLEET_ROOT"):  # without it there is no bus to read
-        import bus
-
-        if unread := bus.unread_lines():
+        if unread := load("bus").unread_lines():
             return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
     if not workspace or outside_the_plan():
@@ -94,7 +94,7 @@ if __name__ == "__main__":
     began, seen, code = time.perf_counter(), {}, 0
     try:
         code = main(seen)
-    except (ImportError, SyntaxError):  # what decides whether the turn may end could not load: never silent
+    except ImportError:  # what decides whether the turn may end could not load: never silent
         raise
     except Exception:  # a broken stop hook must never trap a session
         code = 0

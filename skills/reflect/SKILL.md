@@ -13,7 +13,7 @@ Pattern to mechanic:
 - a skill repeated within two minutes: it fails or under-delivers; propose the fix.
 - a frequent A > B sequence: propose chaining B into A's `Next:`.
 - a scan rule firing far more than the others: suspect noise; propose a precision change, with examples to collect.
-- `hook_latency`: hooks run on every tool call. A hook `over_budget` or `regressed` is a proposal near the top, with its p95 and count; never propose skipping a check to get faster.
+- `hook_latency`: hooks run on every tool call. A hook `over_budget` or `regressed` is a proposal near the top, with its count and its median processor time now and before (`cpu_ms`, `previous_cpu_ms`), and its p95 and longest wall time (`p95_ms`, `max_ms`); never propose skipping a check to get faster.
 - `mission`: the owner's measures; report them first, one line. Order: `messages_per_merged_pr` for all messages, then without the partner chat, then `silent_hours`; then name the worst of `reverted_merges`, `blocked_spells`, `longest_no_command_minutes`. They measure the epic, they are not proposals on their own.
 - `loop`: gate answers, turns lost to API errors (`deaths`), auto-mode `denials`, `wakes` by result, `checks`. A repeated deny or death reason, or wakes that are not `sent`, is a proposal.
 - `unused` lists skills with no use in the window: propose deleting each, or a description change if it should be found.

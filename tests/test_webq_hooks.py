@@ -65,9 +65,9 @@ class HookTimingTests(unittest.TestCase):
             self.rows("guard", "1.0", [20] * 20) + self.rows("guard", "1.1", [30] * 18 + [80, 90]) + self.rows("nudge", "1.1", [10, 12]))
         latency = json.loads(self.script("reflect.py").stdout)["hook_latency"]
         self.assertEqual(latency["budget_ms"], 50)
-        untimed = {"cpu_ms": None, "previous_cpu_ms": None, "regressed": False}
-        self.assertEqual(latency["hooks"]["guard"], {"count": 20, "p95_ms": 80, "over_budget": True, **untimed})
-        self.assertEqual(latency["hooks"]["nudge"], {"count": 2, "p95_ms": 12, "over_budget": False, **untimed})
+        untimed = {"cpu_ms": None, "previous_cpu_ms": None, "regressed": False, "previous_commit": None}
+        self.assertEqual(latency["hooks"]["guard"], {"count": 20, "p95_ms": 80, "max_ms": 90, "over_budget": True, "commit": "1.1", **untimed})
+        self.assertEqual(latency["hooks"]["nudge"], {"count": 2, "p95_ms": 12, "max_ms": 12, "over_budget": False, "commit": "1.1", **untimed})
 
     def test_malformed_timing_rows_are_ignored(self) -> None:
         (self.data / "hooks.jsonl").write_text(

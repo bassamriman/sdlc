@@ -19,6 +19,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import hooktime
+import record
 import reflect
 import targets
 
@@ -100,6 +101,7 @@ class UnwritableLogTests(DataCase):
         for command in ("ls", "git push origin x"):
             writable, locked = self.run_both("dispatch.py", "PreToolUse", stdin=self.bash(command))
             self.assertEqual(locked, writable)
+            self.assertEqual('"ask"' in locked[1], command != "ls", locked)
         writable, locked = self.run_both("dispatch.py", "PreToolUse", stdin="{bad")
         self.assertEqual(locked, writable)
         self.assertEqual(locked[0], 2)
@@ -111,6 +113,30 @@ class UnwritableLogTests(DataCase):
 
 
 class PackTests(DataCase):
+    def setUp(self) -> None:
+        super().setUp()
+        roomy = unittest.mock.patch.object(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10 ** 12, 0, 10 ** 12))
+        roomy.start()
+        self.addCleanup(roomy.stop)
+
+    def test_the_packer_runs_as_a_program(self) -> None:
+        source = self.old("hooks.jsonl", row("2020-01-05T00:00:00+00:00"))
+        done = self.script("hooktime.py", "pack")
+        self.assertEqual((done.returncode, done.stderr, source.exists(), sorted(self.packed())), (0, "", False, ["hooks-2020-01"]))
+
+    def test_a_file_that_fails_does_not_stop_the_next_and_leaves_no_open_writer(self) -> None:
+        bad = self.old("hooks-2020-01.jsonl", row("2020-01-05T00:00:00+00:00"))
+        good = self.old("hooks-2020-02.jsonl", row("2020-02-05T00:00:00+00:00"))
+        real = hooktime.read_back
+        with unittest.mock.patch.object(hooktime, "read_back", lambda paths: 1 / 0 if "2020-01" in paths[0].name else real(paths)):
+            hooktime.pack(self.data)
+        self.assertEqual((bad.exists(), good.exists()), (True, False))
+
+    def test_the_packer_is_started_at_most_once_an_hour(self) -> None:
+        self.assertEqual((self.started_by("Stop"), self.started_by("Stop")), (1, 0))
+        os.utime(self.data / "hooks.pack.lock", (LONG_AGO, LONG_AGO))
+        self.assertEqual(self.started_by("Stop"), 1)
+
     def packed(self) -> dict:
         return {p.name.split(".")[0]: gzip.decompress(p.read_bytes()).decode() for p in self.data.glob("hooks-*.jsonl.gz")}
 
@@ -219,12 +245,35 @@ class ReadTests(DataCase):
         (self.data / f"hooks-{NOW[:7]}.jsonl").write_text(
             "".join([self.new_row("a", 20, ms=900)] * 5 + [self.new_row("b", 30, ms=10)] * 4 + [self.new_row("b", 500, ms=10)]))
         hooks = self.reflect()
-        self.assertEqual(hooks["guard"], {"count": 5, "p95_ms": 10, "over_budget": False, "cpu_ms": 30, "previous_cpu_ms": 20, "regressed": True})
+        self.assertEqual(hooks["guard"], {"count": 5, "p95_ms": 10, "max_ms": 10, "over_budget": False, "cpu_ms": 30, "previous_cpu_ms": 20,
+                                          "regressed": True, "commit": "b", "previous_commit": "a"})
         self.assertEqual(hooks["PreToolUse Bash"]["previous_cpu_ms"], 20)
 
     def test_old_rows_are_still_read(self) -> None:
         (self.data / "hooks.jsonl").write_text(row(NOW, v="1.0"))
-        self.assertEqual(self.reflect()["guard"], {"count": 1, "p95_ms": 1.0, "over_budget": False, "cpu_ms": None, "previous_cpu_ms": None, "regressed": False})
+        self.assertEqual(self.reflect()["guard"], {"count": 1, "p95_ms": 1.0, "max_ms": 1.0, "over_budget": False, "cpu_ms": None, "previous_cpu_ms": None,
+                                                  "regressed": False, "commit": "1.0", "previous_commit": None})
+
+    def regressed(self, *rows: str) -> bool:
+        (self.data / f"hooks-{NOW[:7]}.jsonl").write_text("".join(rows))
+        return self.reflect()["guard"]["regressed"]
+
+    def test_one_slow_call_shows_in_the_longest_wall_time(self) -> None:
+        (self.data / f"hooks-{NOW[:7]}.jsonl").write_text("".join([self.new_row("a", 20, ms=10)] * 99 + [self.new_row("a", 20, ms=9000)]))
+        self.assertEqual((self.reflect()["guard"]["p95_ms"], self.reflect()["guard"]["max_ms"]), (10, 9000))
+
+    def test_a_few_calls_are_no_regression(self) -> None:
+        self.assertFalse(self.regressed(*[self.new_row("a", 10)] * 50, *[self.new_row("b", 40)] * 4))
+        self.assertFalse(self.regressed(*[self.new_row("a", 10)] * 4, *[self.new_row("b", 40)] * 50))
+
+    def test_a_rise_below_the_floor_is_no_regression(self) -> None:
+        self.assertFalse(self.regressed(*[self.new_row("a", 2)] * 5, *[self.new_row("b", 4)] * 5))
+
+    def test_a_copy_without_a_commit_is_told_apart_by_its_version(self) -> None:
+        with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": str(self.data)}), unittest.mock.patch.object(record, "commit_of", lambda root: None):
+            hooktime.write_row("Stop", "", "s", 1.0, {})
+        [found] = rows_under(self.data)
+        self.assertEqual((found["v"], "sha" in found), (record.version(), False))
 
     def test_only_the_months_in_the_window_are_read(self) -> None:
         stray = row(NOW)
@@ -288,16 +337,16 @@ class StartUpTests(DataCase):
         modules, _ = self.loaded("import isolate; isolate.main()", stdin=self.bash("ls"))
         self.assertEqual(modules & {"notify", "bus", "state", "subprocess", "hashlib"}, set())
 
-    def broken(self, module: str) -> Path:
+    def broken(self, module: str, failure: str = "raise ImportError") -> Path:
         copy = self.cwd / "plugin" / "scripts"
         shutil.copytree(SCRIPTS, copy, ignore=shutil.ignore_patterns("__pycache__"))
-        (copy / f"{module}.py").write_text("raise ImportError('broken on purpose')\n")
+        (copy / f"{module}.py").write_text(f"{failure}('broken on purpose')\n")
         return copy
 
     def test_a_stop_hook_that_cannot_import_says_so(self) -> None:
         """The session sees a failed Stop hook with the traceback: exit 1 and no decision, so the turn ends and nothing is hidden."""
-        for module in ("bus", "fleet_core"):
-            copy = self.broken(module)
+        for module, failure in (("bus", "raise ImportError"), ("fleet_core", "raise ImportError"), ("fleet_core", "raise TypeError")):
+            copy = self.broken(module, failure)
             env = {**self.env, "SDLC_FLEET_ROOT": str(self.cwd), "SDLC_AGENT_NAME": "a", "SDLC_AGENT_WORKSPACE": str(self.cwd)}
             done = subprocess.run([sys.executable, str(copy / "stopgate.py")], input="{}", capture_output=True, text=True, env=env, check=False)
             self.assertEqual((done.returncode, done.stdout), (1, ""), module)

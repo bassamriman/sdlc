@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import resource
 import time
 
 QUIET = 86400  # a file is packed only when nobody wrote it for a day: an older copy of the plugin may still append to the old log
@@ -13,12 +14,13 @@ FREE_NEEDED = 1 << 30
 OLD_LOG = "hooks.jsonl"
 MONTHLY = "hooks-????-??.jsonl"
 NO_MONTH = "0000-00"
+TRY_AGAIN = 3600  # between two starts of the packer: a large log takes a while, and one that cannot be packed stays due
 
 
 def cpu_ms() -> float:
     """CPU of this process and of the programs it waited for, interpreter start-up included."""
-    used = os.times()
-    return (time.process_time() + used.children_user + used.children_system) * 1000
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)  # microseconds, where os.times() counts children in steps of 10 ms
+    return (time.process_time() + used.ru_utime + used.ru_stime) * 1000
 
 
 def timed(name: str, hook) -> int:
@@ -42,7 +44,7 @@ def write_row(event: str, tool: str, sid: object, ms: float, checks: dict) -> No
 
         ts = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
         sha = record.commit_of(Path(__file__).resolve().parent.parent)
-        line = json.dumps({"ts": ts, **({"sha": sha} if sha else {}), "kind": "hook", "event": event, "tool": tool, "sid": sid,
+        line = json.dumps({"ts": ts, **({"sha": sha} if sha else {"v": record.version()}), "kind": "hook", "event": event, "tool": tool, "sid": sid,
                            "ms": round(ms, 1), "cpu": round(cpu_ms(), 1), "checks": checks})
         folder = record.data_dir()
         folder.mkdir(parents=True, exist_ok=True)
@@ -82,6 +84,13 @@ def start_packer() -> None:
     import subprocess
     import sys
 
+    import record
+
+    tried = record.data_dir() / "hooks.pack.lock"
+    with contextlib.suppress(FileNotFoundError):
+        if time.time() - tried.stat().st_mtime < TRY_AGAIN:
+            return
+    tried.touch()
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "pack"], start_new_session=True, stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
@@ -105,7 +114,7 @@ def pack(folder) -> None:
         if not mine:
             return
         for path in plain_files(folder):
-            with contextlib.suppress(OSError, EOFError):
+            with contextlib.suppress(Exception):  # the file stays as it is, and the next one still gets its turn
                 if due(path) and has_room(folder):
                     pack_one(path)
 
@@ -137,17 +146,16 @@ def write_copies(path, mark: str) -> tuple[list, tuple[int, int]]:
     month_of = re.compile(rb'"ts": ?"(\d{4}-\d{2})')
     writers: dict = {}
     size = rows = 0
-    with path.open("rb") as source:
+    with contextlib.ExitStack() as files, path.open("rb") as source:
         for line in source:
             found = month_of.search(line)
             month = found.group(1).decode() if found else NO_MONTH
             if month not in writers:
                 final = path.with_name(f"hooks-{month}.{mark}.jsonl.gz")
-                writers[month] = (gzip.open(f"{final}.tmp", "wb"), final)
+                writers[month] = (files.enter_context(gzip.open(f"{final}.tmp", "wb")), final)
             writers[month][0].write(line)
             size, rows = size + len(line), rows + 1
-    for writer, final in writers.values():
-        writer.close()
+    for _, final in writers.values():
         with open(f"{final}.tmp", "rb") as written:
             os.fsync(written.fileno())
         os.replace(f"{final}.tmp", final)
