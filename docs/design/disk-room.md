@@ -65,3 +65,6 @@ flowchart TD
 The one-time conversion of full clones to worktrees is removed with its module and tests. `carry`, which keeps a released
 worktree's ignored files, moved to the cleanup module that uses it. A fleet that still has full clones works as before: no
 step releases them and `retire --delete-clone` stays the way to remove one. The guard still knows the word.
+
+A standing agent tells its owner a disk refusal once: refusals are compared by their kind, since the free space and the
+sizes in them move on every poll.
