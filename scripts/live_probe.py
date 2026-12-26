@@ -34,6 +34,7 @@ from live_probe_run import (
     LimitReached,
     SessionFailed,
     Verdict,
+    unstoppable,
 )
 
 INSIDE = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_EPIC")
@@ -54,9 +55,9 @@ PARTS = (
     Part("failure", "what becomes of a call when its hook crashes or is too slow?", 0.10, live_probe_events.failure),
     Part("monitor", "which tool and field does a hook see for a Monitor command?", 0.04, live_probe_events.monitor),
     Part("connectors", "does --strict-mcp-config take away your account connectors?", 0.10, live_probe_session.connectors),
-    Part("background", "what does a --bg session keep, and what does a prompt in it become? (needs --only and --folder)",
+    Part("background", "what does a --bg session keep, what does a prompt become? (needs --folder; bounded by time only, cost not measured)",
          0.00, live_probe_background.not_possible),
-    Part("sandbox", "what works in a linked worktree with the sandbox on?", 0.10, live_probe_session.sandbox),
+    Part("sandbox", "what works in a linked worktree with the sandbox on?", 0.15, live_probe_session.sandbox),
     Part("compact", "is what a PreCompact hook prints used in the summary?", 0.08, live_probe_events.compact),
 )
 
@@ -135,7 +136,8 @@ def write(text: str) -> Path:
 
 def removed(root: Path) -> None:
     """Exactly the folder this run made, never anything found by a pattern."""
-    shutil.rmtree(root, ignore_errors=True)
+    with unstoppable():
+        shutil.rmtree(root, ignore_errors=True)
     if root.exists():
         print(f"Could not remove {shown(root)}: remove it yourself.")
 
@@ -174,11 +176,18 @@ def chosen(asked: argparse.Namespace) -> tuple:
     return tuple(dataclasses.replace(part, run=live_probe_background.part, estimate=0.40) for part in parts)
 
 
+def inside_a_repository(folder: Path) -> bool:
+    asked = ["git", "-C", str(folder), "rev-parse", "--git-dir"]
+    return subprocess.run(asked, capture_output=True, check=False).returncode == 0
+
+
 def main(argv: list) -> int:
     parser = arguments()
     asked = parser.parse_args(argv)
     if asked.folder is not None and (asked.only != "background" or not asked.folder.is_dir()):
         parser.error("--folder is a folder that exists, and goes with --only background")
+    if asked.folder is not None and inside_a_repository(asked.folder):
+        parser.error("--folder must be outside every git repository: the probe never works inside one of yours")
     place = asked.folder.resolve() if asked.folder is not None else Path.home()
     if not asked.run:
         print(plan(chosen(asked), place))

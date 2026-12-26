@@ -45,7 +45,8 @@ flowchart LR
 ```mermaid
 flowchart LR
     K[connectors: with and without --strict-mcp-config] --> I[init event: counts per source only]
-    B[sandbox: five commands in a linked worktree, sandbox off then on] --> D[(refs and files on disk)]
+    B[sandbox: four commands in a linked worktree, sandbox off then on, no way out] --> D[(refs and files on disk)]
+    E[sandbox: a third session in auto mode, a write outside asked to run again unsandboxed] --> D
     G[background: bg, stop, resume with no flags, and a manual mode prompt] --> D
     G --> A[claude agents --json: state, status, waitingFor]
 ```
@@ -75,7 +76,11 @@ sequenceDiagram
   there is no repository and the question about a linked worktree's own settings is answered "not possible to try".
 - `--bg` takes no budget and no turn limit and reports no cost. The time limit bounds it, and each start counts as one
   session's cap (0.60 USD for the three). Claude Code keeps the removed sessions' conversations.
-- `sandbox` judges "yes" when the commit and the local push work and the write outside is blocked.
+- `sandbox` judges "yes" when the commit and the local push work and the write outside is blocked. Those sessions run
+  in default mode with no unsandboxed retry, so a "blocked" is the sandbox's and not the classifier's.
+- `allow` puts the push command in a file of the throwaway repository: a command the user states can clear a block.
+- A "Bash" matcher gets a Monitor command as a Bash call, so `monitor` counts Bash calls on both hooks to tell.
+- `--folder` must be outside every git repository, so that no session works inside one of the owner's.
 
 ## State of one part
 
@@ -112,12 +117,16 @@ nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
   error text goes into it, so the file can go into this public record as it is.
 - A "no" needs the log to show the attempt. A model that did not try gives "unclear".
 - Sessions use `--setting-sources project` in an empty folder, so the owner's settings, hooks and installed plugins stay out.
+- Every session but those of `connectors` also gets `--strict-mcp-config` and no account connectors.
 
 ## Pitfalls
 
 | hazard | where | status |
 |---|---|---|
-| a session outliving the run | `scripts/live_probe_run.py` `output_of` | fixed: its process group is killed |
+| a session, or a command it started, outliving the run | `scripts/live_probe_run.py` `end` | fixed: its group and its descendants are killed |
+| a second Ctrl-C cutting a clean-up short | `scripts/live_probe_run.py` `unstoppable` | fixed: signals ignored meanwhile |
+| a listing that fails taken for no session | `scripts/live_probe_background.py` `Own.remove` | fixed: ids kept from the start, unconfirmed ones named |
+| a command a session detaches and leaves behind after it ends | `scripts/live_probe_run.py` `output_of` | deferred: only its own process group can still be found then |
 | a model's words or a path in the published result | `scripts/live_probe.py` `attempt` | fixed: only the kind of an error is kept |
 | removing more than this run made | `scripts/live_probe.py` `removed` | fixed: only the path `mkdtemp` returned |
 | a connector's name reaching the screen or the file | `scripts/live_probe_session.py` `counted` | fixed: counts only |

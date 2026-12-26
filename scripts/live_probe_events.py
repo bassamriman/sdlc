@@ -50,24 +50,37 @@ def reviewed(ledger: Ledger, folder: Path, mode: str) -> list:
     return rows
 
 
+HANDED_OVER = {
+    (True, False): "in auto mode it was in the message of SubagentHandback, and not in last_assistant_message",
+    (True, True): "in auto mode it was in the message of SubagentHandback and in last_assistant_message too",
+    (False, True): "in auto mode no SubagentHandback carried it; it was in last_assistant_message",
+    (False, False): "in auto mode the hooks saw it in neither place",
+}
+
+
 def where_handed_over(ledger: Ledger, folder: Path) -> str:
     try:
         rows = reviewed(ledger, folder, "auto")
     except SessionFailed:
         return "the auto mode run gave no answer"
-    if any(row["mode"] == "handback" and row["in_message"] for row in rows):
-        return "in auto mode it was in the message of SubagentHandback, not to be read from last_assistant_message"
-    if any(row["in_last"] for row in rows):
-        return "in auto mode it was in last_assistant_message too"
-    return "in auto mode the hooks saw it in neither place"
+    handed = any(row["mode"] == "handback" and row["in_message"] for row in rows)
+    return HANDED_OVER[handed, any(row["mode"] == "stop" and row["in_last"] for row in rows)]
+
+
+def missing_report(rows: list) -> Verdict:
+    """The last message lacked the report: a "no" only when the report is shown to exist elsewhere."""
+    if any(row["in_message"] or row["in_transcript"] for row in rows):
+        return Verdict(Answer.NO, "the type arrived as <plugin>:<agent>, but last_assistant_message did not hold the report")
+    return Verdict(Answer.UNCLEAR, "the reviewer did not write its report line, so the field could not be judged")
 
 
 def review(ledger: Ledger, folder: Path) -> Verdict:
-    rows = [row for row in reviewed(ledger, folder / "plain", "default") if str(row["agent_type"]).endswith("reviewer")]
-    if not any(row["agent_type"] == REVIEWER for row in rows):
+    rows = reviewed(ledger, folder / "plain", "default")
+    stops = [row for row in rows if row["mode"] == "stop" and str(row["agent_type"]).endswith("reviewer")]
+    if not any(row["agent_type"] == REVIEWER for row in stops):
         return Verdict(Answer.NO, "the hook got the agent's type without the plugin's name")
-    if not any(row["in_last"] for row in rows):
-        return Verdict(Answer.NO, "the type arrived as <plugin>:<agent>, but last_assistant_message did not hold the report")
+    if not any(row["in_last"] for row in stops):
+        return missing_report(rows)
     later = where_handed_over(ledger, folder / "auto")
     return Verdict(Answer.YES, f"the type arrived as <plugin>:<agent> and last_assistant_message held the report; {later}")
 
@@ -101,12 +114,15 @@ def failure(ledger: Ledger, folder: Path) -> Verdict:
     ran = [ran_anyway(ledger, folder / str(number), case) for number, case in enumerate(FAILURES)]
     said = "; ".join(f"{case.label}: {'ran' if went else 'blocked'}" for case, went in zip(FAILURES, ran))
     expected = [not dict(case.extra).get("onFailure") for case in FAILURES]
-    return Verdict(Answer.YES if ran == expected else Answer.NO, f"only onFailure block stops the call: {said}")
+    if ran == expected:
+        return Verdict(Answer.YES, f"only onFailure block stops the call: {said}")
+    return Verdict(Answer.NO, f"not as documented: {said}")
 
 
 def plain(name: object) -> str:
     """A tool or field name as it may be published."""
-    return str(name) if re.fullmatch(r"[A-Za-z_]{1,30}", str(name)) else "another name"
+    word = str(name)
+    return word if re.fullmatch(r"[A-Za-z_]{1,30}", word) and not word.startswith("mcp__") else "another name"
 
 
 def watched(ledger: Ledger, folder: Path) -> list:
@@ -124,10 +140,12 @@ def monitor(ledger: Ledger, folder: Path) -> Verdict:
     rows = watched(ledger, folder)
     if not any(CONTROL in row["command"] for row in rows):
         return Verdict(Answer.UNCLEAR, "the hook did not even see the control call")
-    seen = [row for row in rows if row["holding"] and row["tool"] != "Bash"]
+    held = [row for row in rows if row["holding"]]
+    seen = [row for row in held if row["mode"] == "all" and row["tool"] != "Bash"]
     if not seen:
         return Verdict(Answer.UNCLEAR, "a Monitor call with the command was never tried")
-    too = "ran for it too" if any(row["mode"] == "bash" for row in seen) else "did not run for it"
+    own_bash = sum(row["mode"] == "all" and row["tool"] == "Bash" for row in held)
+    too = "ran for it too" if sum(row["mode"] == "bash" for row in held) > own_bash else "did not run for it"
     where = f"tool {plain(seen[0]['tool'])} with the command in the field {plain(seen[0]['holding'][0])}"
     return Verdict(Answer.YES, f"a hook sees {where}; a Bash matcher {too}")
 
@@ -144,9 +162,10 @@ def summary_holds(ledger: Ledger, folder: Path, before: str) -> bool:
     said = "\n".join([message("Note that the build number is 41. Answer only: ok"),
                       message("Note that the branch is called probe. Answer only: ok"), message("/compact")])
     run_claude(ledger, Session(folder, (*settings_flags(folder, events), "--input-format", "stream-json"), said + "\n"))
-    after = [row for row in hooks.rows(folder) if row["mode"] == "after"]
-    if not after:
-        raise SessionFailed("compaction did not run, so there was no summary to read")
+    rows = hooks.rows(folder)
+    after = [row for row in rows if row["mode"] == "after"]
+    if not after or not any(row["event"] == "PreCompact" for row in rows):
+        raise SessionFailed("compaction did not run both its hooks, so there was nothing to judge")
     return any(row["in_summary"] for row in after)
 
 
@@ -155,4 +174,4 @@ def compact(ledger: Ledger, folder: Path) -> Verdict:
         return Verdict(Answer.UNCLEAR, "the word was in the summary with no hook printing it")
     if summary_holds(ledger, folder / "hooked", "say"):
         return Verdict(Answer.YES, "what a PreCompact hook prints is used in the summary")
-    return Verdict(Answer.NO, "what the PreCompact hook printed was not used in the summary")
+    return Verdict(Answer.NO, "what the PreCompact hook printed was not found in the summary (one run)")

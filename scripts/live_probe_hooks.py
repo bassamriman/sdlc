@@ -12,17 +12,19 @@ from pathlib import Path
 
 PLUGIN = "sdlc-probe"
 
-HOOK = r'''import json, sys, time
+HOOK = r'''import json, os, sys, time
 mode, log = sys.argv[1], sys.argv[2]
 word = sys.argv[3] if len(sys.argv) > 3 else ""
 event = json.load(sys.stdin)
 given = event.get("tool_input") or {}
 holds = lambda text: bool(word) and word in str(text)
+transcript = str(event.get("agent_transcript_path", ""))
+said = [line for line in open(transcript, errors="replace") if '"assistant"' in line] if os.path.isfile(transcript) else []
 row = {"mode": mode, "event": event.get("hook_event_name"), "tool": event.get("tool_name"), "fields": sorted(given),
        "command": str(given.get("command", "")), "agent_type": event.get("agent_type"),
        "holding": sorted(key for key, value in given.items() if holds(value)),
        "in_last": holds(event.get("last_assistant_message", "")), "in_message": holds(given.get("message", "")),
-       "in_summary": holds(event.get("compact_summary", "")), "unsandboxed": bool(given.get("dangerouslyDisableSandbox"))}
+       "in_summary": holds(event.get("compact_summary", "")), "in_transcript": any(holds(line) for line in said), "unsandboxed": bool(given.get("dangerouslyDisableSandbox"))}
 with open(log, "a") as out:
     out.write(json.dumps(row) + "\n")
 if mode == "allow" and row["command"].strip() == word:

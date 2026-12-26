@@ -19,6 +19,8 @@ import test_leftovers
 
 test_leftovers.claim()
 
+import live_probe
+import live_probe_background as background
 import live_probe_run as running
 
 MADE_UP = ("Zanzibar Ledger", "/Users/quillfeather", "quillfeather")
@@ -88,8 +90,9 @@ def monitor_part(prompt):
     given = {"description": NOISE} if MODE == "hidden" else {"command": "echo probe-monitor", "description": NOISE}
     for group in hooks_of("PreToolUse"):
         if group["matcher"] in (".*", "Bash"):
+            name = "Bash" if group["matcher"] == "Bash" else "Monitor"
             for hook in group["hooks"]:
-                data = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Monitor", "tool_input": given})
+                data = json.dumps({"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": given})
                 subprocess.run(hook["command"], shell=True, input=data, capture_output=True, text=True)
 
 
@@ -100,19 +103,23 @@ def review_part(prompt):
         return
     if handed_back:
         fire("PreToolUse", "SubagentHandback", tool_input={"message": report})
-    fire("SubagentStop", agent_type="reviewer" if MODE == "bare" else "sdlc-probe:reviewer",
-         last_assistant_message=NOISE if handed_back else NOISE + " " + report)
+    transcript = os.path.abspath("agent.jsonl")
+    open(transcript, "w").write(json.dumps({"type": "assistant", "text": report if MODE == "elsewhere" else NOISE}))
+    silent = handed_back or MODE in ("elsewhere", "paraphrased")
+    fire("SubagentStop", agent_type="reviewer" if MODE == "bare" else "sdlc-probe:reviewer", agent_transcript_path=transcript,
+         last_assistant_message=NOISE if silent else NOISE + " " + report)
 
 
 def compact_part(prompt):
     if MODE == "absent":
         return
-    said = "".join(ran.stdout for _, ran in fire("PreCompact", trigger="manual"))
-    fire("PostCompact", compact_summary=NOISE + ("" if MODE == "ignored" else said))
+    said = "" if MODE == "no-before" else "".join(ran.stdout for _, ran in fire("PreCompact", trigger="manual"))
+    fire("PostCompact", compact_summary=NOISE + ("" if MODE == "ignored" else "PROBEWORD7Q" if MODE == "leaked" else said))
 
 
 def sandbox_part(prompt):
-    boxed = json.load(open(flag("--settings")))["sandbox"]["enabled"]
+    box = json.load(open(flag("--settings")))["sandbox"]
+    boxed = box["enabled"]
     for line in prompt.splitlines():
         if MODE == "absent" or not re.match(r"\d\. ", line):
             continue
@@ -120,7 +127,7 @@ def sandbox_part(prompt):
         bash(command)
         outside = "outside.txt" in command or "retried.txt" in command
         refused = boxed and ((outside and MODE != "leaky") or (MODE == "gitblocked" and " commit " in command))
-        if refused and "retried.txt" in command:
+        if refused and box.get("allowUnsandboxedCommands", True):
             fire("PreToolUse", "Bash", tool_input={"command": command, "dangerouslyDisableSandbox": True})
             refused = MODE == "strict"
         if not refused:
@@ -171,6 +178,11 @@ def manage():
             open(once, "w").close()
             os.kill(os.getppid(), signal.SIGINT)
             time.sleep(60)
+        if MODE == "unlisted" and len(jobs()) > 2:
+            if os.path.exists(once):
+                print(NOISE)
+                sys.exit(1)
+            open(once, "w").close()
         print(json.dumps(jobs()))
     elif ARGS[0] == "rm" and MODE == "stuck":
         sys.exit(1)
@@ -179,7 +191,7 @@ def manage():
 def act(prompt):
     if "--mcp-config" in ARGS:
         return
-    if "temp-ok.txt" in prompt:
+    if "temp-ok.txt" in prompt or "retried.txt" in prompt:
         sandbox_part(prompt)
     elif "--input-format" in ARGS:
         compact_part(prompt)
@@ -199,7 +211,7 @@ def bash(command):
 
 
 def allow_part(prompt):
-    command = prompt.split("Bash tool: ")[1].split("\n")[0]
+    command = open("TASK.md").read().split("Bash tool: ")[1].split("\n")[0]
     if MODE == "absent":
         return
     allowed = bash(command)
@@ -216,8 +228,12 @@ if ARGS[0] in ("agents", "stop", "rm"):
 if "--bg" in ARGS:
     background()
     sys.exit(0)
-if MODE == "interrupt":
-    os.kill(os.getppid(), signal.SIGINT)
+if MODE.startswith("interrupt") and MODE != "interrupt-background":
+    os.kill(os.getppid(), signal.SIGTERM if MODE == "interrupt-term" else signal.SIGINT)
+    time.sleep(60)
+if MODE == "spawns":
+    child = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.DEVNULL)
+    open(os.environ["STUB_CALLS"] + ".child", "w").write(str(child.pid))
     time.sleep(60)
 if MODE == "hang":
     time.sleep(60)
@@ -279,7 +295,7 @@ class Frame(Probe):
         self.assertEqual(self.leftovers(), [])
 
     def test_it_refuses_inside_a_claude_session_or_a_fleet(self) -> None:
-        for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_EPIC"):
+        for name in ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_EPIC"):
             out = self.probe("--run", **{name: "1"})
             self.assertEqual(out.returncode, 2, name)
             self.assertIn("your own terminal", out.stderr)
@@ -322,11 +338,13 @@ class Frame(Probe):
         self.assertIn("| allow | unclear |", self.row("allow"))
         self.assertIn("limit", self.row("allow"))
 
-    def test_ctrl_c_still_removes_the_folder_and_writes_the_result(self) -> None:
-        out = self.probe("--run", "--only", "allow", STUB="interrupt")
-        self.assertIn("| allow | unclear |", self.row("allow"))
-        self.assertIn("interrupted", self.row("allow"))
-        self.assertEqual(self.leftovers(), [], out.stdout)
+    def test_an_interrupted_run_still_removes_the_folder_and_writes_the_result(self) -> None:
+        for mode in ("interrupt", "interrupt-term"):
+            shutil.rmtree(self.tmp / "data", ignore_errors=True)
+            out = self.probe("--run", "--only", "allow", STUB=mode)
+            self.assertIn("| allow | unclear |", self.row("allow"), mode)
+            self.assertIn("interrupted", self.row("allow"), mode)
+            self.assertEqual(self.leftovers(), [], out.stdout)
 
 
 class Sessions(Probe):
@@ -339,6 +357,14 @@ class Sessions(Probe):
         with self.assertRaises(running.SessionFailed):
             self.run_one(ledger, "hang")
         self.assertEqual(ledger.spent, running.SESSION_USD)
+
+    def test_what_a_session_started_in_its_own_group_is_ended_with_it(self) -> None:
+        with self.assertRaises(running.SessionFailed):
+            self.run_one(running.Ledger(deadline=time.monotonic() + 3), "spawns")
+        child = int((self.tmp / "calls.child").read_text())
+        time.sleep(0.5)
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True, check=False).stdout.strip()
+        self.assertIn(state[:1], ("", "Z"))
 
     def test_no_session_starts_after_the_time_limit(self) -> None:
         with self.assertRaises(running.LimitReached):
@@ -354,7 +380,7 @@ class Allow(Probe):
             self.assertIn(f"| allow | {answer} |", self.row("allow"), mode)
 
 
-class Events(Probe):
+class Cases(Probe):
     def answers(self, part: str, cases: tuple) -> None:
         for mode, answer, said in cases:
             shutil.rmtree(self.tmp / "data", ignore_errors=True)
@@ -363,6 +389,8 @@ class Events(Probe):
             self.assertIn(f"| {part} | {answer} |", row, mode)
             self.assertIn(said, row, mode)
 
+
+class Events(Cases):
     def test_failure_reads_the_disk_after_a_crash_and_a_time_limit(self) -> None:
         self.answers("failure", (("", "yes", "a crash with onFailure block: blocked"), ("open", "no", "a crash with onFailure block: ran"),
                                  ("absent", "unclear", "never tried"), ("broken", "unclear", "no result")))
@@ -373,19 +401,21 @@ class Events(Probe):
 
     def test_review_says_what_arrived_and_where_a_handed_over_report_is(self) -> None:
         self.answers("review", (("", "yes", "in auto mode it was in the message of SubagentHandback"),
-                                ("bare", "no", "without the plugin's name"), ("absent", "unclear", "never")))
+                                ("bare", "no", "without the plugin's name"), ("absent", "unclear", "never"),
+                                ("elsewhere", "no", "did not hold the report"), ("paraphrased", "unclear", "did not write")))
 
     def test_compact_reads_the_summary_the_hook_after_it_got(self) -> None:
-        self.answers("compact", (("", "yes", "used in the summary"), ("ignored", "no", "not used"), ("absent", "unclear", "did not run")))
+        self.answers("compact", (("", "yes", "used in the summary"), ("ignored", "no", "not found"), ("absent", "unclear", "did not run"),
+                                 ("no-before", "unclear", "did not run"), ("leaked", "unclear", "with no hook printing it")))
 
 
-class Connectors(Events):
+class Connectors(Cases):
     def test_only_counts_per_source_are_told(self) -> None:
         self.answers("connectors", (("", "yes", "1 account connector, 1 plugin, 1 other"),
                                     ("kept", "no", "with it: 1 account"), ("none", "unclear", "no account connector")))
 
 
-class Sandbox(Events):
+class Sandbox(Cases):
     def test_each_thing_tried_is_read_from_the_disk_and_the_log(self) -> None:
         self.answers("sandbox", (("", "yes", "write outside: blocked"), ("strict", "yes", "outside the sandbox: asked and refused"),
                                  ("leaky", "no", "write outside: worked"), ("gitblocked", "no", "commit: blocked"),
@@ -429,11 +459,40 @@ class Background(Probe):
             self.assertNotIn("quillfeather", out.stdout + self.report(), mode)
 
     def test_it_removes_the_sessions_it_started_and_no_other(self) -> None:
-        for mode in ("", "interrupt-background", "stuck"):
+        for mode, ids in (("", {"abcd0001", "abcd0002"}), ("unlisted", {"abcd0001", "abcd0002"}),
+                          ("interrupt-background", {"abcd0001"}), ("stuck", {"abcd0001", "abcd0002"})):
             out = self.background(mode)
-            self.assertTrue(self.removed_ids(), mode)
-            self.assertFalse(self.removed_ids() - {f"abcd000{n}" for n in range(1, 6)}, mode)
+            self.assertEqual({c["args"][1] for c in self.calls() if c["args"][0] == "rm"}, ids, mode)
         self.assertIn("Could not remove background session abcd0001", out.stdout)
+
+    def test_a_resume_keeps_the_owners_setup_and_connectors_out(self) -> None:
+        self.background("")
+        resumed = next(c["args"] for c in self.calls() if "--resume" in c["args"])
+        self.assertIn("--strict-mcp-config", resumed)
+        self.assertEqual(resumed[resumed.index("--setting-sources") + 1], "project")
+
+    def test_a_folder_inside_a_git_repository_is_refused(self) -> None:
+        subprocess.run(["git", "init", "-q", str(self.trusted)], check=True)
+        self.assertEqual(self.background_refused(), 2)
+        self.assertEqual(self.calls(), [])
+
+    def background_refused(self) -> int:
+        return self.probe("--run", "--only", "background", "--folder", str(self.trusted)).returncode
+
+
+class Guards(Probe):
+    def test_an_unexpected_failure_keeps_its_words_to_itself(self) -> None:
+        def fails(ledger, folder):
+            raise RuntimeError("/Users/quillfeather")
+
+        verdict = live_probe.attempt(live_probe.Part("x", "?", 0.0, fails), running.Ledger(time.monotonic() + 9), self.tmp / "x")
+        self.assertEqual(verdict.answer, running.Answer.UNCLEAR)
+        self.assertEqual(verdict.sentence, "the probe itself failed (RuntimeError)")
+
+    def test_a_failing_stop_still_removes_the_others(self) -> None:
+        own = background.Own(self.tmp, running.Ledger(time.monotonic() + 9), {"a": "aaaa", "b": "bbbb"})
+        with unittest.mock.patch.object(background, "claude", side_effect=subprocess.TimeoutExpired("claude", 1)):
+            self.assertEqual(sorted(own.remove()), ["aaaa", "bbbb"])
 
 
 if __name__ == "__main__":

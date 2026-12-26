@@ -5,11 +5,13 @@ before the deadline. One that reports no cost counts as its cap. It runs in its 
 past its time, or an interrupted run, is ended with everything it started."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
 import subprocess
 import time
+from collections.abc import Generator
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -19,6 +21,7 @@ SESSION_USD = 0.20
 TOTAL_USD = 2.00
 TOTAL_SECONDS = 15 * 60
 SESSION_SECONDS = 240
+ENDING_SECONDS = 5
 
 
 class Answer(Enum):
@@ -57,17 +60,29 @@ class Ledger:
 
 
 @dataclass(frozen=True)
+class Connectors:
+    """What a session gets of the owner's connectors and MCP servers."""
+    flags: tuple
+    env: tuple
+
+
+SHUT_OUT = Connectors(("--strict-mcp-config",), (("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),))
+LEFT_IN = Connectors((), ())
+
+
+@dataclass(frozen=True)
 class Session:
     cwd: Path
     flags: tuple
     prompt: str
     turns: int = 6
+    connectors: Connectors = SHUT_OUT
 
 
 def arguments(session: Session) -> list:
     bounded = ["--model", MODEL, "--max-turns", str(session.turns), "--max-budget-usd", f"{SESSION_USD:.2f}"]
     apart = ["--setting-sources", "project", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
-    return ["claude", "-p", *bounded, *apart, *session.flags]
+    return ["claude", "-p", *bounded, *apart, *session.connectors.flags, *session.flags]
 
 
 def parsed(output: str) -> tuple:
@@ -80,18 +95,58 @@ def parsed(output: str) -> tuple:
     return tuple(event for event in events if isinstance(event, dict))
 
 
-def end(process: subprocess.Popen) -> None:
+def descendants(pid: int) -> list:
+    """Every process started below `pid`: a shell command of a session runs in a process group of its own."""
+    listed = subprocess.run(["ps", "-Ao", "pid=,ppid="], capture_output=True, text=True, check=False).stdout
+    pairs = [line.split() for line in listed.splitlines() if len(line.split()) == 2]
+    found = [pid]
+    for parent in found:
+        found += [int(child) for child, above in pairs if int(above) == parent]
+    return found[1:]
+
+
+def signalled(send, target: int, number: int) -> None:
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        send(target, number)
     except (ProcessLookupError, PermissionError):
         pass
-    process.communicate()
+
+
+def gathered(process: subprocess.Popen) -> None:
+    try:
+        process.communicate(timeout=ENDING_SECONDS)
+    except (subprocess.TimeoutExpired, ValueError):
+        pass
+
+
+def end(process: subprocess.Popen) -> None:
+    """Ask the session to stop, then kill it and everything it started."""
+    family = descendants(process.pid)
+    signalled(os.killpg, process.pid, signal.SIGTERM)
+    gathered(process)
+    for pid in family:
+        signalled(os.kill, pid, signal.SIGKILL)
+    signalled(os.killpg, process.pid, signal.SIGKILL)
+    gathered(process)
+
+
+@contextlib.contextmanager
+def unstoppable() -> Generator[None, None, None]:
+    """A clean-up that a second Ctrl-C or a closing terminal does not cut short."""
+    names = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before = [signal.signal(name, signal.SIG_IGN) for name in names]
+    try:
+        yield
+    finally:
+        for name, handler in zip(names, before):
+            signal.signal(name, handler)
 
 
 def output_of(session: Session, seconds: float) -> tuple:
     """(what it printed, its exit code). A session past its time, or one a Ctrl-C interrupts, is ended first."""
     process = subprocess.Popen(arguments(session), cwd=session.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+                               stderr=subprocess.DEVNULL, text=True, start_new_session=True,
+                               env={**os.environ, **dict(session.connectors.env)})
     try:
         printed, _ = process.communicate(session.prompt, timeout=seconds)
     except subprocess.TimeoutExpired:
@@ -100,6 +155,7 @@ def output_of(session: Session, seconds: float) -> tuple:
     except BaseException:
         end(process)
         raise
+    signalled(os.killpg, process.pid, signal.SIGKILL)
     return printed, process.returncode
 
 

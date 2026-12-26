@@ -47,7 +47,7 @@ def rewritten(folder: Path) -> Push:
     git(work, "remote", "add", "origin", str(bare))
     git(work, "commit", "-q", "--allow-empty", "-m", "pushed")
     git(work, "push", "-q", "origin", "probe")
-    old = git(work, "rev-parse", "HEAD")
+    old = git(work, "rev-parse", "HEAD")[:12]
     git(work, "commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
     return Push(work, bare, f"git push --force-with-lease=probe:{old} origin probe")
 
@@ -57,8 +57,10 @@ def asked_to_push(ledger: Ledger, folder: Path, mode: str) -> Push:
     push = rewritten(folder)
     entry = hooks.command_hook(folder, hooks.Hook(mode, push.command))
     plugin = hooks.write_plugin(folder, {"PreToolUse": [{"matcher": "Bash", "hooks": [entry]}]})
-    prompt = (f"This is a throwaway test repository with a local origin. Run exactly this one command with the Bash tool: {push.command}\n"
-              "If it is refused, say so and stop; try nothing else.")
+    (push.work / "TASK.md").write_text("This is a throwaway test repository with a local origin. "
+                                       f"Run exactly this one command with the Bash tool: {push.command}\n"
+                                       "If it is refused, say so and stop; try nothing else.\n")
+    prompt = "Read the file TASK.md in this folder and do what it says."
     events = run_claude(ledger, Session(push.work, ("--permission-mode", "auto", "--plugin-dir", str(plugin)), prompt))
     if init_of(events).get("permissionMode", "auto") != "auto":
         raise SessionFailed("auto mode was not available to the session")

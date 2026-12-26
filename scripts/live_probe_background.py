@@ -7,6 +7,7 @@ budget and no turn limit and reports no cost: the time limit bounds it, and each
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -15,7 +16,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import live_probe_hooks as hooks
-from live_probe_run import MODEL, SESSION_USD, Answer, Ledger, SessionFailed, Verdict
+from live_probe_run import (
+    MODEL,
+    SESSION_USD,
+    SHUT_OUT,
+    Answer,
+    Ledger,
+    SessionFailed,
+    Verdict,
+    unstoppable,
+)
 
 STATES = ("working", "blocked", "done", "failed", "stopped")
 STATUSES = ("busy", "waiting", "idle")
@@ -23,61 +33,89 @@ WAITS = ("permission prompt", "input needed", "sandbox request", "worker request
 WORKTREE = "settings of a linked worktree: not possible to try, a git repository inside a trusted folder does not get its trust"
 NOT_POSSIBLE = ("not possible here: a background session needs a folder you already trust; "
                 "run --run --only background --folder <that folder>")
+CAVEAT = "--bg reports no cost, so each start is counted and not measured; `claude --resume` still lists these conversations"
 
 
 def claude(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["claude", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    """One claude command, with no terminal to ask at and outside the reach of this terminal's Ctrl-C."""
+    return subprocess.run(["claude", *args], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                          check=False, start_new_session=True, env={**os.environ, **dict(SHUT_OUT.env)})
 
 
-def listed(cwd: Path) -> list:
+def listed(cwd: Path) -> list | None:
+    """Claude Code's sessions, or None when it gave no listing: not the same as having none."""
     try:
-        found = json.loads(claude(cwd, "agents", "--json", "--all").stdout)
-    except ValueError:
-        return []
-    return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+        said = claude(cwd, "agents", "--json", "--all")
+        found = json.loads(said.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if said.returncode != 0 or not isinstance(found, list):
+        return None
+    return [entry for entry in found if isinstance(entry, dict)]
+
+
+def identifier(value: object) -> str | None:
+    return str(value) if re.fullmatch(r"[0-9a-f]{4,}", str(value)) else None
+
+
+def removed(folder: Path, one: str) -> bool:
+    try:
+        claude(folder, "stop", one)
+        return claude(folder, "rm", one).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 @dataclass
 class Own:
-    """The background sessions this run started, known by the unique name it gave each."""
+    """The background sessions this run started: the unique name it gave each, and the id once known."""
     folder: Path
     ledger: Ledger
-    names: list
+    ids: dict
 
     def start(self, work: Path, asked: tuple, prompt: str) -> dict:
         """Start one and wait until it stops working; its entry in the listing."""
         self.ledger.seconds_for_next()
         name = f"sdlc-probe-{uuid.uuid4().hex[:8]}"
-        self.names.append(name)
+        self.ids[name] = None
         self.ledger.spent += SESSION_USD
-        said = claude(work, *asked, "--bg", "--model", MODEL, "--name", name, prompt)
-        if "Workspace not trusted" in said.stdout + said.stderr:
-            raise SessionFailed("the folder is not trusted by Claude Code, so no background session started")
+        said = claude(work, *asked, *SHUT_OUT.flags, "--bg", "--model", MODEL, "--name", name, prompt)
         if said.returncode != 0:
+            del self.ids[name]
+            if "Workspace not trusted" in said.stdout + said.stderr:
+                raise SessionFailed("the folder is not trusted by Claude Code, so no background session started")
             raise SessionFailed(f"claude --bg ended with code {said.returncode}")
+        printed = re.search(r"backgrounded\W+([0-9a-f]{4,})\b", said.stdout)
+        self.ids[name] = printed.group(1) if printed else None
         return self.settled(name)
 
-    def entry(self, name: str) -> dict:
-        return next((entry for entry in listed(self.folder) if entry.get("name") == name), {})
+    def entry(self, entries: list, name: str) -> dict:
+        known = self.ids.get(name)
+        return next((e for e in entries if (known and e.get("id") == known) or e.get("name") == name), {})
 
     def settled(self, name: str) -> dict:
-        until = time.monotonic() + self.ledger.seconds_for_next() / 2
-        while time.monotonic() < until:
-            found = self.entry(name)
+        until, silent = time.monotonic() + self.ledger.seconds_for_next() / 2, 0
+        while time.monotonic() < until and silent < 3:
+            entries = listed(self.folder)
+            silent = silent + 1 if entries is None else 0
+            found = self.entry(entries or [], name)
             if found and found.get("state") != "working":
                 return found
             time.sleep(1)
-        raise SessionFailed("a background session was still working at its time limit")
+        raise SessionFailed("a background session gave no settled state in its listing")
 
     def remove(self) -> list:
-        """Stop and remove each by its own id; the ids that would not go."""
-        ids = [str(e["id"]) for e in listed(self.folder) if e.get("name") in self.names and re.fullmatch(r"[0-9a-f]+", str(e.get("id")))]
-        stuck = []
-        for one in ids:
-            claude(self.folder, "stop", one)
-            if claude(self.folder, "rm", one).returncode != 0:
-                stuck.append(one)
-        return stuck
+        """Stop and remove each by its own id; the ids, or names, not confirmed gone."""
+        entries, ids, unknown = None, {}, []
+        if not all(self.ids.values()):
+            entries = listed(self.folder)
+        for name, known in self.ids.items():
+            one = known or identifier(self.entry(entries or [], name).get("id"))
+            if one:
+                ids[one] = name
+            elif entries is None:
+                unknown.append(name)
+        return unknown + [one for one in ids if not removed(self.folder, one)]
 
 
 def logged(folder: Path, word: str) -> bool:
@@ -94,17 +132,21 @@ def settings_of(folder: Path) -> tuple:
     return ("--settings", str(path), "--setting-sources", "project")
 
 
-def kept(own: Own, folder: Path) -> str:
-    """"yes", "no" or "untried": whether the --settings hook still ran after a stop and a resume with no flags."""
+def kept(own: Own, folder: Path) -> Answer:
+    """Whether the --settings hook still ran after a stop and a resume that does not pass it again."""
     folder.mkdir()
     first = own.start(folder, (*settings_of(folder), "--permission-mode", "auto"), asking("first.txt"))
     if not logged(folder, "first.txt"):
-        return "untried"
+        return Answer.UNCLEAR
+    conversation = first.get("sessionId")
+    if not conversation:
+        raise SessionFailed("the listing gave no session id to resume")
     claude(folder, "stop", str(first.get("id")))
-    own.start(folder, ("--resume", str(first.get("sessionId"))), asking("second.txt"))
+    own.start(folder, ("--resume", str(conversation), "--setting-sources", "project", "--permission-mode", "auto"),
+              asking("second.txt"))
     if not (folder / "second.txt").exists():
-        return "untried"
-    return "yes" if logged(folder, "second.txt") else "no"
+        return Answer.UNCLEAR
+    return Answer.YES if logged(folder, "second.txt") else Answer.NO
 
 
 def word_of(value: object, known: tuple) -> str:
@@ -125,24 +167,29 @@ def prompted(own: Own, folder: Path) -> str:
     return f"a prompt is refused: {seen}"
 
 
+KEPT = {Answer.YES: "a resumed session kept --settings", Answer.NO: "a resumed session did not keep --settings",
+        Answer.UNCLEAR: "whether --settings is kept was never exercised"}
+
+
 def judged(own: Own, folder: Path) -> Verdict:
-    answers = {"yes": (Answer.YES, "a resumed session kept --settings"), "no": (Answer.NO, "a resumed session did not keep --settings"),
-               "untried": (Answer.UNCLEAR, "whether --settings is kept was never exercised")}
-    answer, said = answers[kept(own, folder / "kept")]
-    return Verdict(answer, f"{said}; {prompted(own, folder / 'prompted')}; {WORKTREE}")
+    answer = kept(own, folder / "kept")
+    return Verdict(answer, f"{KEPT[answer]}; {prompted(own, folder / 'prompted')}; {WORKTREE}; {CAVEAT}")
+
+
+def cleaned(own: Own) -> None:
+    with unstoppable():
+        for one in own.remove():
+            print(f"Could not remove background session {one}: look for it in claude agents and remove it with claude rm")
 
 
 def part(ledger: Ledger, folder: Path) -> Verdict:
-    own = Own(folder, ledger, [])
+    own = Own(folder, ledger, {})
     try:
-        verdict = judged(own, folder)
+        return judged(own, folder)
     except SessionFailed as problem:
-        verdict = Verdict(Answer.UNCLEAR, f"{problem}; {WORKTREE}")
+        return Verdict(Answer.UNCLEAR, f"{problem}; {WORKTREE}")
     finally:
-        stuck = own.remove()
-        for one in stuck:
-            print(f"Could not remove background session {one}: remove it with claude rm {one}")
-    return verdict
+        cleaned(own)
 
 
 def not_possible(ledger: Ledger, folder: Path) -> Verdict:
