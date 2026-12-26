@@ -36,6 +36,10 @@ print("ready", flush=True)
 
 class Runs(unittest.TestCase):
     def setUp(self) -> None:
+        self.fresh_base()
+
+    def fresh_base(self) -> None:
+        """A temporary folder no earlier case has left anything in."""
         self.base = Path(tempfile.mkdtemp()).resolve()
 
     def start(self, then: str = "", first: str = "import test_0hermetic") -> subprocess.Popen:
@@ -56,6 +60,13 @@ class Runs(unittest.TestCase):
         out, err = run.communicate(timeout=60)
         self.assertTrue(out.startswith("ready\n"), err)
 
+    def ends(self, run: subprocess.Popen) -> int:
+        try:
+            return run.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            run.kill()
+            self.fail("the run was still there 60 s after the signal")
+
     def left(self) -> list:
         return sorted(os.listdir(self.base))
 
@@ -64,19 +75,21 @@ class NothingLeft(Runs):
     def test_however_the_run_ends(self) -> None:
         for end in ("", "raise AssertionError('red')", "raise KeyboardInterrupt"):
             with self.subTest(end=end):
+                self.fresh_base()
                 self.finished(self.start(end))
                 self.assertEqual(self.left(), [])
 
     def test_ended_with_a_signal(self) -> None:
         for sent in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(sent=sent):
+                self.fresh_base()
+                # short sleeps, not a read: a signal that lands just before a blocking call is not seen until the call returns
                 # a suite started in the background ignores Ctrl-C, and its children would inherit that
-                run = self.start("sys.stdin.read()", first="import signal; signal.signal(signal.SIGINT, signal.default_int_handler); "
+                run = self.start("import time\nwhile True: time.sleep(0.01)", first="import signal; signal.signal(signal.SIGINT, signal.default_int_handler); "
                                  "signal.signal(signal.SIGTERM, signal.SIG_DFL); import test_0hermetic")
                 self.ready(run)
                 run.send_signal(sent)
-                run.wait(timeout=60)
-                self.assertEqual(run.returncode, -sent)
+                self.assertEqual(self.ends(run), -sent)
                 self.assertEqual(self.left(), [])
 
     def test_a_module_that_only_builds_fixtures(self) -> None:

@@ -48,4 +48,5 @@ flowchart TD
 | the added line hiding the refusal from the status page | `scripts/fleet_disk.py` `leftovers` | fixed, verified |
 | no usable temporary folder on a full disk raising instead of refusing | `leftovers` | fixed, verified by simulation |
 | `ps` start times that drift on some Linux systems, as `check.py` also assumes | `gone` | deferred, not tested off macOS |
+| a test child hanging when a signal lands just before a blocking read | `tests/test_tidy.py` signal test, waits in short sleeps | fixed; 50 green runs under load |
 | a lone test file importing neither module | tests | deferred, inferred harmless to the disk |
