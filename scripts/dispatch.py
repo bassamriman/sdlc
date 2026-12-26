@@ -107,10 +107,23 @@ def merge(event_name: str, outputs: list) -> str:
     return "".join(t if t.endswith("\n") else t + "\n" for t in texts if t) + (json.dumps({"hookSpecificOutput": body}) + "\n" if body else "")
 
 
-def log(name: str, began: float) -> None:
+def clock() -> tuple[float, float]:
+    """(wall ms, CPU ms of this process and the programs it waited for)."""
     try:
         import hooktime
-        hooktime.log(name, (time.perf_counter() - began) * 1000)
+        return time.perf_counter() * 1000, hooktime.cpu_ms()
+    except Exception:  # telemetry must never turn a gate's answer into a crash
+        return 0.0, 0.0
+
+
+def spent(began: tuple[float, float]) -> list:
+    return [round(now - then, 1) for now, then in zip(clock(), began)]
+
+
+def log(event_name: str, seen: dict, began: float) -> None:
+    try:
+        import hooktime
+        hooktime.write_row(event_name, seen.get("tool", ""), seen.get("sid"), (time.perf_counter() - began) * 1000, seen.get("checks", {}))
     except Exception:  # telemetry must never turn a gate's answer into a crash
         pass
 
@@ -135,7 +148,8 @@ def log_decision(name: str, answer: tuple[int, str, str], event: dict) -> None:
         pass
 
 
-def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
+def dispatch(event_name: str, raw: str, seen: dict | None = None) -> tuple[int, str, str]:
+    """seen: filled with what the timing row says about this process."""
     try:
         event = json.loads(raw) if raw.strip() else {}  # an empty PreToolUse event has no tool and is refused below
         if not isinstance(event, dict):
@@ -145,15 +159,17 @@ def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
     if event_name == "PreToolUse" and not event.get("tool_name"):
         return 2, "", "sdlc: PreToolUse event names no tool; blocked\n"
     codes, outs, errs = [], [], []
-    for name, check in checks_for(event_name, str(event.get("tool_name", ""))):
-        began = time.perf_counter()
+    seen = {} if seen is None else seen
+    seen.update(tool=str(event.get("tool_name", "")), sid=event.get("session_id"), checks={})
+    for name, check in checks_for(event_name, seen["tool"]):
+        began = clock()
         code, out, err = run_one(name, check, raw)
         if code and event_name == "PreToolUse" and code != 2:
             code, err = 2, err or f"sdlc: {name} hook failed\n"
         codes.append(code)
         outs.append(out)
         errs.append(err)
-        log(name, began)
+        seen["checks"][name] = spent(began)
         if event_name == "PreToolUse":  # after the timing, so writing the row is not billed to the gate
             log_decision(name, (code, out, err), event)
     worst = 2 if 2 in codes else next((c for c in codes if c), 0)
@@ -162,10 +178,11 @@ def dispatch(event_name: str, raw: str) -> tuple[int, str, str]:
 
 def main(argv: list) -> int:
     began = time.perf_counter()
-    code, out, err = dispatch(argv[1] if len(argv) > 1 else "", sys.stdin.read() if not sys.stdin.isatty() else "")
+    event_name, seen = argv[1] if len(argv) > 1 else "", {}
+    code, out, err = dispatch(event_name, sys.stdin.read() if not sys.stdin.isatty() else "", seen)
     sys.stdout.write(out)
     sys.stderr.write(err)
-    log("dispatch", began)
+    log(event_name, seen, began)
     return code
 
 

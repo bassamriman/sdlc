@@ -38,19 +38,19 @@ class LatencyTests(unittest.TestCase):
     def test_in_process_times_are_not_compared_with_whole_process_times(self) -> None:
         rows = self.rows("1.0", "process", 90) + self.rows("1.1", "dispatch", 3) + self.rows("1.2", "dispatch", 4)
         timing = reflect.hook_latency(rows)["hooks"]["guard"]
-        self.assertEqual((timing["p95_ms"], timing["previous_p95_ms"]), (4, 3))
+        self.assertEqual((timing["p95_ms"], timing["count"]), (4, 5))
 
     def test_the_newest_version_measured_the_other_way_is_no_baseline(self) -> None:
         timing = reflect.hook_latency(self.rows("1.0", "process", 90) + self.rows("1.1", "dispatch", 3))["hooks"]["guard"]
-        self.assertEqual((timing["previous_p95_ms"], timing["regressed"]), (None, False))
+        self.assertEqual((timing["count"], timing["previous_cpu_ms"], timing["regressed"]), (5, None, False))
 
     def test_each_way_of_timing_says_which_it_is(self) -> None:
         data = tempfile.mkdtemp()
         (Path(data) / "telemetry.on").touch()
         with unittest.mock.patch.dict(os.environ, {"SDLC_DATA_DIR": data}):
             hooktime.timed("guard", lambda: 0)
-            hooktime.log("guard", 1.0)
-            self.assertEqual([r["how"] for r in reflect.read("hooks")], ["process", "dispatch"])
+            hooktime.write_row("PreToolUse", "Bash", None, 1.0, {"guard": [1.0, 1.0]})
+            self.assertEqual([s.how for r in reflect.read("hooks") for s in reflect.samples(r)], ["process", "dispatch", "event"])
 
 
 class ShaTests(unittest.TestCase):

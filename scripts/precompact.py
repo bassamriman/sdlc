@@ -7,8 +7,10 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
+import hooktime
 import state as st
 
 KEEP = ("Preserve verbatim: the active slice and its failing test name, the plan's remaining slices, decisions made and "
@@ -42,6 +44,7 @@ def fleet_rules(root: Path) -> str:
 
 
 def main() -> int:
+    began = time.perf_counter()
     event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     root = st.root(event.get("cwd"))
     try:
@@ -50,6 +53,7 @@ def main() -> int:
         rules = f"Fleet rules could not be read ({type(error).__name__}): read your BRIEF.md again."
     if rules or (root / ".sdlc" / "stack.json").exists():
         print("\n".join(filter(None, (KEEP, rules))))
+    hooktime.write_row("PreCompact", "", event.get("session_id"), (time.perf_counter() - began) * 1000, {})
     return 0
 
 

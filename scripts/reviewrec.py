@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 
 import events
+import hooktime
 import state as st
 
 
 def main() -> int:
+    began = time.perf_counter()
     event = json.load(sys.stdin) if not sys.stdin.isatty() else {}
     agent_type = str(event.get("agent_type", ""))
     if agent_type.rsplit(":", 1)[-1] == "reviewer":
         st.record_review(event.get("cwd"))
         # key names only, to learn what this event carries; written after the review and never able to undo it
         events.row("review-keys", event.get("cwd"), agent_type=agent_type[:events.REASON_MAX], keys=sorted(event))
+    hooktime.write_row("SubagentStop", "", event.get("session_id"), (time.perf_counter() - began) * 1000, {})
     return 0
 
 

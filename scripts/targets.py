@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
@@ -26,6 +25,14 @@ GH_COMMANDS = {"alias", "api", "attestation", "auth", "browse", "cache", "co", "
 ENVIRONMENT = re.compile(r"(?:^|[;&|\n]\s*)(?:export|declare|typeset|set\s+-a)\b|\bGIT_\w+=")  # what a later push in the line would inherit
 PIPED_TO_SHELL = re.compile(r"\|\s*(?:\S*/)?(?:ba|z|da)?sh\b(?!\s+[^-\s])|\bsource\s+/dev/stdin")
 SPEAKS = {"echo", "printf", "grep", "rg", "ag"}  # their words are text, not a command
+# built into every git for many years, so no alias can stand in for them: git ignores one with their name
+COMMON_BUILTINS = """add am apply archive blame branch bundle cat-file check-attr check-ignore checkout cherry cherry-pick clean clone
+    commit commit-tree config count-objects describe diff diff-files diff-index diff-tree fetch for-each-ref format-patch fsck gc grep
+    hash-object init log ls-files ls-remote ls-tree merge merge-base merge-file merge-tree mv name-rev notes prune pull range-diff
+    read-tree rebase reflog remote repack replace reset restore rev-list rev-parse revert rm shortlog show show-ref stash status
+    switch symbolic-ref tag update-index update-ref var verify-commit verify-tag version worktree write-tree"""
+BUILTINS = frozenset(COMMON_BUILTINS.split())
+LOOKUP_S = 10  # a lookup cut short raises, which refuses: no answer would read as "no such setting"
 
 
 class Call(NamedTuple):
@@ -74,7 +81,9 @@ def split_options(words: list) -> tuple:
 def read(folder: str, *args: str) -> str | None:
     if not os.path.isdir(folder):
         return None
-    got = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, check=False)
+    import subprocess
+
+    got = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, check=False, timeout=LOOKUP_S)
     return got.stdout.strip() if got.returncode == 0 else None
 
 
@@ -83,6 +92,8 @@ def pushes_as(subcommand: str, folder: str) -> bool:
     for _ in range(5):
         if subcommand == "push" or subcommand in PLUMBING[0]:
             return True
+        if subcommand in BUILTINS:
+            return False
         alias = read(folder, "config", "--get", f"alias.{subcommand}")
         if not alias:
             return False

@@ -8,24 +8,24 @@ import math
 import sys
 from collections import Counter
 from pathlib import Path
+from statistics import median
+from typing import NamedTuple
 
 import events
+import hooktime
 import record
 from mission import mission, who_of
 
 DAYS, TOP, REPEAT_SECONDS = 7, 15, 120  # the window is time, not records: 5,000 rows were two days of fleet traffic
-HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # p95 per hook; a version 20% slower than the one before is a regression
+HOOK_BUDGET_MS, REGRESSION = 50, 1.2  # wall p95 per hook; a commit 20% above the one before in median CPU time is a regression
+REGRESSION_MS, MIN_CALLS = 5, 5  # a smaller rise, or fewer timed calls on either side, is noise and not the code
 
 
 def read(log: str, days: float | None = None) -> list[dict]:
     """Rows of one log from the last `days` days (all of them when None, which is how feedback is read, an old open entry still counts)."""
-    try:
-        lines = (record.data_dir() / f"{log}.jsonl").read_text().splitlines()
-    except OSError:
-        return []
     since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)) if days is not None else None
     rows = []
-    for line in lines:
+    for line in lines_of(log, since):
         try:
             row = json.loads(line)
         except ValueError:
@@ -33,6 +33,18 @@ def read(log: str, days: float | None = None) -> list[dict]:
         if well_formed(row) and (since is None or dt.datetime.fromisoformat(row["ts"]) >= since):
             rows.append(row)
     return rows
+
+
+def lines_of(log: str, since: dt.datetime | None):
+    """One line at a time; the hooks log is in monthly files, and only the months since `since` are opened."""
+    if log == "hooks":
+        yield from hooktime.lines(record.data_dir(), since)
+        return
+    try:
+        with (record.data_dir() / f"{log}.jsonl").open(errors="replace") as handle:
+            yield from handle
+    except OSError:
+        return
 
 
 def only_fleet(rows: list[dict], fleet: str | None) -> list[dict]:
@@ -106,19 +118,56 @@ def p95(values: list[float]) -> float:
     return sorted(values)[math.ceil(0.95 * len(values)) - 1]
 
 
-def timing(rows: list[dict]) -> dict:
-    """One hook's latest plugin version against its budget and against the version before it, both timed the way the newest row was."""
-    rows = [r for r in rows if r.get("how") == rows[-1].get("how")]
-    versions = list(dict.fromkeys(str(r.get("v")) for r in rows))
-    current, previous = ([r["ms"] for r in rows if str(r.get("v")) == v] for v in (versions[-1], versions[-2] if len(versions) > 1 else None))
-    now, before = p95(current), p95(previous) if previous else None
-    return {"count": len(current), "p95_ms": now, "over_budget": now > HOOK_BUDGET_MS, "previous_p95_ms": before,
-            "regressed": before is not None and now > before * REGRESSION}
+class Sample(NamedTuple):
+    name: str  # a check, or "<event> <tool>" for a whole hook process
+    how: object  # the way it was timed: wall times measured differently are not compared
+    version: str  # the plugin's commit, or its version in a copy without one
+    ms: float
+    cpu: float | None
+
+
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float))
+
+
+def samples(row: dict) -> list[Sample]:
+    checks = row.get("checks")
+    if not isinstance(checks, dict):  # one row per check, written by earlier copies of the plugin
+        name, ms = row.get("hook"), row.get("ms")
+        version = str(row.get("sha") or row.get("v"))
+        return [Sample(name, row.get("how"), version, ms, None)] if isinstance(name, str) and is_number(ms) else []
+    event, version = row.get("event"), str(row.get("sha") or row.get("v"))
+    how = "dispatch" if event else "process"
+    found = [Sample(name, how, version, *times) for name, times in checks.items()
+             if isinstance(times, list) and len(times) == 2 and all(map(is_number, times))]
+    if event and is_number(row.get("ms")) and is_number(row.get("cpu")):
+        found.append(Sample(f"{event} {row.get('tool') or ''}".strip(), "event", version, row["ms"], row["cpu"]))
+    return found
+
+
+def timing(found: list[Sample]) -> dict:
+    """One hook at its latest commit: wall time against the budget, and median CPU against the commit before that has it."""
+    found = [s for s in found if s.how == found[-1].how]  # a whole process and one check inside it cost differently
+    versions = list(dict.fromkeys(s.version for s in found))
+    current = [s for s in found if s.version == versions[-1]]
+    cpu_at = lambda version: [s.cpu for s in found if s.version == version and s.cpu is not None]
+    earlier = [version for version in reversed(versions[:-1]) if cpu_at(version)]
+    previous = next((v for v in earlier if len(cpu_at(v)) >= MIN_CALLS), earlier[0] if earlier else None)  # a commit hardly run is no baseline
+    cpu, before = cpu_at(versions[-1]), cpu_at(previous)
+    now, then = median(cpu) if cpu else None, median(before) if before else None
+    enough = min(len(cpu), len(before)) >= MIN_CALLS
+    wall = p95([s.ms for s in current])
+    return {"count": len(current), "p95_ms": wall, "max_ms": max(s.ms for s in current), "over_budget": wall > HOOK_BUDGET_MS,
+            "cpu_ms": now, "previous_cpu_ms": then, "regressed": enough and now is not None and then is not None and now > then * REGRESSION and now - then >= REGRESSION_MS,
+            "commit": versions[-1], "previous_commit": previous}
 
 
 def hook_latency(rows: tuple | list) -> dict:
-    timed = [r for r in rows if r["kind"] == "hook" and isinstance(r.get("hook"), str) and isinstance(r.get("ms"), (int, float))]
-    return {"budget_ms": HOOK_BUDGET_MS, "hooks": {name: timing([r for r in timed if r["hook"] == name]) for name in sorted({r["hook"] for r in timed})}}
+    by_name: dict = {}
+    for row in sorted((r for r in rows if r["kind"] == "hook"), key=lambda r: r.get("ts", "")):
+        for sample in samples(row):
+            by_name.setdefault(sample.name, []).append(sample)
+    return {"budget_ms": HOOK_BUDGET_MS, "hooks": {name: timing(by_name[name]) for name in sorted(by_name)}}
 
 
 def feedback_view(feedback: list[dict], show_all: bool) -> list[dict]:

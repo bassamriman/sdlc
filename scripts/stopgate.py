@@ -7,13 +7,11 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
+import time
 from pathlib import Path
 
-import bus
-import fleet
-import fleet_state
+import hooktime
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
@@ -27,13 +25,25 @@ def clone(workspace: Path) -> Path:
     return next((p for p in sorted(workspace.iterdir()) if (p / ".git").exists()), workspace)
 
 
+def load(name: str):
+    """A module this hook needs to decide; whatever stops it loading is an ImportError, which is never silent."""
+    try:
+        return __import__(name)
+    except Exception as error:
+        raise ImportError(f"{name} could not load: {error}") from error
+
+
 def head(repo: Path) -> str:
+    import subprocess
+
     return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
 
 
 def should_continue(repo: Path) -> bool:
     """In progress, with a plan, and a commit landed since the last nudge (or no nudge yet)."""
-    if not (repo / ".sdlc" / "plan.md").exists() or not fleet_state.saved_status(repo).startswith("in-progress"):
+    if not (repo / ".sdlc" / "plan.md").exists():
+        return False
+    if not load("fleet_state").saved_status(repo).startswith("in-progress"):
         return False
     marker = repo / ".sdlc" / "nudged-at"
     now = head(repo)
@@ -45,13 +55,19 @@ def should_continue(repo: Path) -> bool:
 
 def paused() -> bool:
     root = os.environ.get("SDLC_FLEET_ROOT")
-    return bool(root) and os.environ.get("SDLC_AGENT_NAME") in fleet.held(Path(root))
+    if not root:
+        return False
+    return os.environ.get("SDLC_AGENT_NAME") in load("fleet_core").held(Path(root))
 
 
 def outside_the_plan() -> bool:
     """The orchestrator, a paused agent and a standing agent have no plan to be nudged along."""
     name, root = os.environ.get("SDLC_AGENT_NAME"), os.environ.get("SDLC_FLEET_ROOT")
-    return name == "orchestrator" or paused() or bool(root and name and bus.standing(Path(root), name))
+    if name == "orchestrator" or paused():
+        return True
+    if not (root and name):
+        return False
+    return load("bus").standing(Path(root), name)
 
 
 def block(reason: str) -> int:
@@ -59,12 +75,13 @@ def block(reason: str) -> int:
     return 0
 
 
-def main() -> int:
+def main(seen: dict) -> int:
     if not sys.stdin.isatty():
-        json.load(sys.stdin)
-    unread = bus.unread_lines()
-    if unread:
-        return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
+        event = json.load(sys.stdin)
+        seen["sid"] = event.get("session_id") if isinstance(event, dict) else None
+    if os.environ.get("SDLC_FLEET_ROOT"):  # without it there is no bus to read
+        if unread := load("bus").unread_lines():
+            return block("\n".join(["sdlc fleet: unread messages; act on them before you end your turn."] + unread))
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
     if not workspace or outside_the_plan():
         return 0
@@ -74,7 +91,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    began, seen, code = time.perf_counter(), {}, 0
     try:
-        sys.exit(main())
+        code = main(seen)
+    except ImportError:  # what decides whether the turn may end could not load: never silent
+        raise
     except Exception:  # a broken stop hook must never trap a session
-        sys.exit(0)
+        code = 0
+    hooktime.write_row("Stop", "", seen.get("sid"), (time.perf_counter() - began) * 1000, {})
+    sys.exit(code)
