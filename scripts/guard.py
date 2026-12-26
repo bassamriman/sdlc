@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import allow
+import commitscope
 import gates
 import isolate
 import notify
@@ -126,6 +127,17 @@ def bypass(how: str) -> str:
     return "" if any(os.environ.get(name) for name in FLEET_SESSION) else how
 
 
+def tree_problems(command: str, cwd: str | None) -> list[str]:
+    """Each commit of the line is judged by the repository it goes to: green there, and of everything that was checked."""
+    if "--dry-run" in command:
+        return [] if gate_open(cwd) else [STALE_TREE]
+    found = []
+    for folder, commit in commitscope.judged(command, cwd):
+        part = commitscope.partial(folder, commit) if gate_open(str(folder)) else STALE_TREE
+        found += [part] if part and part not in found else []
+    return found
+
+
 def commit_problems(command: str, cwd: str | None) -> list[str]:
     """Every reason to refuse this commit, in the order in which to fix them: the check runs over what the others add."""
     if not COMMIT.search(command) or gates.current()["commit"] == "off":
@@ -134,7 +146,7 @@ def commit_problems(command: str, cwd: str | None) -> list[str]:
     found = [f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}"] if missing else []
     found += [NO_DIAGRAM] if diagram_missing(cwd) else []
     try:
-        found += [] if gate_open(cwd) else [STALE_TREE]
+        found += tree_problems(command, cwd)
     except Exception as exc:  # fail closed: an unreadable repo must not let a commit through
         found.append(f"sdlc: commit gate could not run ({exc}); fix the repo{bypass(' or set SDLC_GATE=off')}")
     return found

@@ -1,0 +1,231 @@
+"""Which repository each `git commit` on a line goes to, and what it would record, so a commit of only a part of the checked
+files is told apart from a commit of all of them. The repository's own index is only read: staging is replayed on a copy.
+Python 3.9+."""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import NamedTuple
+
+import shellread
+import state as st
+from fleetenv import shell_strings, words_of
+
+VALUE_LETTERS = "mFCct"
+VALUE_OPTIONS = frozenset({"--message", "--file", "--reuse-message", "--reedit-message", "--author", "--date", "--fixup", "--squash",
+                           "--trailer", "--template", "--cleanup"})
+UNTOLD_OPTIONS = frozenset({"--patch", "--interactive", "--pathspec-from-file"})  # the line does not say what goes in
+ADD_FLAGS = frozenset({"-A", "-u", "-f", "-N", "-v", "--all", "--update", "--force", "--intent-to-add", "--verbose", "--renormalize", "--"})
+STAGES = frozenset({"rm", "mv", "reset", "restore", "checkout", "switch", "apply", "stash", "merge", "rebase", "cherry-pick", "read-tree", "update-index"})
+SHOWN = 3
+STAGE_FIRST = "sdlc: what this commit would hold cannot be told from the line ({}). Stage in its own command first, then commit."
+NO_TREE = ("sdlc: the check recorded no tree a commit could hold: a file git is told to overlook (assume-unchanged, skip-worktree) "
+           "counts as changed, and so does a nested repository with changes of its own. Undo that, run /sdlc:check, then commit.")
+PART = """sdlc: this commit takes only a part of the checked files, a tree nobody tested. Left out: {}. Any one of:
+  add them: git add <file>, or git add -A for all
+  ignore them: .gitignore or .git/info/exclude
+  move them away: to the job's temporary folder (a change to a tracked file: git stash push -u)
+Then /sdlc:check if the files changed, and commit."""
+
+
+class Untold(Exception):
+    """The line does not say what the commit would hold."""
+
+
+class Commit(NamedTuple):
+    folder: Path  # where git runs
+    staged: tuple[tuple[str, ...], ...] = ()  # the arguments of each `git add` before it, in that folder
+    everything: bool = False  # -a
+    include: bool = False  # -i
+    paths: tuple[str, ...] = ()
+    untold: str = ""  # why the line does not say what goes in
+
+
+def git_call(words: list[str]) -> tuple[str, list[str], str] | None:
+    """(verb, arguments, the -C folder) when these words run git."""
+    start = next((i for i, w in enumerate(words) if os.path.basename(w) == "git"), None)
+    if start is None:
+        return None
+    rest, folder = words[start + 1:], ""
+    while rest and rest[0].startswith("-"):
+        folder = os.path.join(folder, os.path.expanduser(rest[1])) if rest[0] == "-C" and len(rest) > 1 else folder
+        rest = rest[2 if rest[0] in ("-C", "-c", "--git-dir", "--work-tree") else 1:]
+    return (rest[0], rest[1:], folder) if rest else None
+
+
+def cluster(word: str) -> tuple[str, bool]:
+    """(the flags of one `-xyz` word, whether its value is the next word)."""
+    for at, letter in enumerate(word[1:], 1):
+        if letter in VALUE_LETTERS:
+            return word[1:at], not word[at + 1:]
+    return word[1:], False
+
+
+def option(word: str, commit: Commit) -> tuple[Commit, bool]:
+    """The commit with this option read, and whether the next word is its value."""
+    name = word.split("=", 1)[0]
+    flags, valued = ("", word in VALUE_OPTIONS) if word.startswith("--") else cluster(word)
+    if name in UNTOLD_OPTIONS or "p" in flags:
+        commit = commit._replace(untold=f"`git commit {word}` chooses what goes in as it runs")
+    everything = commit.everything or "a" in flags or name == "--all"
+    include = commit.include or "i" in flags or name == "--include"
+    return commit._replace(everything=everything, include=include), valued
+
+
+def read_commit(args: list[str], commit: Commit) -> Commit:
+    rest, paths = list(args), []
+    while rest:
+        word = rest.pop(0)
+        if word == "--":
+            paths, rest = paths + rest, []
+        elif word.startswith("-") and len(word) > 1:
+            commit, valued = option(word, commit)
+            rest = rest[1:] if valued else rest
+        else:
+            paths.append(word)
+    return commit._replace(paths=tuple(paths))
+
+
+def unstageable(verb: str, args: list[str]) -> str:
+    """Why this command before a commit hides what goes in; "" when it does not."""
+    if verb == "add" and any(a.startswith("-") and a not in ADD_FLAGS for a in args):
+        return "`git add` here chooses what goes in as it runs"
+    new_branch = verb in ("checkout", "switch") and args[:1] in (["-b"], ["-c"]) and len(args) == 2  # the index stays
+    return f"`git {verb}` comes before the commit on the same line" if verb in STAGES and not new_branch else ""
+
+
+class Line:
+    """The line read command by command: the folder it is in, and what was staged where."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.folder, self.staged, self.untold, self.commits = cwd, {}, {}, []
+
+    def read(self, words: list[str]) -> None:
+        if words[:1] == ["cd"] and len(words) == 2 and "$" not in words[1]:
+            self.folder = self.folder / os.path.expanduser(words[1])
+        elif call := git_call(words):
+            self.git(*call)
+
+    def git(self, verb: str, args: list[str], inner: str) -> None:
+        folder = self.folder if "$" in inner else self.folder / inner
+        if verb == "commit":
+            before = Commit(folder, tuple(self.staged.get(folder, ())), untold=self.untold.get(folder, ""))
+            self.commits.append(read_commit(args, before))
+        elif why := unstageable(verb, args):
+            self.untold[folder] = why
+        elif verb == "add":
+            self.staged.setdefault(folder, []).append(tuple(args))
+
+
+def commits(command: str, cwd: Path) -> list[Commit]:
+    """Every commit the line shows as a command of its own."""
+    text, _ = shellread.without_heredocs(command)
+    line = Line(cwd)
+    for segment, _shown in shellread.segments(text):
+        line.read(words_of(segment))
+    return line.commits
+
+
+def hidden(command: str) -> bool:
+    """A commit may run inside a substitution or another shell, where no folder is read."""
+    text, _ = shellread.without_heredocs(command)
+    handed = [inner for segment, shown in shellread.segments(text) for inner in shell_strings(segment, shown)]
+    return any("commit" in inner for inner in handed + shellread.substitutions(text))
+
+
+def common_dir(folder: Path) -> str | None:
+    """The git folder the repository at `folder` shares with its worktrees; None when there is none to ask."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=folder, capture_output=True, text=True, check=False,
+                             timeout=st.TREE_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return os.path.realpath(folder / out.stdout.strip()) if out.returncode == 0 else None
+
+
+def goes_to(commit: Commit, cwd: Path) -> Path:
+    """The folder whose record judges this commit: its own repository's, and the session's for a worktree that has none."""
+    theirs, mine = common_dir(commit.folder), common_dir(cwd)
+    if theirs is None or theirs == mine and not (st.root(str(commit.folder)) / ".sdlc").exists():
+        return cwd
+    return commit.folder
+
+
+def judged(command: str, cwd: str | None) -> list[tuple[Path, Commit]]:
+    """(folder that judges, commit) for every commit of the line; the session's own too when the line does not show them all."""
+    here = Path(cwd or ".")
+    found = [(goes_to(c, here), c) for c in commits(command, here)]
+    return found if found and not hidden(command) else [*found, (here, Commit(here))]
+
+
+class Replay:
+    """git over a copy of the index and an object folder of its own."""
+
+    def __init__(self, folder: Path, scratch: str) -> None:
+        root = st.root(str(folder))
+        self.index, objects = (root / st.git(root, "rev-parse", "--git-path", name).strip() for name in ("index", "objects"))
+        self.folder, self.scratch = folder, scratch
+        self.env = {**os.environ, "GIT_OBJECT_DIRECTORY": f"{scratch}/objects", "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+        os.mkdir(self.env["GIT_OBJECT_DIRECTORY"])
+        self.fresh("index")
+
+    def fresh(self, name: str) -> None:
+        self.env["GIT_INDEX_FILE"] = f"{self.scratch}/{name}"
+        if self.index.exists():
+            shutil.copy2(self.index, self.env["GIT_INDEX_FILE"])  # its time too, or git would trust a stale entry
+
+    def git(self, *args: str) -> str:
+        out = subprocess.run(["git", *args], cwd=self.folder, env=self.env, capture_output=True, text=True, check=False, timeout=st.TREE_S)
+        if out.returncode:
+            raise Untold(f"`git {args[0]}` could not be replayed: {out.stderr.strip()[:200]}")
+        return out.stdout.strip()
+
+    def tree_of(self, commit: Commit) -> str:
+        """The id of the tree the commit would record."""
+        for args in commit.staged:
+            self.git("add", *args)
+        if commit.everything:
+            self.git("add", "-u")
+        if commit.paths:
+            if not commit.include:  # only these paths, over what HEAD holds
+                self.git("read-tree", "HEAD")
+            self.git("add", "--", *commit.paths)
+        return self.git("write-tree")
+
+    def left_out(self, tree: str) -> list[str]:
+        """The files of a commit of everything that `tree` does not hold as they are, sdlc's own aside."""
+        self.fresh("all")
+        self.git("add", "-A")
+        names = self.git("diff-tree", "-r", "--name-only", "--no-renames", "-z", tree, self.git("write-tree")).split("\0")
+        return [n for n in names if n and ".sdlc" not in Path(n).parts]
+
+
+def missing(commit: Commit, checked: str) -> list[str]:
+    """The checked files this commit leaves out; none when it records them all, or records nothing new."""
+    with tempfile.TemporaryDirectory(prefix="sdlc-part-") as scratch:
+        replay = Replay(commit.folder, scratch)
+        tree = replay.tree_of(commit)
+        if tree == checked or tree == st.git(st.root(str(commit.folder)), "rev-parse", "--verify", "-q", "HEAD^{tree}").strip():
+            return []
+        return replay.left_out(tree)
+
+
+def partial(folder: Path, commit: Commit) -> str | None:
+    """Why this commit is not of everything the check of `folder` saw; None when it is, or where no check is recorded."""
+    root = st.root(str(folder))
+    state = st.load(str(root)) if (root / ".sdlc").exists() else {}
+    if "checked_hash" not in state:
+        return None
+    if commit.untold:
+        return STAGE_FIRST.format(commit.untold)
+    if not state.get("checked_commit_tree"):
+        return NO_TREE
+    try:
+        names = missing(commit, state["checked_commit_tree"])
+    except Untold as why:
+        return STAGE_FIRST.format(why)
+    more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""
+    return PART.format(", ".join(names[:SHOWN]) + more) if names else None

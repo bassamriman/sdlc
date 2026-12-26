@@ -57,3 +57,59 @@ The hooks and this check are not a sandbox.
 ## Later
 
 `bus.identity()` and the record of who asked and who answered still read the variables; they move to `caller.who()`.
+
+## The hooks
+
+The hook runs inside the session, so its own variables are right; the commands it judges are not.
+
+```mermaid
+flowchart TD
+  line[a command line in a fleet session] --> set{sets or unsets an SDLC_ variable?}
+  set -->|yes| refused
+  set -->|no| drop{clears or replaces a fleet variable for git, gh, claude or a plugin script?}
+  drop -->|yes| refused
+  drop -->|no| passes[judged as before]
+```
+
+The fleet's variables are `SDLC_*`, `CLAUDECODE` and `CLAUDE_CODE_SESSION_ID`. Forms: `env -i`, `env -`, `env -u`,
+`env --unset=`, `exec -c`, `sudo` without `-E`, assignments before a command, `unset`, `export -n`, `declare +x`, `read`,
+`for`, `printf -v`, and interpreter code that removes one and starts git, gh, claude or a plugin script. A name the line
+does not spell out counts as one of them. Reading them passes, and so does a test run without them.
+
+- **Records.** `orchestrator/decisions.json`, `decisions.lock` and `decisions.tell.lock` of the fleet root are written by
+  `fleet.py ask` and `answer` only, in every session, the orchestrator's too.
+- **Shared stash.** Allowed: `push` (also bare, or options only), `save` (the older push), `store`, `create`, `list`,
+  `show`, and `apply` by full object id. Everything else is refused, a word the line does not spell out included, and so is
+  deleting or expiring `refs/stash`.
+
+## A commit of everything that was checked
+
+```mermaid
+sequenceDiagram
+  participant G as guard
+  participant T as copy of the index
+  G->>G: the repository this commit goes to is green
+  G->>T: replay the line's git add, -a, paths
+  T-->>G: tree the commit would record
+  G->>G: checked_commit_tree, or HEAD's tree? else name what is left out
+```
+
+Each commit on a line is judged by the repository it goes to (`git -C`, `cd`). A repository that was never initialised has
+no gate, so a throwaway repository commits freely; a worktree of the session's own repository without `.sdlc` is judged by
+the session's record. When a commit may hide in another shell or a substitution, the session's folder is judged too.
+Files under `.sdlc` are never counted as left out. A file that appears after the check changes the tree, so the gate asks
+for a new check as before.
+
+Staging keeps the check green, and a commit of what was staged passes when that is every checked file: a checked file left
+out, a design record too, is what this gate is for.
+
+A line that stages by other means before committing (`git mv`, `reset`, `add -p`, ...) does not say what goes in: stage in
+its own command first. Where the check recorded no commit tree (a file git is told to overlook, a nested repository with
+changes of its own), nothing is committed until that is undone. An untracked file that git does not ignore is part of
+what was checked, so it is committed with the rest, ignored, or removed before the check.
+
+## Newly refused
+
+- any of the forms above that ran before;
+- `git stash` forms outside the list;
+- a commit of some of the checked files.

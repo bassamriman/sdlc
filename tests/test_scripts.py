@@ -80,7 +80,7 @@ class GateTests(Repo):
         self.assertEqual(self.commit_gate(), 2)
         self.assertEqual(run("check.py", cwd=self.dir).returncode, 0)
         self.assertEqual(self.commit_gate(), 0)
-        subprocess.run(["git", "add", "new.py"], cwd=self.dir, check=True)
+        subprocess.run(["git", "add", "new.py", "docs"], cwd=self.dir, check=True)
         self.assertEqual(self.commit_gate(), 0, "git add must not invalidate the green tree")
         (self.dir / "new.py").write_text("x = 2\n")
         self.assertEqual(self.commit_gate(), 2)
