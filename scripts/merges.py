@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -126,7 +127,7 @@ def write_row(source: Source, kind: str, row: dict) -> None:
 
 
 def remember(book: dict, row: dict) -> None:
-    book["seen"][key_of(row["url"])] = {part: row.get(part) for part in ("url", "number", "merged_at", "agent", "merge_commit")}
+    book["seen"][key_of(row["url"])] = {part: row[part] for part in ("url", "number", "merged_at", "agent")}
 
 
 def merged_row(source: Source, pr: dict) -> dict:
@@ -168,15 +169,14 @@ def git_row(source: Source, slug: str, entry: str) -> dict | None:
             "agent": source.agents.get(found.group(2)), "revert": title.startswith("Revert "), "source": "git"}
 
 
-def known_merge(url: str, number: int, sha: str, merged_at: str, opened_at: str | None = None, *, additions: int | None = None,
-                deletions: int | None = None) -> followups.Merge:
-    return followups.Merge(number, sha, url, moment(merged_at), moment(opened_at or merged_at), additions, deletions)
+def known_merge(pr: dict) -> followups.Merge:
+    return followups.Merge(pr["number"], (pr.get("mergeCommit") or {}).get("oid") or "", pr["url"], moment(pr["mergedAt"]),
+                           moment(pr.get("createdAt") or pr["mergedAt"]), pr.get("additions"), pr.get("deletions"))
 
 
 def listed_merges(answer: list) -> dict:
     """What gh listed as merged into the base, by number."""
-    return {pr["number"]: known_merge(pr["url"], pr["number"], (pr.get("mergeCommit") or {}).get("oid") or "", pr["mergedAt"],
-                                      pr.get("createdAt"), additions=pr.get("additions"), deletions=pr.get("deletions"))
+    return {pr["number"]: known_merge(pr)
             for pr in answer if pr["state"] == "MERGED" and key_of(pr["url"])}
 
 
@@ -185,20 +185,30 @@ def is_history(source: Source, merge: followups.Merge, before: frozenset) -> boo
     return key_of(merge.url) in before or (source.history_before is not None and merge.merged_at < source.history_before)
 
 
-def read_followups(book: dict, source: Source, todo: dict, known: dict, before: frozenset = frozenset()) -> None:
-    """One followup row per merge, once. A commit that is missing is fetched first; a failed fetch leaves it for later.
-    `before`: the keys the ledger held when this sweep began."""
-    unread = [m for m in sorted(todo.values(), key=lambda m: m.merged_at, reverse=True)
+class Reading(NamedTuple):
+    """One sweep's reading of followups, shared by its repositories."""
+    until: float
+    save: Callable[[], None]
+
+
+def read_followups(book: dict, source: Source, known: dict, before: frozenset, reading: Reading) -> None:
+    """One followup row per merge, once, newest first. A commit that is missing is fetched first; a failed fetch leaves
+    its merge for later. `before`: the keys the ledger held when this visit began."""
+    unread = [m for m in sorted(known.values(), key=lambda m: m.merged_at, reverse=True)
               if (entry := book["seen"].get(key_of(m.url))) is not None and not entry.get("read")]
-    if any(not followups.has_commit(source.repo, m.sha) for m in unread) and not fetched(source):
-        unread = [m for m in unread if followups.has_commit(source.repo, m.sha)]
-    until = time.monotonic() + READ_SECONDS
+    if not unread or time.monotonic() > reading.until:
+        return
+    here = followups.present(source.repo, [m.sha for m in unread])
+    if len(here) < len(unread) and not fetched(source):
+        unread = [m for m in unread if m.sha in here]
+    reading.save()  # the rows of the merges themselves are already written
     for merge in unread:
-        if time.monotonic() > until:
+        if time.monotonic() > reading.until:
             return
         row = followups.reading(source.repo, merge, known)
         write_row(source, "followup", {**row, "history": is_history(source, merge, before)})
         book["seen"][key_of(merge.url)]["read"] = True
+        reading.save()
 
 
 def from_git(book: dict, source: Source, span: str) -> None:
@@ -207,21 +217,16 @@ def from_git(book: dict, source: Source, span: str) -> None:
     log = git(source.repo, "log", "--first-parent", "--reverse", "--format=%H%x1f%cI%x1f%s%x1f%b%x1e", span)
     if not slug or not log:
         return
-    new = []
     for entry in filter(None, (e.strip() for e in log.split("\x1e"))):
         row = git_row(source, slug.group(1), entry)
         if row and key_of(row["url"]) not in book["seen"]:
             write_row(source, "merge", row)
             remember(book, row)
-            new.append(key_of(row["url"]))
-    mine = f"{slug.group(1).lower()}#"
-    seen = {key: entry for key, entry in book["seen"].items() if key.startswith(mine) and entry.get("merged_at")}
-    known = {e["number"]: known_merge(e["url"], e["number"], e.get("merge_commit") or "", e["merged_at"]) for e in seen.values()}
-    read_followups(book, source, {n: m for n, m in known.items() if key_of(m.url) in new}, known)
 
 
-def visit(book: dict, source: Source) -> None:
-    """The noted tip moves only after gh answered, so a failure is asked about again at the next step."""
+def visit(book: dict, source: Source, reading: Reading) -> None:
+    """The noted tip moves only after gh answered, so a failure is asked about again at the next step. Rows read from git
+    alone get no followup: without GitHub's opening time and counts a reading could pass as complete."""
     noted, tip = book["tips"].get(source.key), tip_of(source)
     if not tip or (tip == noted and source.key in book["named"]):
         return
@@ -232,8 +237,7 @@ def visit(book: dict, source: Source) -> None:
         before = frozenset(key for key, entry in book["seen"].items() if entry.get("merged_at"))
         for pr in answer:
             note(book, first_look, pr)
-        known = listed_merges(answer)
-        read_followups(book, first_look, known, known, before)
+        read_followups(book, first_look, listed_merges(answer), before, reading)
         book["tips"][source.key] = tip
         book["named"][source.key] = True
     elif noted and tip != noted and fetched(source):
@@ -252,9 +256,10 @@ def sweep(root: Path, done: list[str]) -> None:
         except BlockingIOError:
             return
         book = read_ledger(root)
+        reading = Reading(time.monotonic() + READ_SECONDS, lambda: _store(ledger(root), book))
         for source in sources(root):
             try:
-                visit(book, source)
+                visit(book, source, reading)
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError):  # one bad answer must not cost the other repositories theirs
                 continue
             finally:

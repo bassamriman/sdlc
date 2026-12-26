@@ -140,26 +140,39 @@ merge, and at most 0.6 s per merge on a loaded machine.
 | lines moved and edited, or moved by an earlier merge (a split), are blamed on the mover | blame | deferred: rates above include it |
 
 ## The figure: `mission.followed_by_a_fix`
+For a window of N days it judges the merges aged 14 to 14+N days, and compares with those aged 14+N to 14+2N; `from` and
+`to` name the dates. Every judged merge had its full 14 days. A share over "14 days old or already repaired" was rejected:
+in a window shorter than 14 days it can only be 1 or nothing. Younger merges stand apart as `too_young`, with how many
+are repaired already. A repair after day 14 counts in neither period.
+
 ```mermaid
 flowchart TD
-  P[merges of the period] --> H{repaired by a later merge within 14 days?}
+  P[judged merges] --> H{repaired by a later merge within 14 days?}
   H -- yes --> C[count]
-  H -- no --> R{was the merge itself read?}
+  H -- no --> R{the merge, and every merge of its repository in its 14 days, read?}
   R -- no --> U[unknown, shown]
-  R -- yes --> A{14 days old?}
-  A -- no --> Y[too young, shown]
-  A -- yes --> G[counted as not repaired]
+  R -- yes --> G[counted as not repaired]
 ```
 `share` is count over count plus not repaired. Two answers stand side by side and are never added: `declared` (the
 `Repairs:` lines, with its cover, unreadable names and "none declared, lines say otherwise") and `estimate by rule B`.
-`previous` is the period of the same length before; for `declared` only when both periods carry the line in 4 of 5 merges.
+`previous` for `declared` is shown only when both periods carry the line in 4 of 5 merges.
 
 History: merges the ledger already knew, or merged before the first sweep, are read once and marked (`read_as_history`),
-newest first, at most `READ_SECONDS` per sweep, the rest when the base next moves. No GitHub call is added.
+newest first, `READ_SECONDS` per sweep over all repositories, the rest when the base next moves. No GitHub call is added.
+Rows built from git alone (gh not answering) get their followup when gh answers: without GitHub's opening time and counts
+a reading could pass as complete.
+
+One deadline (`BUDGET_SECONDS`) covers everything read about one merge, and the ledger is stored after each row.
 
 | Pitfall | Where | State |
 |---|---|---|
-| a young merge counted as good | `mission.figure` | fixed: too young, tested |
+| a young merge counted as good, or a short window that can only say 1 | `mission.followed_by_a_fix` | fixed: only merges with their 14 days, tested |
+| a repair that could not be read leaves the repaired merge looking clean | `mission.clouded` | fixed: unknown, tested |
 | 0 shown as the declared share before anybody declared | `mission.declared_figure` | fixed: no share without a single line |
+| a huge number in a `Repairs:` line stops every later sweep | `followups.NAMED` | fixed: unreadable, tested |
+| an added line elsewhere made a reformat look rewritten | `followups.hunks` | fixed, tested |
+| one `blame -L` per line passes the system's argument limit | `followups.ranges` | fixed: one per run of lines |
+| a second epic's failed reading erases the first's | `mission.read_twice` | fixed, tested |
 | telemetry rows are never rewritten, so a repair cannot be noted on the repaired row | rows | the figure derives it from the later row |
+| a reading that timed out once stays unknown | `merges.read_followups` | deferred: retrying needs a cap of its own |
 | two repositories of one epic are summed into one figure | `mission.followed_by_a_fix` | deferred: the other merge measures are summed too |

@@ -168,7 +168,7 @@ def main() -> int:
         print(json.dumps({"insufficient_data": True, "hint": "python3 record.py on, then use the plugin for a while; or widen --days"}))
         return 0
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days)  # a merge is dated by merged_at, not by when its row was written
-    before = only_fleet(read("usage", 2 * days), fleet)  # followed_by_a_fix compares with the period before
+    before = only_fleet(read("usage", 2 * days + 14), fleet)  # followed_by_a_fix judges two periods that ended 14 days ago
     print(json.dumps({"days": days, **summary(rows, feedback, hooks, show_all="--all" in sys.argv[1:], since=since, merge_rows=before)}, indent=2))
     return 0
 

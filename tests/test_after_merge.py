@@ -29,6 +29,10 @@ def ago(days: float) -> dt.datetime:
     return NOW - dt.timedelta(days=days)
 
 
+def soon(seconds: int) -> str:
+    return (NOW + dt.timedelta(seconds=600 + seconds)).isoformat()
+
+
 def url(number: int) -> str:
     return f"https://github.com/{SLUG}/pull/{number}"
 
@@ -72,7 +76,8 @@ class Repo:
         return made
 
     def read(self, number: int) -> dict:
-        return followups.reading(self.folder, self.merges[number], self.merges)
+        with unittest.mock.patch.object(followups, "BUDGET_SECONDS", 60):
+            return followups.reading(self.folder, self.merges[number], self.merges)
 
 
 class Built(unittest.TestCase):
@@ -116,6 +121,10 @@ class DeclaredTests(Built):
 
     def test_a_merge_that_landed_after_this_one_was_opened_is_unreadable(self) -> None:
         self.assertEqual(self.declared("Repairs: 2", opened=8.5), ([], ["2"]))
+
+    def test_a_huge_number_is_unreadable_and_a_long_line_is_cut(self) -> None:
+        self.assertEqual(self.declared("Repairs: " + "9" * 5000)[0], [])
+        self.assertEqual(len(self.declared("Repairs: " + "word " * 500)[1]), 20)
 
     def test_hours_are_from_the_repaired_merge_to_the_repair(self) -> None:
         repo = self.repo()
@@ -164,6 +173,11 @@ def history(folder: Path) -> dict:
     repo.pr(8, [{"scripts/own.py": block("own", "60")}, {"scripts/own.py": block("own", "61")}], 2)
     repo.pr(9, {"scripts/next.py": block("later", "51") + block("other", "70"), "scripts/old.py": block("ancient", "91")}, 1, squash=True)
     repo.pr(10, {"tests/test_app.py": block("check", "2"), "docs/design/a.md": block("note", "2")}, 0.5)
+    repo.pr(11, {"scripts/small.py": "import collections\n# a comment to change\nx = 1\n", "scripts/fmt.py": "def joined(a, b):\n    return combine(a, b)\n",
+                 "scripts/first.py": "keep_this_line = 1\n"}, 0.4)
+    repo.pr(12, {"scripts/small.py": "import itertools\n# another comment here\nx = 2\n"}, 0.3)
+    repo.pr(13, {"scripts/first.py": "keep_this_line = 1\nadded_after_it = 2\n",
+                 "scripts/fmt.py": "def joined(a, b):\n    return combine(\n        a,\n        b,\n    )\n"}, 0.2)
     return repo.merges
 
 
@@ -197,6 +211,23 @@ class LinesTests(unittest.TestCase):
     def test_a_squash_merge_is_read_and_lines_older_than_fourteen_days_are_not(self) -> None:
         self.assertEqual(self.found(9), [(2, 6)])
 
+    def test_imports_comments_and_short_lines_are_not_counted(self) -> None:
+        self.assertEqual(self.found(12), [])
+
+    def test_an_added_line_elsewhere_does_not_make_a_reformat_look_rewritten(self) -> None:
+        self.assertEqual(self.found(13), [])
+
+    def test_a_merge_whose_counts_are_all_here_is_read(self) -> None:
+        stat = subprocess.run(["git", "-C", str(self.folder), "diff", "--numstat", f"{self.merges[9].sha}^1", self.merges[9].sha],
+                              check=True, capture_output=True, text=True).stdout.split("\n")
+        added, removed = (sum(int(line.split()[i]) for line in stat if line) for i in (0, 1))
+        self.assertIsNotNone(self.candidates(9, additions=added, deletions=removed))
+        self.assertIsNotNone(self.candidates(3, additions=999, deletions=999))
+
+    def test_git_not_answering_leaves_the_merge_unknown(self) -> None:
+        found = followups.reading(self.folder, self.merges[3]._replace(sha="0" * 40), self.merges)
+        self.assertEqual((found["repairs"], found["candidates"], "unknown" in found), (None, None, True))
+
     def test_tests_and_prose_are_not_code(self) -> None:
         self.assertEqual(self.found(10), [])
 
@@ -212,7 +243,8 @@ class LinesTests(unittest.TestCase):
     def test_a_shallow_clone_is_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(["git", "clone", "-q", "--depth", "2", f"file://{self.folder}", folder], check=True, capture_output=True)
-            found = followups.reading(Path(folder), self.merges[10], self.merges)
+            with unittest.mock.patch.object(followups, "BUDGET_SECONDS", 60):
+                found = followups.reading(Path(folder), self.merges[13], self.merges)
         self.assertEqual((found["candidates"], found["unknown"]), (None, "a shallow clone"))
 
 
@@ -233,15 +265,18 @@ def figure(rows: list, days: float | None = None) -> dict:
 
 
 class MeasureTests(unittest.TestCase):
-    def test_a_young_merge_with_no_time_to_be_repaired_is_not_counted_as_good(self) -> None:
+    def test_only_merges_that_had_their_fourteen_days_are_judged_and_the_younger_are_shown_apart(self) -> None:
         rows = [merged_row(1, 30), merged_row(2, 20), merged_row(3, 2), merged_row(4, 1),
-                read_row(1, []), read_row(2, []), read_row(3, [(1, 100.0)]), read_row(4, [])]
+                read_row(1, []), read_row(2, []), read_row(3, [(1, 100.0)]), read_row(4, [(3, 24.0)])]
         found = figure(rows)["declared"]
-        self.assertEqual((found["count"], found["of"], found["share"], found["too_young"]), (1, 2, 0.5, 2))
+        self.assertEqual((found["count"], found["of"], found["share"]), (1, 2, 0.5))
+        self.assertEqual(found["too_young"], {"merges": 2, "already repaired": 1})
 
-    def test_a_young_merge_already_repaired_counts(self) -> None:
-        found = figure([merged_row(1, 3), merged_row(2, 1), read_row(1, []), read_row(2, [(1, 48.0)])])["declared"]
-        self.assertEqual((found["count"], found["of"], found["too_young"]), (1, 1, 1))
+    def test_a_short_window_still_judges_and_names_its_two_dates(self) -> None:
+        rows = [merged_row(1, 20), merged_row(2, 16), merged_row(3, 2), read_row(1, []), read_row(2, [(1, 96.0)]), read_row(3, [])]
+        found = figure(rows, days=7)
+        self.assertEqual((found["declared"]["count"], found["declared"]["of"]), (1, 2))
+        self.assertEqual((found["from"], found["to"]), (ago(21).date().isoformat(), ago(14).date().isoformat()))
 
     def test_a_repair_after_fourteen_days_stays_in_the_row_and_out_of_the_count(self) -> None:
         found = figure([merged_row(1, 30), merged_row(2, 1), read_row(1, []), read_row(2, [(1, 29 * 24.0)])])["declared"]
@@ -265,11 +300,22 @@ class MeasureTests(unittest.TestCase):
         self.assertEqual((found["estimate by rule B"]["count"], found["estimate by rule B"]["of"], found["declared"]["count"]), (1, 3, 0))
 
     def test_a_merge_that_could_not_be_read_is_unknown_never_clean(self) -> None:
-        rows = [merged_row(1, 20), merged_row(2, 20), merged_row(3, 20), read_row(1, []),
+        rows = [merged_row(1, 20), merged_row(2, 30), merged_row(3, 40), read_row(1, []),
                 {**read_row(2, []), "candidates": None, "unknown": "a shallow clone"}]
         found = figure(rows)
         self.assertEqual((found["estimate by rule B"]["unknown"], found["estimate by rule B"]["of"]), (2, 1))
         self.assertEqual((found["declared"]["unknown"], found["declared"]["of"]), (1, 2))
+
+    def test_a_merge_whose_later_merge_could_not_be_read_is_unknown(self) -> None:
+        rows = [merged_row(1, 30), merged_row(2, 25), read_row(1, []), {**read_row(2), "candidates": None, "unknown": "x"}]
+        found = figure(rows)
+        for method in ("declared", "estimate by rule B"):
+            self.assertEqual((found[method]["of"], found[method]["unknown"]), (0, 2))
+
+    def test_a_later_unknown_row_does_not_erase_what_was_read(self) -> None:
+        rows = [merged_row(1, 30), merged_row(2, 25), read_row(1, []), read_row(2, [(1, 24.0)]),
+                {**read_row(2), "candidates": None, "unknown": "x"}]
+        self.assertEqual(figure(rows)["declared"]["count"], 1)
 
     def test_none_declared_while_lines_say_otherwise_is_one_figure(self) -> None:
         rows = [merged_row(1, 20), merged_row(2, 19), read_row(1, []), read_row(2, [], candidates=[(1, 24.0, 1)])]
@@ -277,11 +323,11 @@ class MeasureTests(unittest.TestCase):
 
     def test_the_period_before_is_shown_for_the_estimate_and_for_declared_only_when_both_are_declared(self) -> None:
         now = [merged_row(3, 16), read_row(3, [])]
-        before = [merged_row(1, 40), merged_row(2, 39), read_row(1), read_row(2, candidates=[(1, 24.0, 9)])]
+        before = [merged_row(1, 60), merged_row(2, 59), read_row(1), read_row(2, candidates=[(1, 24.0, 9)])]
         found = figure(now + before, days=30)
         self.assertEqual(found["estimate by rule B"]["previous"], {"count": 1, "of": 2, "share": 0.5})
         self.assertEqual(found["declared"]["previous"], "not compared until both periods are declared")
-        declared = [merged_row(1, 40), merged_row(2, 39), read_row(1, []), read_row(2, [(1, 24.0)])]
+        declared = [merged_row(1, 60), merged_row(2, 59), read_row(1, []), read_row(2, [(1, 24.0)])]
         self.assertEqual(figure(now + declared, days=30)["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5})
 
     def test_history_is_marked(self) -> None:
@@ -290,13 +336,26 @@ class MeasureTests(unittest.TestCase):
 
 
 class ShownTests(unittest.TestCase):
-    def test_mission_shows_it_and_reflect_reaches_back_for_the_period_before(self) -> None:
+    def test_mission_shows_it_and_reflect_compares_with_the_period_before(self) -> None:
         rows = [merged_row(3, 16), read_row(3, [])]
-        older = [merged_row(1, 40), merged_row(2, 39), read_row(1, []), read_row(2, [(1, 24.0)])]
+        older = [merged_row(1, 60), merged_row(2, 59), read_row(1, []), read_row(2, [(1, 24.0)])]
         self.assertEqual(mission.mission(rows)["followed_by_a_fix"]["declared"]["of"], 1)
         shown = reflect.summary(rows, [], since=ago(30), merge_rows=rows + older)["mission"]
         self.assertEqual(shown["followed_by_a_fix"]["declared"]["previous"], {"count": 1, "of": 2, "share": 0.5})
         self.assertEqual(shown["merged_prs"], 1)
+
+
+class ReflectWindowTests(unittest.TestCase):
+    def test_reflect_reads_back_over_both_periods_and_their_fourteen_days(self) -> None:
+        with unittest.mock.patch.object(reflect, "read", return_value=[merged_row(1, 1)]) as read, \
+                unittest.mock.patch.object(reflect, "hook_latency", return_value={}), \
+                unittest.mock.patch.object(reflect, "events"), unittest.mock.patch.object(sys, "argv", ["reflect.py", "--days", "7"]), \
+                unittest.mock.patch.object(reflect, "summary", return_value={}) as summed:
+            unittest.mock.patch("builtins.print").start()
+            self.addCleanup(unittest.mock.patch.stopall)
+            reflect.main()
+        self.assertIn(unittest.mock.call("usage", 28), read.call_args_list)
+        self.assertEqual(summed.call_args.kwargs["merge_rows"], [merged_row(1, 1)])
 
 
 class HistoryTests(loop.Fleet):
@@ -323,6 +382,63 @@ class HistoryTests(loop.Fleet):
         self.move()
         self.sweep([loop.pr(1)])
         self.assertEqual(len(self.history()), 1)
+
+
+class SweepReadingTests(loop.Fleet):
+    def merge_upstream(self, number: int, line: str) -> str:
+        upstream = self.upstream["r"]
+        (upstream / "docs" / "design").mkdir(parents=True, exist_ok=True)
+        loop.git(upstream, "checkout", "-q", "-b", f"b{number}")
+        (upstream / "docs" / "design" / f"b{number}.md").write_text(line + "\n")
+        loop.git(upstream, "add", "-A")
+        loop.git(upstream, "commit", "-q", "-m", "work")
+        loop.git(upstream, "checkout", "-q", "main")
+        loop.git(upstream, "merge", "-q", "--no-ff", "-m", f"Merge pull request #{number} from o/api", f"b{number}")
+        return loop.git(upstream, "rev-parse", "HEAD")
+
+    def listed(self, number: int, sha: str) -> dict:
+        return {**loop.pr(number), "mergeCommit": {"oid": sha}, "createdAt": soon(30), "mergedAt": soon(number * 60), "additions": None}
+
+    def two_merges(self) -> list:
+        self.sweep([])
+        first, second = self.merge_upstream(1, "Repairs: none"), self.merge_upstream(2, "Repairs: 1")
+        return [self.listed(1, first), {**self.listed(2, second), "createdAt": soon(90)}]
+
+    def read(self) -> dict:
+        return {r["url"].rsplit("/", 1)[1]: (numbers(r["repairs"]), "unknown" in r) for r in self.rows("followup")}
+
+    def test_a_sweep_fetches_the_merge_commits_and_reads_them(self) -> None:
+        self.sweep(self.two_merges())
+        self.assertEqual(self.read(), {"1": ([], False), "2": ([1], False)})
+
+    def test_a_failed_fetch_leaves_the_merges_for_the_next_move(self) -> None:
+        answer = self.two_merges()
+        with unittest.mock.patch.object(merges, "fetched", return_value=False):
+            self.sweep(answer)
+        self.assertEqual(self.read(), {})
+        self.move()
+        self.sweep(answer)
+        self.assertEqual(sorted(self.read()), ["1", "2"])
+
+    def test_rows_from_git_are_read_when_gh_answers(self) -> None:
+        answer = self.two_merges()
+        self.sweep(None)
+        self.assertEqual((len(self.rows()), self.read()), (2, {}))
+        self.sweep(answer)
+        self.assertEqual(self.read(), {"1": ([], False), "2": ([1], False)})
+
+    def test_the_ledger_is_stored_as_each_merge_is_read(self) -> None:
+        answer = self.two_merges()
+        real = followups.reading
+
+        def second_one_dies(repo, merge, known):
+            if self.rows("followup"):
+                raise KeyboardInterrupt
+            return real(repo, merge, known)
+
+        with unittest.mock.patch.object(followups, "reading", second_one_dies), self.assertRaises(KeyboardInterrupt):
+            self.sweep(answer)
+        self.assertEqual(sum(1 for e in self.ledger()["seen"].values() if e.get("read")), 1)
 
 
 class SweepRowTests(loop.Fleet):

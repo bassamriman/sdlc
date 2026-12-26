@@ -26,6 +26,10 @@ def moment(stamp: str) -> dt.datetime:
     return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
 
 
+def utc_now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
 def minutes(span: dt.timedelta) -> float:
     return round(span.total_seconds() / 60, 1)
 
@@ -63,7 +67,7 @@ def merged_in(rows: list[dict], since: dt.datetime | None) -> dict:
 
 def window(rows: list[dict], merges: dict, since: dt.datetime | None) -> tuple:
     """From `since` to now; without it, from the first thing seen to the last."""
-    now = dt.datetime.now(dt.timezone.utc)
+    now = utc_now()
     if since:
         return since, now
     seen = [moment(r["ts"]) for r in rows] + [at for at, _ in merges.values()]
@@ -169,16 +173,19 @@ def open_to_merge(merges: dict) -> dict:
 
 ENOUGH = 0.8  # of a period's merges must carry the line before the declared number says anything
 LINES = 5  # rule B
-TOO_FEW = "too few declared to judge"
 
 
-def declared_in(row: dict) -> list | None:
-    return row.get("repairs")
+class Method(NamedTuple):
+    """One way of saying what a merge repaired: the followup field it reads, and the fewest lines that count."""
+    field: str
+    lines: int = 0
+
+    def said(self, row: dict) -> list | None:
+        found = row.get(self.field)
+        return None if found is None else [e for e in found if not self.lines or e.get("lines", 0) >= self.lines]
 
 
-def estimated_in(row: dict) -> list | None:
-    found = row.get("candidates")
-    return None if found is None else [c for c in found if c.get("lines", 0) >= LINES]
+DECLARED, ESTIMATE = Method("repairs"), Method("candidates", LINES)
 
 
 class Seen(NamedTuple):
@@ -190,6 +197,12 @@ class Seen(NamedTuple):
         return [u for u, at in self.merged.items() if (start is None or at >= start) and at <= end]
 
 
+def read_twice(old: dict, new: dict) -> dict:
+    """Two epics on one repository each read a merge: what one of them could not read never erases what the other did."""
+    kept = {m.field: old[m.field] for m in (DECLARED, ESTIMATE) if new.get(m.field) is None and old.get(m.field) is not None}
+    return {**new, **kept}
+
+
 def seen_in(rows: list[dict], now: dt.datetime) -> Seen:
     merged, read = {}, {}
     for row in rows:
@@ -197,30 +210,40 @@ def seen_in(rows: list[dict], now: dt.datetime) -> Seen:
             if row.get("kind") == "merge":
                 merged[str(row["url"]).lower()] = moment(row.get("merged_at") or row["ts"])
             elif row.get("kind") == "followup":
-                read[str(row["url"]).lower()] = row
+                url = str(row["url"]).lower()
+                read[url] = read_twice(read.get(url, {}), row)
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     return Seen(merged, read, now)
 
 
-def repaired(seen: Seen, said) -> set:
-    """The merges some later merge repaired within the 14 days; `said` picks which method speaks."""
-    return {str(entry["url"]).lower() for row in seen.read.values() for entry in said(row) or []
+def repaired(seen: Seen, method: Method) -> set:
+    """The merges some later merge repaired within the 14 days."""
+    return {str(entry["url"]).lower() for row in seen.read.values() for entry in method.said(row) or []
             if entry.get("hours", 0) <= WINDOW / dt.timedelta(hours=1)}
 
 
-def unread(row: dict | None, field: str) -> bool:
-    return row is None or ("unknown" in row and row.get(field) is None)
+def unread(row: dict | None, method: Method) -> bool:
+    return row is None or ("unknown" in row and row.get(method.field) is None)
 
 
-def figure(seen: Seen, period: list[str], said, field: str) -> dict:
-    """A merge not repaired is good only when it could be read and had the 14 days to be repaired in."""
-    hit = repaired(seen, said) & set(period)
-    unknown = [u for u in period if u not in hit and unread(seen.read.get(u), field)]
-    young = [u for u in period if u not in hit and u not in unknown and seen.now - seen.merged[u] < WINDOW]
-    of = len(period) - len(unknown) - len(young)
-    return {"count": len(hit), "of": of, "share": ratio(len(hit), of), "too_young": len(young),
-            "unknown": len(unknown)}
+def clouded(seen: Seen, method: Method, url: str) -> bool:
+    """The merge, or one of its repository in the 14 days after it, could not be read: it may have been repaired."""
+    repository, at = url.rsplit("/", 1)[0], seen.merged[url]
+    return any(other.rsplit("/", 1)[0] == repository and dt.timedelta() <= then - at <= WINDOW and unread(seen.read.get(other), method)
+               for other, then in seen.merged.items())
+
+
+def figure(seen: Seen, period: list[str], method: Method) -> dict:
+    """Over merges that had their 14 days. One not repaired is good only when it and its possible repairs could be read."""
+    hit = repaired(seen, method) & set(period)
+    unknown = [u for u in period if u not in hit and clouded(seen, method, u)]
+    of = len(period) - len(unknown)
+    return {"count": len(hit), "of": of, "share": ratio(len(hit), of), "unknown": len(unknown)}
+
+
+def too_young(seen: Seen, young: list[str], method: Method) -> dict:
+    return {"merges": len(young), "already repaired": len(repaired(seen, method) & set(young))}
 
 
 def cover(seen: Seen, period: list[str]) -> dict:
@@ -233,10 +256,10 @@ def enough(covered: dict) -> bool:
 
 def declared_figure(seen: Seen, period: list[str]) -> dict:
     rows, covered = [seen.read.get(u, {}) for u in period], cover(seen, period)
-    found = figure(seen, period, declared_in, "repairs")
+    found = figure(seen, period, DECLARED)
     if not covered["declared"]:
         found["share"] = None
-    return {**found, "cover": covered, **({} if enough(covered) else {"judge": TOO_FEW}),
+    return {**found, "cover": covered, **({} if enough(covered) else {"judge": "too few declared to judge"}),
             "unreadable": sum(len(r.get("unreadable") or []) for r in rows),
             "none declared, lines say otherwise": sum(1 for r in rows if r.get("repairs") == [] and r.get("candidates"))}
 
@@ -246,23 +269,25 @@ def brief(found: dict) -> dict:
 
 
 def followed_by_a_fix(rows: list[dict], since: dt.datetime | None = None, now: dt.datetime | None = None) -> dict:
-    """The declared number, and beside it, never added to it, what changed lines alone suggest."""
-    seen = seen_in(rows, now or dt.datetime.now(dt.timezone.utc))
-    period = seen.period(since, seen.now)
-    declared, estimate = declared_figure(seen, period), figure(seen, period, estimated_in, "candidates")
-    if since:
-        before = [u for u in seen.period(since - (seen.now - since), since) if u not in period]
-        estimate["previous"] = brief(figure(seen, before, estimated_in, "candidates"))
+    """Declared, and apart from it what changed lines suggest, for a window's length of merges ending 14 days ago."""
+    seen = seen_in(rows, now or utc_now())
+    end = seen.now - WINDOW
+    start = end - (seen.now - since) if since else None
+    period = seen.period(start, end)
+    young = [u for u, at in seen.merged.items() if end < at <= seen.now]
+    declared, estimate = declared_figure(seen, period), figure(seen, period, ESTIMATE)
+    declared["too_young"], estimate["too_young"] = too_young(seen, young, DECLARED), too_young(seen, young, ESTIMATE)
+    if start and since:
+        before = [u for u in seen.period(start - (seen.now - since), start) if u not in period]
+        estimate["previous"] = brief(figure(seen, before, ESTIMATE))
         both = enough(declared["cover"]) and enough(cover(seen, before))
-        declared["previous"] = (brief(figure(seen, before, declared_in, "repairs")) if both
-                                else "not compared until both periods are declared")
-    return {"declared": declared, "estimate by rule B": estimate,
-            "read_as_history": sum(1 for u in period if seen.read.get(u, {}).get("history"))}
+        declared["previous"] = brief(figure(seen, before, DECLARED)) if both else "not compared until both periods are declared"
+    return {"from": start.date().isoformat() if start else None, "to": end.date().isoformat(), "declared": declared,
+            "estimate by rule B": estimate, "read_as_history": sum(1 for u in period if seen.read.get(u, {}).get("history"))}
 
 
 def mission(rows: list[dict], since: dt.datetime | None = None, merge_rows: list[dict] | None = None) -> dict:
-    """How often the owner steps in per merged PR, and what happens while they do not. `merge_rows` reaches further back
-    than `rows`, for the period before."""
+    """How often the owner steps in per merged PR, and what happens meanwhile. `merge_rows` reaches further back."""
     rows = sorted(rows, key=lambda r: r["ts"])
     merges, owner = merged_in(rows, since), owner_rows(rows)
     span = window(rows, merges, since)

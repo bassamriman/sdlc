@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import NamedTuple
 
 GIT_SECONDS = 10
-BUDGET_SECONDS = 1.0  # for the lines of one merge; over it the merge is unknown
+BUDGET_SECONDS = 1.0  # for everything read about one merge; over it the merge is unknown
+DIFF_CHARS = 2_000_000  # parsing a longer diff would not fit the budget
+UNREADABLE_KEPT = 20
 WINDOW = dt.timedelta(days=14)
 DESIGN = "docs/design"
 LINE = re.compile(r"^Repairs:[ \t]*(\S.*)$", re.MULTILINE)
-NAMED = re.compile(r"#?(\d+)|https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?")
+NAMED = re.compile(r"#?(\d{1,9})|https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,9})/?")
 
 
 class Merge(NamedTuple):
@@ -45,18 +47,31 @@ def git(repo: Path, *args: str, seconds: float = GIT_SECONDS) -> str:
     return ran.stdout.decode("utf-8", "replace")
 
 
-def has_commit(repo: Path, sha: str) -> bool:
+def present(repo: Path, shas: list[str]) -> set:
+    """Which of these commits are here, from one git call."""
     try:
-        git(repo, "cat-file", "-e", f"{sha}^{{commit}}")
-    except Unread:
-        return False
-    return True
+        ran = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objecttype)"], timeout=GIT_SECONDS, check=False,
+                             input="".join(f"{sha or '-'}\n" for sha in shas), capture_output=True, text=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {sha for sha, kind in zip(shas, ran.stdout.splitlines()) if kind == "commit"}
 
 
-def declared(repo: Path, sha: str) -> list[str]:
+class Reader(NamedTuple):
+    """git on one repository, until a deadline."""
+    repo: Path
+    until: float
+
+    def __call__(self, *args: str) -> str:
+        if (left := self.until - time.monotonic()) <= 0:
+            raise Unread("too large to read in time")
+        return git(self.repo, *args, seconds=left)
+
+
+def declared(read: Reader, sha: str) -> list[str]:
     """What the `Repairs:` lines say, from the design records this merge changed, as they are in the merge commit."""
-    changed = git(repo, "diff", "--name-only", "--diff-filter=AMR", f"{sha}^1", sha, "--", DESIGN)
-    return [found.strip() for path in changed.splitlines() for found in LINE.findall(git(repo, "show", f"{sha}:{path}"))]
+    changed = read("diff", "--name-only", "--diff-filter=AMR", f"{sha}^1", sha, "--", DESIGN)
+    return [found.strip() for path in changed.splitlines() for found in LINE.findall(read("show", f"{sha}:{path}"))]
 
 
 def number_of(word: str, merge: Merge) -> int | None:
@@ -84,7 +99,7 @@ def named(lines: list[str], merge: Merge, known: dict) -> tuple[list | None, lis
             repaired[earlier.number] = {"url": earlier.url, "hours": hours(earlier, merge)}
         else:
             unreadable.append(word[:80])
-    return [repaired[n] for n in sorted(repaired)], unreadable
+    return [repaired[n] for n in sorted(repaired)], unreadable[:UNREADABLE_KEPT]
 
 
 NOT_CODE = re.compile(r"(^|/)(tests?|__tests__|spec|docs?|vendor|node_modules)/|(^|/)test_[^/]*$|[._](test|spec)\.\w+$"
@@ -109,8 +124,9 @@ def hunks(diff: str) -> list[Hunk]:
     found: list[Hunk] = []
     path, start, removed, added = "", 0, [], []
     for line in [*diff.split("\n"), "diff end"]:
-        if line.startswith(("@@", "diff ")) and start:
-            found.append(Hunk(path, start, tuple(removed), tuple(added)))
+        if line.startswith(("@@", "diff ")):
+            if start:
+                found.append(Hunk(path, start, tuple(removed), tuple(added)))
             start, removed, added = 0, [], []
         if line.startswith("diff "):
             path = ""
@@ -142,21 +158,21 @@ def rewritten(diff: str) -> dict:
     return found
 
 
-def branch_commits(graph: dict, base: set, sha: str) -> list[str]:
+def branch_commits(graph: dict, base: set, sha: str) -> set:
     """The commits a merge brought: itself, and its branch back to where that meets the base."""
-    found, todo = [sha], list(graph.get(sha, [])[1:])
+    found, todo = {sha}, list(graph.get(sha, [])[1:])
     while todo:
         commit = todo.pop()
         if commit in graph and commit not in base and commit not in found:
-            found.append(commit)
+            found.add(commit)
             todo.extend(graph[commit])
     return found
 
 
-def owners(repo: Path, merge: Merge, earlier: list[Merge], left: float) -> dict:
+def owners(read: Reader, merge: Merge, earlier: list[Merge]) -> dict:
     """commit -> the earlier merge that brought it, from one log call."""
     since = (merge.merged_at - WINDOW - WINDOW).isoformat()
-    logged = git(repo, "log", f"--since={since}", "--format=%H %P", merge.sha, seconds=left)
+    logged = read("log", f"--since={since}", "--format=%H %P", merge.sha)
     graph = {words[0]: words[1:] for line in logged.splitlines() if (words := line.split())}
     base, commit = set(), merge.sha
     while commit in graph:
@@ -165,52 +181,64 @@ def owners(repo: Path, merge: Merge, earlier: list[Merge], left: float) -> dict:
     return {commit: m for m in earlier if m.sha in graph for commit in branch_commits(graph, base, m.sha)}
 
 
-def whole(repo: Path, merge: Merge, left: float) -> None:
+def whole(read: Reader, merge: Merge) -> None:
     """A squash and a rebase merge both leave one parent; after a rebase merge only the last commit is here."""
-    if merge.additions is None or len(git(repo, "rev-list", "--parents", "-n", "1", merge.sha, seconds=left).split()) != 2:
+    if merge.additions is None or len(read("rev-list", "--parents", "-n", "1", merge.sha).split()) != 2:
         return
-    counted = [line.split("\t") for line in git(repo, "diff", "--numstat", "-M", f"{merge.sha}^1", merge.sha, seconds=left).splitlines()]
+    counted = [line.split("\t") for line in read("diff", "--numstat", "-M", f"{merge.sha}^1", merge.sha).splitlines()]
     here = tuple(sum(int(row[i]) for row in counted if row[i] != "-") for i in (0, 1))
     if here != (merge.additions, merge.deletions):
         raise Unread("not all of its changes are in the merge commit")
 
 
-def candidates(repo: Path, merge: Merge, known: dict) -> list[dict]:
+def ranges(numbers: list[int]) -> list[str]:
+    """blame's -L arguments, one per run of lines: one per line would pass the system's limit on arguments."""
+    runs: list[list[int]] = []
+    for number in numbers:
+        if runs and number == runs[-1][1] + 1:
+            runs[-1][1] = number
+        else:
+            runs.append([number, number])
+    return [arg for first, last in runs for arg in ("-L", f"{first},{last}")]
+
+
+def blamed(read: Reader, merge: Merge, by: dict) -> Counter:
+    """How many of the lines this merge rewrote each earlier merge had written."""
+    diff = read("diff", "-U0", "-M", "-w", "--no-color", "--no-ext-diff", "--diff-algorithm=histogram", "--src-prefix=a/",
+                "--dst-prefix=b/", f"{merge.sha}^1", merge.sha)
+    if len(diff) > DIFF_CHARS:
+        raise Unread("too large to read in time")
+    since = (merge.merged_at - WINDOW - dt.timedelta(days=1)).isoformat()  # bounds the walk for a long file
+    counted: Counter = Counter()
+    for path, numbers in rewritten(diff).items():
+        lines = read("blame", "-w", "--porcelain", f"--since={since}", *ranges(numbers), f"{merge.sha}^1", "--", path)
+        counted.update(by[found.group(1)].number for found in re.finditer(r"^([0-9a-f]{40,64}) \d+ \d+", lines, re.MULTILINE)
+                       if found.group(1) in by)
+    return counted
+
+
+def candidates(read: Reader, merge: Merge, known: dict) -> list[dict]:
     """[{url, hours, lines}]: the merges of the 14 days before whose code lines this one removed or changed."""
-    until = time.monotonic() + BUDGET_SECONDS
-
-    def left() -> float:
-        if (rest := until - time.monotonic()) <= 0:
-            raise Unread("too large to read in time")
-        return rest
-
-    if git(repo, "rev-parse", "--is-shallow-repository", seconds=left()).strip() != "false":
+    if read("rev-parse", "--is-shallow-repository").strip() != "false":
         raise Unread("a shallow clone")
-    whole(repo, merge, left())
+    whole(read, merge)
     earlier = [m for m in known.values() if m.sha and m.number != merge.number and dt.timedelta() < merge.merged_at - m.merged_at <= WINDOW]
     if not earlier:
         return []
-    diff = git(repo, "diff", "-U0", "-M", "-w", "--no-color", "--no-ext-diff", "--diff-algorithm=histogram", "--src-prefix=a/",
-               "--dst-prefix=b/", f"{merge.sha}^1", merge.sha, seconds=left())
-    by, counted = owners(repo, merge, earlier, left()), Counter()
-    since = (merge.merged_at - WINDOW - dt.timedelta(days=1)).isoformat()  # bounds the walk for a long file
-    for path, numbers in rewritten(diff).items():
-        ranges = [arg for n in numbers for arg in ("-L", f"{n},{n}")]
-        blamed = git(repo, "blame", "-w", "--porcelain", f"--since={since}", *ranges, f"{merge.sha}^1", "--", path, seconds=left())
-        counted.update(by[found.group(1)].number for found in re.finditer(r"^([0-9a-f]{40,64}) \d+ \d+", blamed, re.MULTILINE)
-                       if found.group(1) in by)
+    counted = blamed(read, merge, owners(read, merge, earlier))
     return [{"url": known[n].url, "hours": hours(known[n], merge), "lines": counted[n]} for n in sorted(counted)]
 
 
 def reading(repo: Path, merge: Merge, known: dict) -> dict:
     """The fields of one merge's followup row. `known` holds the repository's merged pull requests by number."""
     row = {"url": merge.url, "merged_at": merge.merged_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+    read = Reader(repo, time.monotonic() + BUDGET_SECONDS)
     try:
-        repaired, unreadable = named(declared(repo, merge.sha), merge, known)
+        repaired, unreadable = named(declared(read, merge.sha), merge, known)
     except Unread as failed:
         return {**row, "repairs": None, "unreadable": [], "candidates": None, "unknown": str(failed)}
     row = {**row, "repairs": repaired, "unreadable": unreadable}
     try:
-        return {**row, "candidates": candidates(repo, merge, known)}
+        return {**row, "candidates": candidates(read, merge, known)}
     except Unread as failed:
         return {**row, "candidates": None, "unknown": str(failed)}
