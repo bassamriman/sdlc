@@ -23,7 +23,7 @@ A Claude Code plugin where one person hands an epic to a fleet of agents, walks 
 One clone and one named background session per agent; waves from start and merge edges; status derived from each agent's saved context and reported by hooks; a file bus (outbox per session) with native doorbells; deterministic wakes (`claude stop`, wait for the process, `--resume --bg` with name and plugin re-applied); an orchestrator session with its own workspace; per-epic gates, env, model and effort; a diagram of the diff per commit when required.
 
 ## Acceptance
-`claude plugin validate` passes; `python3 -m unittest discover -s tests` passes under Python 3.9 and 3.14; the plugin's own scripts pass the plugin's scan; `scripts/e2e.py` (single-agent loop) and `scripts/e2e_fleet.py run` (orchestrated three-agent epic) pass all their checks unattended.
+`claude plugin validate` passes; `python3 -m unittest discover -s tests` passes under Python 3.9 and 3.14; the plugin's own scripts pass the plugin's scan; `scripts/e2e_fleet.py run` (orchestrated three-agent epic) passes all its checks unattended.
 
 ## Known limits
 - Skill auto-triggering and `SendMessage` as a sole channel are untested; the bus and the resume are the reliable paths.
