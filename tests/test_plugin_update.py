@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -20,9 +22,11 @@ import caller
 import drift
 import fixtures
 import fleet
+import fleet_watch
 import gates
 import guard
 import plugin_update
+import record
 
 PLUGIN = SCRIPTS.parent
 QUIET = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
@@ -129,7 +133,7 @@ class Sessions(Case):
         self.one, self.two = fleet_root(self.tmp / "one", "one"), fleet_root(self.tmp / "two", "two")
         self.rows = [row(self.one, "one", "api", "s1"), row(self.one, "one", "orchestrator", "s2"), row(self.two, "two", "api", "s3")]
 
-    def lines(self, owner: bool, root: Path | None = None) -> str:
+    def lines(self, *, owner: bool, root: Path | None = None) -> str:
         only = None if owner else frozenset({root} if root else ())
         return "\n".join(plugin_update.describe_sessions(self.plugin, self.rows, only))
 
@@ -152,9 +156,10 @@ class Sessions(Case):
         loaded = git(self.plugin, "rev-parse", "--short=12", "HEAD")
         self.publish("later")
         git(self.plugin, "merge", "-q", "--ff-only", "origin/main")
+        record.commit_of.cache_clear()  # each record reads the checkout afresh, as a new hook process does
         self.start(self.one, "api", "s1", source="compact")
         text = self.lines(owner=False, root=self.one)
-        self.assertIn(f"{loaded}, older than installed", text)
+        self.assertIn(f"{loaded}, differs from installed", text)
 
     def test_the_owner_sees_every_live_fleet_and_a_fleet_only_its_own(self) -> None:
         owner = self.lines(owner=True)
@@ -197,6 +202,20 @@ class Verb(Case):
         self.assertEqual(code, 0, said)
         self.assertIn("Installed:", said)
         self.assertIn("only when it next starts", said)
+
+    def test_update_alone_previews_and_update_run_moves(self) -> None:
+        self.publish("first change")
+        before = git(self.plugin, "rev-parse", "HEAD")
+        code, said = self.run_verb(self.tmp, "--update")
+        self.assertEqual((code, git(self.plugin, "rev-parse", "HEAD")), (0, before), said)
+        code, said = self.run_verb(self.tmp, "--update", "--run")
+        self.assertEqual(code, 0, said)
+        self.assertNotEqual(git(self.plugin, "rev-parse", "HEAD"), before)
+
+    def test_run_without_update_is_a_usage_error(self) -> None:
+        code, said = self.run_verb(self.tmp, "--run")
+        self.assertEqual(code, 2, said)
+        self.assertIn("usage", said)
 
     def test_the_session_start_notice_names_the_verb(self) -> None:
         self.publish("first change")
@@ -283,6 +302,7 @@ class Updating(Case):
         (self.plugin / "cache.pyc.txt").write_text("mine")
         code, said = self.update()
         self.assertEqual(code, 1, said)
+        self.assertIn("git did not move the files", said)
         self.assertEqual((self.plugin / "cache.pyc.txt").read_text(), "mine")
         self.assertEqual(git(self.plugin, "rev-parse", "HEAD"), self.before)
 
@@ -384,6 +404,54 @@ class Updating(Case):
         with mock.patch.object(plugin_update, "fetch", side_effect=subprocess.TimeoutExpired("git", 300)):
             self.assert_refused("The update stopped")
 
+    def test_work_that_appears_during_the_trial_is_not_moved(self) -> None:
+        def switches(root: Path, commit: str) -> list:
+            git(root, "checkout", "-qb", "feature")
+            return []
+        with mock.patch.object(plugin_update, "tried_copy", switches):
+            code, said = self.update()
+        self.assertEqual(code, 1, said)
+        self.assertIn("not on main", said)
+        self.assertEqual(git(self.plugin, "rev-parse", "HEAD"), self.before)
+
+    def test_an_unreadable_journal_and_a_moved_checkout_are_said_and_cleared(self) -> None:
+        for text, said_so in (("{not json", "stopped at some point"), (json.dumps({"from": "a" * 40, "to": "b" * 40}), "stopped at some point")):
+            with self.subTest(text=text):
+                plugin_update.journal(self.plugin).write_text(text)
+                code, said = self.update()
+                self.assertEqual(code, 0, said)
+                self.assertIn(said_so, said)
+                self.assertFalse(plugin_update.journal(self.plugin).exists())
+
+    def test_the_end_names_older_sessions_and_counts_clones_of_this_fleet_only(self) -> None:
+        one, two = fleet_root(self.tmp / "one", "one"), fleet_root(self.tmp / "two", "two")
+        (one / "api" / "r" / ".sdlc").mkdir(parents=True)
+        (one / "api" / "r" / ".sdlc" / "state.json").write_text("{}")
+        rows = [row(one, "one", "api", "s1"), row(two, "two", "api", "s2")]
+        only = frozenset({one.resolve()})
+        self.assertEqual(plugin_update.clones(rows, only), [one.resolve() / "api" / "r"])
+        code, lines = plugin_update.update(self.plugin, rows, only)
+        said = "\n".join(lines)
+        self.assertEqual(code, 0, said)
+        self.assertIn("fleet one: api", said)
+        self.assertNotIn("two", said)
+
+    def test_a_title_reaches_the_terminal_as_plain_short_text(self) -> None:
+        merge_pr(self.maker, 2, "red \x1b[31m " + "x" * 300)
+        git(self.maker, "push", "-q", "origin", "main")
+        git(self.plugin, "fetch", "-q")
+        said = "\n".join(plugin_update.describe_code(self.plugin))
+        self.assertNotIn("\x1b", said)
+        self.assertLess(max(map(len, said.splitlines()[1:])), 140)
+
+    def test_the_green_question_imports_nothing_from_the_folder_it_is_asked_in(self) -> None:
+        (self.tmp / "json.py").write_text("open('planted', 'w')\n")
+        before = os.getcwd()
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, before)
+        self.assertEqual(plugin_update.green_under(self.plugin, [self.tmp]), [])
+        self.assertEqual(list(self.tmp.rglob("planted")), [])
+
     def test_without_run_it_only_says(self) -> None:
         said = "\n".join(plugin_update.preview(self.plugin))
         self.assertIn("--update --run", said)
@@ -416,6 +484,176 @@ class Trial(Case):
         started = time.monotonic()
         self.assertIn("no answer in the 1 seconds", " ".join(plugin_update.trial(self.plugin, self.plugin)))
         self.assertLess(time.monotonic() - started, 15)
+
+
+class Spellings(unittest.TestCase):
+    """The fleet gates read a command's words as the shell would, one reader for every verb."""
+
+    def seen(self, line: str) -> str | None:
+        return next((g for g in map(guard.fleet_gate, guard.every_line(line)) if g), None)
+
+    def check(self, expected: str | None, *lines: str) -> None:
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertEqual(self.seen(line), expected)
+
+    def test_quoted_script_and_verb(self) -> None:
+        self.check("launch", 'python3 "/p/fleet.py" launch a --run', "python3 /p/fleet.py 'launch' a --run")
+        self.check("wake", 'python3 /p/fleet.py "wake" a --run')
+
+    def test_a_path_with_a_space(self) -> None:
+        self.check("launch", 'python3 "/my plugins/fleet.py" launch a --run', "python3 /my\\ plugins/fleet.py launch a --run")
+
+    def test_a_verb_in_pieces(self) -> None:
+        self.check("launch", 'python3 /p/fleet.py la""unch a --run')
+
+    def test_quoted_flags_and_other_ways_to_start(self) -> None:
+        self.check("clone_delete", "python3 /p/fleet.py retire a '--delete-clone' --run", "python3 /p/fleet.py 'retire' a --delete-clone --run")
+        self.check("launch", 'bash -c "python3 /p/fleet.py launch a --run"', "python3 /p/fleet.py launch a '--run'",
+                   "if true; then python3 /p/fleet.py up --run; fi", "uv run python /p/fleet.py up --run", "x=$(python3 /p/fleet.py up --run)")
+
+    def test_a_verb_the_line_does_not_spell_out_is_the_strictest(self) -> None:
+        self.check("trust", "python3 /p/fleet.py $V a --run", 'python3 /p/fleet.py "$V"', "python3 /p/fleet.py $(cat verb) --run")
+
+    def test_a_here_document_that_something_runs(self) -> None:
+        self.check("launch", "cat <<E | bash\npython3 /p/fleet.py up --run\nE", "cat > a.sh <<'E'\npython3 /p/fleet.py up --run\nE\nbash a.sh",
+                   "tee a.sh <<'E'\npython3 /p/fleet.py up --run\nE\nbash a.sh", "bash <<E\npython3 /p/fleet.py up --run\nE")
+
+    def test_a_call_wrapped_over_lines(self) -> None:
+        self.check("launch", "python3 /p/fleet.py up\\\n --run", "python3 /p/fleet.py \\\n up --run", "python3 /p/fleet.py up --run\\\n")
+        self.check("clone_delete", "python3 /p/fleet.py retire a --run --delete-clone\\\n")
+        self.check("plugin_update", "python3 /p/fleet.py \\\n plugin --update --run", "python3 /p/fleet.py plugin\\\n --update --run")
+
+    def test_the_update_by_other_names(self) -> None:
+        self.check("plugin_update", "F=/p/fleet.py; python3 $F plugin --update --run", "uv run /p/fleet.py plugin --update --run",
+                   "python3 /p/FLEET.PY plugin --update --run")
+        self.check("trust", "python3 /p/fleet.py plug[i]n --update --run")
+
+    def test_every_asked_call_of_a_line_counts(self) -> None:
+        line = "python3 /p/fleet.py up --run && python3 /p/fleet.py prune --run"
+        self.assertEqual(guard.gate_asked(line, gates.parse("cleanup=ask"))[0], "cleanup")
+
+    def test_text_that_only_names_a_call_is_none(self) -> None:
+        self.check(None, "python3 /p/fleet.py status", 'echo "fleet.py launch a --run"', 'grep -n "fleet.py launch" docs/x.md',
+                   "git diff scripts/fleet.py", "cat > notes.md <<'EOF'\npython3 fleet.py up --run\nEOF")
+
+    def test_an_unspelled_verb_does_not_turn_a_force_push_into_a_question(self) -> None:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": "", "SDLC_GATES": ""}), contextlib.redirect_stdout(out):
+            guard.confirmations("git push --force origin x && python3 /p/fleet.py $V", "default", "/")
+        said = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("force", said["permissionDecisionReason"])
+
+    def test_unattended_an_unspelled_verb_is_refused_with_what_to_do(self) -> None:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": "/nowhere", "SDLC_GATES": ""}), contextlib.redirect_stdout(out), \
+                mock.patch.object(guard.notify, "gate_blocked"):
+            guard.confirmations("python3 /p/fleet.py $V --run", "auto", "/")
+        said = json.loads(out.getvalue())["hookSpecificOutput"]
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("write the verb out", said["permissionDecisionReason"])
+        self.assertNotIn("blocked:", said["permissionDecisionReason"])
+
+
+class ForcePush(unittest.TestCase):
+    """A bare force-push is refused whatever else is on the line."""
+
+    FLEET = "python3 /p/fleet.py launch a --run"
+    PUSH = "git push --force origin x"
+
+    def said(self, line: str, spec: str) -> dict:
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": "", "SDLC_GATES": spec}), contextlib.redirect_stdout(out):
+            guard.confirmations(line, "default", "/")
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}
+
+    def assert_force_refused(self, line: str) -> None:
+        for spec in ("launch=ask", "launch=auto"):
+            with self.subTest(spec=spec):
+                said = self.said(line, spec)
+                self.assertEqual(said.get("permissionDecision"), "deny", said)
+                self.assertIn("force", said.get("permissionDecisionReason", ""))
+
+    def test_fleet_call_first(self) -> None:
+        self.assert_force_refused(f"{self.FLEET}; {self.PUSH}")
+
+    def test_push_first(self) -> None:
+        self.assert_force_refused(f"{self.PUSH} && {self.FLEET}")
+
+    def test_a_fleet_call_with_its_own_force_gets_the_gates_answer(self) -> None:
+        self.assertEqual(self.said(f"{self.FLEET} --force", "launch=ask")["permissionDecision"], "ask")
+        self.assertEqual(self.said(f"{self.FLEET} --force", "launch=auto"), {})
+
+    def test_an_agent_called_push_gets_the_gates_answer(self) -> None:
+        line = "python3 /p/fleet.py launch push --force --run"
+        self.assertEqual(self.said(line, "launch=ask")["permissionDecision"], "ask")
+        self.assertEqual(self.said(line, "launch=auto"), {})
+
+
+class Preview(Case):
+    def test_it_names_the_files_whose_change_needs_a_quiet_moment(self) -> None:
+        self.publish("plain")
+        self.assertNotIn("while no agent works", "\n".join(plugin_update.preview(self.plugin)))
+        commit(self.maker, "launcher", **{"scripts__dispatch.py": (self.maker / "scripts" / "dispatch.py").read_text() + "\n# new\n"})
+        git(self.maker, "push", "-q", "origin", "main")
+        git(self.plugin, "fetch", "-q")
+        said = "\n".join(plugin_update.preview(self.plugin))
+        self.assertIn("scripts/dispatch.py", said)
+        self.assertIn("while no agent works", said)
+
+
+class Escaped(Case):
+    def test_a_hook_that_leaves_a_process_holding_its_output_fails_and_ends(self) -> None:
+        leaves = "python3 -c 'import subprocess; subprocess.Popen([\"sleep\", \"20\"], start_new_session=True)'"
+        hook = {"type": "command", "command": leaves, "timeout": 5}
+        started = time.monotonic()
+        wrong = plugin_update.run_hook(hook, {"cwd": str(self.tmp)}, dict(os.environ))
+        self.assertIn("holds its output open", str(wrong))
+        self.assertLess(time.monotonic() - started, 15)
+
+
+class Watcher(Case):
+    """The watcher leaves a plugin alone while an update runs, and refuses what a stopped one left."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.root = fleet_root(self.tmp / "one", "one")
+        self.restarted: list = []
+
+    def look(self) -> str:
+        with mock.patch.object(fleet_watch, "SCRIPTS", self.plugin / "scripts"), \
+                mock.patch.object(fleet_watch.os, "execv", side_effect=lambda *a: self.restarted.append(a)):
+            fleet_watch.reload_if_updated(self.root, "0" * 40, ("s", False))
+        log = self.root / "orchestrator" / "watch.log"
+        return log.read_text() if log.exists() else ""
+
+    def test_while_an_update_runs_it_neither_restarts_nor_says_anything(self) -> None:
+        with plugin_update.locked(self.plugin):
+            plugin_update.journal(self.plugin).write_text("{}")
+            self.assertEqual((self.look(), self.restarted), ("", []))
+        self.assertFalse((self.root / "orchestrator" / "watch.refused.json").exists())
+
+    def test_a_journal_nobody_holds_the_lock_for_is_refused_in_one_sentence(self) -> None:
+        plugin_update.journal(self.plugin).write_text("{}")
+        said = self.look()
+        self.assertEqual(self.restarted, [])
+        self.assertIn("an update stopped before its check ended", said)
+
+    def test_without_an_update_it_restarts(self) -> None:
+        self.look()
+        self.assertEqual(len(self.restarted), 1)
+
+    def test_an_update_starting_while_the_watcher_looks_still_runs(self) -> None:
+        self.publish("first change")
+        looking = (plugin_update.git_dir_file(self.plugin, plugin_update.LOCK)).open("w")
+        self.addCleanup(looking.close)
+        fcntl.flock(looking, fcntl.LOCK_SH)
+        released = threading.Timer(0.2, fcntl.flock, (looking, fcntl.LOCK_UN))
+        released.start()
+        self.addCleanup(released.cancel)
+        code, lines = plugin_update.update(self.plugin)
+        self.assertEqual(code, 0, lines)
 
 
 class Gate(unittest.TestCase):

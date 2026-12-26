@@ -18,7 +18,7 @@ import record
 from fleet_file import AGENT_NAME
 
 PLUGIN = Path(__file__).resolve().parent.parent
-SHOWN = 15
+SHOWN, TITLE = 15, 100
 LOADS = ("startup", "resume")  # the sources that start a process, which is when skills, agents and the hook list are read
 MERGE = re.compile(r"Merge pull request #(\d+) ")
 SQUASH = re.compile(r"(.*) \(#(\d+)\)$")
@@ -74,13 +74,19 @@ def arrived(root: Path, span: str) -> tuple[list[str], int]:
     return titles, others
 
 
+def plain(title: str) -> str:
+    """Somebody else wrote it: printable characters only, and not too many."""
+    kept = "".join(c for c in title if c.isprintable())
+    return kept if len(kept) <= TITLE else kept[:TITLE - 1] + "…"
+
+
 def counted(number: int, word: str) -> str:
     return f"{number} {word}{'' if number == 1 else 's'}"
 
 
 def waiting_lines(titles: list[str], others: int) -> list[str]:
     lines = [f"{counted(len(titles), 'merged pull request')} waiting" + (":" if titles else "")]
-    lines += [f"  {t}" for t in titles[:SHOWN]]
+    lines += [f"  {plain(t)}" for t in titles[:SHOWN]]
     if len(titles) > SHOWN:
         lines.append(f"  and {len(titles) - SHOWN} more")
     if others:
@@ -142,7 +148,7 @@ def live_fleets(rows: list) -> dict[tuple[Path, str], list[tuple[str, str | None
 
 def session_line(installed: str | None, name: str, commit: str | None) -> str:
     said = "unknown (started before this was recorded)" if commit is None else commit
-    older = ", older than installed" if commit and commit != installed else ""
+    older = ", differs from installed" if commit and commit != installed else ""
     return f"  {name:<20} {said}{older}"
 
 
@@ -173,6 +179,7 @@ def scope(root: Path | None) -> frozenset[Path] | None:
 # --- doing it ---------------------------------------------------------------------------------------------------------
 
 JOURNAL, LOCK = "sdlc-update.json", "sdlc-update.lock"
+LOCK_TRIES = 10
 HALF_DONE = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "BISECT_LOG")
 INPUTS = {"Bash": {"command": "git status"}, "Write": {"file_path": "notes.md", "content": ""},
           "Edit": {"file_path": "notes.md", "old_string": "a", "new_string": "b"}, "SendMessage": {"to": "nobody", "message": "trial"},
@@ -194,12 +201,30 @@ def journal(root: Path) -> Path:
 @contextlib.contextmanager
 def locked(root: Path) -> Generator[None, None, None]:
     """One update at a time; the lock goes with the process, so a killed run frees it."""
-    with git_dir_file(root, LOCK).open("w") as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Refusal("Another update of this plugin runs now; nothing was done.") from None
+    with git_dir_file(root, LOCK).open("a") as handle:
+        for left in range(LOCK_TRIES - 1, -1, -1):  # the watcher holds it shared for an instant while it looks
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if not left:
+                    raise Refusal("Another update of this plugin runs now; nothing was done.") from None
+                time.sleep(0.1)
         yield
+
+
+def under_way(root: Path) -> str | None:
+    """"running" while an update holds the lock, "stopped" when one left its journal behind, else None."""
+    if not is_checkout(root):
+        return None
+    try:
+        with git_dir_file(root, LOCK).open() as handle:
+            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass  # no update ever ran here
+    except OSError:
+        return "running"
+    return "stopped" if journal(root).exists() else None
 
 
 def unfit(root: Path) -> str | None:
@@ -245,19 +270,38 @@ def trial_env(folder: Path, scratch: Path) -> dict:
             "GIT_ALLOW_PROTOCOL": "none", "GIT_TERMINAL_PROMPT": "0"}
 
 
+def drain(process: subprocess.Popen) -> bool:
+    """Collect a killed hook's output; False when a process that left its group still holds the pipes."""
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        for stream in (process.stdin, process.stdout, process.stderr):
+            with contextlib.suppress(OSError):
+                if stream:
+                    stream.close()
+        process.wait(timeout=5)
+        return False
+    return True
+
+
 def run_hook(hook: dict, event: dict, env: dict) -> str | None:
     """What is wrong with this hook's answer to a harmless event; None when nothing is. Its whole process group ends with it."""
     limit = hook.get("timeout", 60)
     process = subprocess.Popen(hook["command"], shell=True, cwd=event["cwd"], env=env, text=True, errors="replace",
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    out, err, late = "", "", False
     try:
         out, err = process.communicate(json.dumps(event), timeout=limit)
     except subprocess.TimeoutExpired:
-        return f"no answer in the {limit} seconds hooks.json gives it"
+        late = True
     finally:
         with contextlib.suppress(OSError):
             os.killpg(process.pid, signal.SIGKILL)
-        process.communicate()
+        closed = drain(process)
+    if not closed:
+        return "it left a process that holds its output open"
+    if late:
+        return f"no answer in the {limit} seconds hooks.json gives it"
     if process.returncode != 0 or "Traceback" in err:
         return f"exit {process.returncode}: {last_line(err.strip() or out)}"
     if re.search(r'"(?:permissionDecision|decision)"\s*:\s*"(?:deny|ask|block)"', out):
@@ -344,6 +388,10 @@ def go_back(root: Path, start: str, end: str) -> str:
 
 def move(root: Path, start: str, end: str) -> None:
     """Fast-forward, try the hooks in place, and go back when they fail."""
+    if why := unfit(root):  # asked again: the fetch and the trial took a while
+        raise refused_update(root, why)
+    if git(root, "rev-parse", "HEAD") != start:
+        raise refused_update(root, "HEAD moved while the new commit was tried")
     journal(root).write_text(json.dumps({"from": start, "to": end}) + "\n")
     done = subprocess.run(["git", "-C", str(root), "-c", f"core.hooksPath={os.devnull}", "merge", "--ff-only", "--no-overwrite-ignore",
                            "-q", end], capture_output=True, text=True, timeout=300, check=False)
@@ -386,8 +434,8 @@ def green_under(plugin: Path, folders: list[Path]) -> list[str] | None:
     code = ("import json,sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import plugin_update; "
             "print(json.dumps([str(f) for f in plugin_update.green([Path(a) for a in sys.argv[2:]])]))")
     try:
-        done = subprocess.run(["python3", "-c", code, str(plugin / "scripts"), *map(str, folders)], capture_output=True, text=True,
-                              timeout=300, check=True)
+        done = subprocess.run(["python3", "-I", "-c", code, str(plugin / "scripts"), *map(str, folders)], capture_output=True, text=True,
+                              timeout=300, check=True, cwd=plugin)
         return json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -451,6 +499,17 @@ def update(root: Path, rows: list | None = None, only: frozenset[Path] | None = 
                *older_lines(root, rows, only), *record_lines(root, before)]
 
 
+STARTED_FIRST = ("scripts/dispatch.py", "hooks/hooks.json")  # a hook that reads one of these half written has nothing left to refuse with
+
+
+def quiet_moment(root: Path) -> list[str]:
+    target = upstream(root)
+    changed = (git(root, "diff", "--name-only", f"HEAD..{target}", "--", *STARTED_FIRST) or "").split()
+    if not changed:
+        return []
+    return [f"This update changes {' and '.join(changed)}, which every hook starts from: run it while no agent works."]
+
+
 def preview(root: Path) -> list[str]:
     """What `--update --run` would do, from local refs."""
     lines = describe_code(root)
@@ -458,7 +517,7 @@ def preview(root: Path) -> list[str]:
         return lines
     if why := unfit(root):
         return [*lines, f"--update --run would refuse: in {root} {why}."]
-    return [*lines, "--update --run would fetch, try the new commit's hooks, fast-forward, try them again, and go back if they fail."]
+    return [*lines, *quiet_moment(root), "--update --run would fetch, try the new commit's hooks, fast-forward, try them again, and go back if they fail."]
 
 
 def command(root: Path | None, args: list[str]) -> int:

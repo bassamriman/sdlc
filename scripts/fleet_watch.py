@@ -12,6 +12,7 @@ import traceback
 import fleet_state
 import fleet_wakes
 import merges
+import plugin_update
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
@@ -209,7 +210,11 @@ def reload_if_updated(root: Path, running: str | None, state: tuple[str | None, 
     now = plugin_commit()
     if running is None or now is None or now == running:
         return
-    if why := checkout_refusal(now) or (None if importable() else "the new code does not import"):
+    update = plugin_update.under_way(SCRIPTS.parent)
+    if update == "running":  # it may still go back: look again at the next tick
+        return
+    stopped = "an update stopped before its check ended (fleet.py plugin --update --run finishes it)" if update else None
+    if why := stopped or checkout_refusal(now) or (None if importable() else "the new code does not import"):
         tell_refused(root, now, why)  # the checkout first: importing runs its code. Looked at again after the next tick
         return
     try:

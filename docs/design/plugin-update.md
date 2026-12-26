@@ -80,21 +80,21 @@ how many need a new check.
 **Who has older skills.** A wake that starts a stopped session loads the new ones. A message into a session that stays
 running does not.
 
+**The watcher.** It restarts itself on a new commit, so it asks first (`plugin_update.under_way`): while an update
+holds the lock it neither restarts nor says anything and looks again at the next tick; a journal left with no lock held
+refuses, and says so once. Its look holds the lock shared for an instant, and a starting update tries again for a second.
+
 ## A hook that runs while the files change
 
-Measured: a throwaway checkout moved forth and back without pause between two commits that differ in every script, while
-`PreToolUse` probes that must be denied ran four at a time. 12,000 probes, nearly all overlapping a move:
+A hook that starts in the fraction of a second in which the files change can read a mixture of old and new code, so the
+preview names an update that changes `scripts/dispatch.py` or `hooks/hooks.json` and advises a time when no agent works.
 
-| Answer | Probes |
-|---|---|
-| denied, as it should | 11,707 |
-| crashed with exit 2: refused | 287 (2.4%) |
-| exit 0 and no denial: passed | 6 (0.05%) |
+## The fleet gates read words
 
-A move took 79 ms at the median and 282 ms at most. An update moves the files once (twice if it goes back), so only a
-hook that starts within that time is at risk. A crash refuses (`onFailure: block` also covers other exit codes and
-timeouts from Claude Code 2.1.295). A pass without a denial is not a crash, and the updater cannot close it: it needs a
-change to how hooks are started, which is proposed separately.
+`guard.py` reads every `fleet.py` call of a line with the reader in `fleetenv.py`: the words as the shell would give
+them to the program. A verb that the line does not spell out is held to the strictest gate. A bare force-push is refused whatever else is on the line.
+Lines wrapped with a backslash are joined first, and here-document bodies are read
+unless they only go to a file that nothing later names, as the commit gate reads them.
 
 ## Pitfalls
 
@@ -112,4 +112,6 @@ change to how hooks are started, which is proposed separately.
 | The trial's `python3` is the one on the PATH of whoever updates, which can differ from a session's | deferred: inferred |
 | An update asked from a fleet with `plugin_update: auto` moves the code of every fleet | by the owner's choice: only a line naming the gate sets it |
 | `scripts/plugin_update.py` is long | deferred: this change owns one new script |
-| A hook that starts while its script is being written can pass without judging (measured above) | deferred: needs a change to `hooks.json` and a launcher, outside this change; verified |
+| Work or a branch switch made while the new commit is tried | fixed: asked again before the move (`plugin_update.move`); verified by test |
+| A hook that leaves a process holding its output stalls the update | fixed: the collection is bounded (`plugin_update.drain`); verified by test |
+| The watcher restarting on a new commit before the check after the move ends | fixed: `fleet_watch.reload_if_updated` asks `plugin_update.under_way`; verified by test |
