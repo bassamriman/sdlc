@@ -49,9 +49,25 @@ NOT_SPELLED = "sdlc: this line does not spell out the fleet.py verb, so it is he
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
+def unwrapped(line: str) -> str:
+    """Wrapped lines joined, as the shell does before it reads a word."""
+    return line.replace("\\\n", "")
+
+
+def bare(line: str) -> str:
+    """The line with wrapped lines joined whole, then quotes and backslashes gone: what a text search looks at."""
+    return re.sub(r"[\"'\\]", "", unwrapped(line))
+
+
+def may_call(line: str) -> bool:
+    """Whether any reading of fleet_calls could find a call; spares the work on a long command that names neither."""
+    text = bare(line)
+    return "fleet.py" in text.lower() or "plugin" in text
+
+
 def concerns(command: str) -> bool:
     """Worth judging: as written, or once quotes and wrapped lines are taken out. Either reading is enough."""
-    cleaned = re.sub(r"[\"'\\]|\\\n", "", command).replace("FLEET.PY", "fleet.py")
+    cleaned = bare(command).replace("FLEET.PY", "fleet.py")
     return bool(RELEVANT.search(command) or RELEVANT.search(cleaned))
 
 
@@ -563,27 +579,36 @@ def behind_base(command: str, cwd: str | None) -> bool:
     return not contains or state.get("checked_base") != tip
 
 
-def runs_fleet(words: list[str], at: int) -> bool:
-    """The word at `at` is fleet.py being run: by itself or by an interpreter. A script the shell spells counts before `plugin`."""
-    interpreted = any("$" in w or os.path.basename(w) == "uv" or PYTHON.fullmatch(os.path.basename(w)) for w in words[:at])
-    if os.path.basename(words[at]).lower() == "fleet.py":  # the usual macOS disk opens it under any case
-        return at == 0 or interpreted
-    return interpreted and "$" in words[at] and words[at + 1:at + 2] == ["plugin"]
+def fleet_at(words: list[str]) -> int | None:
+    """Where the command runs fleet.py, by itself or by an interpreter; a script the shell spells counts before `plugin`.
+    One pass: whether an interpreter came before is carried along."""
+    interpreted = False
+    for at, word in enumerate(words):
+        name = os.path.basename(word)
+        if name.lower() == "fleet.py":  # the usual macOS disk opens it under any case
+            if at == 0 or interpreted:
+                return at
+        elif interpreted and "$" in word and words[at + 1:at + 2] == ["plugin"]:
+            return at
+        interpreted = interpreted or "$" in word or name == "uv" or bool(PYTHON.fullmatch(name))
+    return None
 
 
 def fleet_calls(line: str) -> list[list[str]]:
     """The words after fleet.py for each command of the line that runs it, read as the shell reads them."""
+    if not may_call(line):
+        return []
     calls = []
-    text = commitscope.without_written(line.replace("\\\n", ""))  # wrapped lines joined, a file nothing names again left out
+    text = commitscope.without_written(unwrapped(line))  # a file nothing names again left out
     for part in (text, *(body for _, body in commitscope.FED.findall(text))):
         for command, _ in fleetenv.commands(part):
             words = command.words
-            found = next((at for at in range(len(words)) if runs_fleet(words, at)), None)
+            found = fleet_at(words)
             if found is not None:
                 calls.append(words[found + 1:])
     # a floor: what the line shows as it stands is judged whatever the words say
-    joined = line.replace("\\\n", " ")  # a wrapped update is read joined as well; the line as written stays a reading
-    for written in filter(None, (AS_WRITTEN.search(line), *PLUGIN_AS_WRITTEN.finditer(line), *PLUGIN_AS_WRITTEN.finditer(joined))):
+    readings = [line, line.replace("\\\n", " ")] if "\\\n" in line else [line]  # a wrapped update is read joined as well
+    for written in filter(None, (AS_WRITTEN.search(line), *(m for text in readings for m in PLUGIN_AS_WRITTEN.finditer(text)))):
         calls.append([written.group("verb"), *written.group("rest").split()])
     return calls
 

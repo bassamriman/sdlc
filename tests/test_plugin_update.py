@@ -496,6 +496,8 @@ class Spellings(unittest.TestCase):
         for line in lines:
             with self.subTest(line=line):
                 self.assertEqual(self.seen(line), expected)
+                with mock.patch.object(guard, "may_call", return_value=True):  # the early return changes no answer
+                    self.assertEqual(self.seen(line), expected)
 
     def test_quoted_script_and_verb(self) -> None:
         self.check("launch", 'python3 "/p/fleet.py" launch a --run', "python3 /p/fleet.py 'launch' a --run")
@@ -553,6 +555,29 @@ class Spellings(unittest.TestCase):
         self.assertTrue(guard.concerns("# note \\\ngit push --force origin x"))  # cleaned alone reads "notegit"
         self.assertTrue(guard.concerns('python3 /p/fle""et.py up --run'))
         self.assertFalse(guard.concerns("ls -l"))
+
+    def test_reading_a_long_command_looks_at_each_word_a_few_times(self) -> None:
+        line, seen, basename = "cat " + "x " * 5000, [0], os.path.basename
+
+        def counted(path: str) -> str:
+            seen[0] += 1
+            return basename(path)
+
+        with mock.patch.object(guard.os.path, "basename", counted):
+            guard.fleet_calls(line)
+        self.assertLess(seen[0], 4 * 5000)
+
+    def test_a_line_that_names_neither_the_script_nor_the_verb_is_not_read(self) -> None:
+        with mock.patch.object(guard.fleetenv, "commands", side_effect=AssertionError("read")), \
+                mock.patch.object(guard.commitscope, "without_written", side_effect=AssertionError("read")):
+            self.assertEqual(guard.fleet_calls("cat > data.py <<'EOF'\nx = 1\nEOF\ngit status"), [])
+        self.check("launch", 'python3 /p/fle""et.py up --run', "python3 /p/FLEET.PY up --run")
+        self.check("plugin_update", 'python3 "$SDLC_FLEET" plu""gin --update --run')
+
+    def test_a_wrapped_name_is_read_joined(self) -> None:
+        self.check("launch", "git status; python3 /p/fle\\\net.py launch a --run")
+        self.check("plugin_update", "git status; python3 $F pl\\\nugin --update --run")
+        self.assertTrue(guard.concerns("python3 /p/fle\\\net.py launch a --run"))
 
     def test_every_asked_call_of_a_line_counts(self) -> None:
         line = "python3 /p/fleet.py up --run && python3 /p/fleet.py prune --run"

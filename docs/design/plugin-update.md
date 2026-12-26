@@ -120,3 +120,4 @@ never removes a gate.
 | The watcher restarting on a new commit before the check after the move ends | fixed: `fleet_watch.reload_if_updated` asks `plugin_update.under_way`; verified by test |
 | A call to one verb using up the match another verb needs | fixed: `plugin` has its own pattern and main's is unchanged (`guard.fleet_calls`); verified by test |
 | A wrapped update command read only as written | fixed: `plugin` is searched joined as well (`guard.fleet_calls`); verified by test |
+| Reading a long command taking time that grows with the square of its words | fixed: one pass over the words, and a line naming neither `fleet.py` nor `plugin` is not read (`guard.fleet_at`, `guard.fleet_calls`); verified by tests that count the work |
