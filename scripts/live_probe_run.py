@@ -187,6 +187,9 @@ def complain(said: str) -> None:
         print(f"live_probe: claude said: {last[:SHOWN_CHARACTERS]}", file=sys.stderr)
 
 
+NOT_ON_PATH = "claude could not be started: is it a program on your PATH, not only a shell alias?"
+
+
 def run_claude(ledger: Ledger, session: Session) -> tuple:
     """The session's events. Raises LimitReached before starting one, SessionFailed when one gives no result or the
     first one ends in an error that is not one of its own bounds."""
@@ -198,7 +201,7 @@ def run_claude(ledger: Ledger, session: Session) -> tuple:
         events = parsed(printed)
     except OSError as problem:
         ledger.broken = ledger.broken or first
-        complain("claude could not be started: is it a program on your PATH, not only a shell alias?")
+        complain(NOT_ON_PATH)
         raise SessionFailed("claude could not be started") from problem
     except BaseException:
         ledger.spent += SESSION_USD

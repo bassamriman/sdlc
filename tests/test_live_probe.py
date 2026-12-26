@@ -558,6 +558,15 @@ class Guards(Probe):
             running.end(process)
         self.assertIsNotNone(process.poll())
 
+    def test_a_first_background_start_that_raises_marks_the_run_failed(self) -> None:
+        for problem, left, charged in ((FileNotFoundError(), 0, 0.0), (subprocess.TimeoutExpired("claude", 1), 1, running.SESSION_USD)):
+            own = background.Own(self.tmp, running.Ledger(time.monotonic() + 9), {})
+            with unittest.mock.patch.object(background, "claude", side_effect=problem), \
+                    unittest.mock.patch("sys.stderr", new_callable=io.StringIO), \
+                    self.assertRaises(running.SessionFailed):
+                own.start(self.tmp, (), "x")
+            self.assertEqual((own.ledger.broken, len(own.ids), own.ledger.spent), (True, left, charged), problem)
+
     def test_a_failing_stop_still_removes_the_others(self) -> None:
         own = background.Own(self.tmp, running.Ledger(time.monotonic() + 9), {"a": "aaaa", "b": "bbbb"})
         with unittest.mock.patch.object(background, "claude", side_effect=subprocess.TimeoutExpired("claude", 1)):

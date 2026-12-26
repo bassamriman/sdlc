@@ -128,6 +128,9 @@ Repairs: none
 
 ## Pitfalls
 
+A `--bg` start that raises counts like one that exits with an error; one that timed out may have left a session, so its
+name is kept for the clean-up.
+
 | hazard | where | status |
 |---|---|---|
 | a session, or a command it started, outliving the run | `scripts/live_probe_run.py` `end` | fixed: its group and its descendants are killed |

@@ -18,6 +18,7 @@ from pathlib import Path
 import live_probe_hooks as hooks
 from live_probe_run import (
     MODEL,
+    NOT_ON_PATH,
     SESSION_USD,
     SHUT_OUT,
     Answer,
@@ -82,7 +83,17 @@ class Own:
         first = self.ledger.sessions == 0
         self.ledger.sessions += 1
         self.ledger.spent += SESSION_USD
-        said = claude(work, *asked, *SHUT_OUT.flags, "--bg", "--model", MODEL, "--name", name, prompt)
+        try:
+            said = claude(work, *asked, *SHUT_OUT.flags, "--bg", "--model", MODEL, "--name", name, prompt)
+        except OSError as problem:
+            self.ledger.broken = self.ledger.broken or first
+            del self.ids[name]
+            self.ledger.spent -= SESSION_USD
+            complain(NOT_ON_PATH)
+            raise SessionFailed("claude could not be started") from problem
+        except subprocess.TimeoutExpired as problem:
+            self.ledger.broken = self.ledger.broken or first
+            raise SessionFailed("claude --bg did not return in time") from problem
         if said.returncode != 0:
             self.ledger.broken = self.ledger.broken or first
             if "Workspace not trusted" in said.stdout + said.stderr:
