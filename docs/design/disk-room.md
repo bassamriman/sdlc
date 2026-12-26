@@ -53,3 +53,13 @@ flowchart TD
   M -- no --> K2[keep and say why]
   M -- yes --> R[release the worktree; the branch stays]
 ```
+
+## `du` as text
+
+`fleet.py du` prints the lines above; `du --json` prints the same data as fields.
+
+## `migrate` is gone
+
+The one-time conversion of full clones to worktrees is removed with its module and tests. `carry`, which keeps a released
+worktree's ignored files, moved to the cleanup module that uses it. A fleet that still has full clones works as before: no
+step releases them and `retire --delete-clone` stays the way to remove one. The guard still knows the word.

@@ -17,7 +17,6 @@ from fleet_state import saved_status
 from fleet_deps import unused_keys
 from fleet_disk import allocated, log_freed, log_usage, shared_copies
 from fleet_lifecycle import unpushed
-from fleet_migrate import carry
 from fleet_sessions import listing_or_none, row_of, session_id, session_state
 from fleet_single import OUTSIDE
 from fleet_store import NotRemoved, is_worktree, remove_workspace, run_git
@@ -25,6 +24,36 @@ from fleet_waves import pr_merged
 
 
 UNLISTED = "sessions could not be listed"
+CARRIED = (".sdlc", ".claude")
+
+
+def clear_links(old: Path, new: Path, rel: Path) -> None:
+    """Archiving again writes here, never through a link an earlier pass left: unlink each link at, above or under new/rel
+    that the copy would write to."""
+    for part in [*reversed(list(rel.parents)[:-1]), rel]:
+        if (new / part).is_symlink():
+            (new / part).unlink()
+    if (old / rel).is_dir() and not (old / rel).is_symlink():
+        for link in [p for p in (new / rel).rglob("*") if p.is_symlink()]:
+            source = old / link.relative_to(new)
+            if source.exists() or source.is_symlink():
+                link.unlink()
+
+
+def carry(old: Path, new: Path, skip: set | frozenset = frozenset(CLEAN_DEFAULT)) -> None:
+    """Ignored files a checkout cannot bring back (env files, saved state), skipping what is rebuilt."""
+    listed = run_git(old, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory").stdout.split("\0")
+    wanted = {p.rstrip("/") for p in listed if p} | {c for c in CARRIED if (old / c).exists() and c not in skip}
+    for rel in sorted(wanted):
+        source, target = old / rel, new / rel
+        if set(Path(rel).parts) & set(skip) or not source.exists() and not source.is_symlink():
+            continue
+        clear_links(old, new, Path(rel))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_dir() and not source.is_symlink():
+            shutil.copytree(source, target, symlinks=True, dirs_exist_ok=True)
+        else:
+            shutil.copy2(source, target, follow_symlinks=False)
 
 
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:

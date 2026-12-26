@@ -11,9 +11,7 @@ from pathlib import Path
 from test_store_worktree import Hermetic, clone_of, make_fleet
 
 import fleet  # noqa: E402
-import fleet_migrate  # noqa: E402
 import trust  # noqa: E402
-from test_store_reap import no_sessions  # noqa: E402
 
 
 class Trust(Hermetic):
@@ -38,20 +36,6 @@ class Trust(Hermetic):
         self.assertEqual(fleet.init(root / "fleet.json")["agents"]["b"], "cloned")
         self.assertTrue(trust.is_trusted(clone_of(root, "b")))
         self.assertTrue(trust.is_trusted(clone_of(root, "a")), "one store, one trust")
-
-    def test_a_migrated_store_is_marked_when_the_owner_trusted_the_fleet(self) -> None:
-        root = make_fleet(workspace="clone")
-        self.owner_trusts(root)
-        with no_sessions():
-            fleet_migrate.migrate(root, run=True)
-        self.assertTrue((clone_of(root, "a") / ".git").is_file())
-        self.assertTrue(trust.is_trusted(clone_of(root, "a")))
-
-    def test_an_untrusted_fleet_is_never_marked_by_a_migration(self) -> None:
-        root = make_fleet(workspace="clone")
-        with no_sessions():
-            fleet_migrate.migrate(root, run=True)
-        self.assertFalse(trust.is_trusted(clone_of(root, "a")))
 
 
 if __name__ == "__main__":

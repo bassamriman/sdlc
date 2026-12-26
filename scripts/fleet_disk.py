@@ -195,14 +195,15 @@ def fleet_folders(root: Path, deadline: float | None) -> tuple[dict, dict, dict]
 
 
 def used(root: Path, listing: list[dict], seconds: float) -> Used:
-    """One walk under one time limit; the fleet's own sessions first, everyone else's last."""
+    """One walk under one time limit; the fleet's own sessions first, everyone else's last, and of those the records, which
+    are few files, before the job folders, which can take all the time there is."""
     deadline, seen = clock() + seconds, set()
     found = sessions(root, listing)
     jobs = {n: measure(paths, seen, deadline) for n, paths in found.jobs.items()}
     records = {n: measure(paths, seen, deadline) for n, paths in found.records.items()}
     shared, workspaces, copies = fleet_folders(root, deadline)
-    return Used(jobs, records, shared, workspaces, copies,
-                measure(found.other_jobs, seen, deadline), measure(found.other_records, seen, deadline))
+    other_records = measure(found.other_records, seen, deadline)
+    return Used(jobs, records, shared, workspaces, copies, measure(found.other_jobs, seen, deadline), other_records)
 
 
 def usage(root: Path) -> tuple[dict, dict, dict, int]:

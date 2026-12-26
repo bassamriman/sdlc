@@ -19,6 +19,7 @@ import fleetpatch  # isort: skip  (first: it puts scripts/ on the path)
 import test_0hermetic  # noqa: F401  # isort: skip  (HOME is a scratch folder before anything reads it)
 
 import bus
+import fleet
 import fleet_disk
 import fleet_lifecycle
 import fleet_reap
@@ -144,6 +145,21 @@ class Show(Claude):
         for start in ("a ", "b ", "shared", "other sessions"):
             self.assertIn("at least", line(report, start))
         self.assertTrue(report["agents"]["a"]["at_least"])
+
+    def test_others_records_are_read_before_their_job_folders_which_can_take_the_whole_time(self) -> None:
+        root = make_fleet()
+        folder = self.job(4, "not ours", MB)
+        self.record(5, MB, "their-project")
+        real, order = fleet_disk.walk, []
+
+        def noted(path, seen, skip=frozenset(), deadline=None):
+            order.append(str(path))
+            return real(path, seen, deadline=deadline)
+
+        with unittest.mock.patch.object(fleet_disk, "walk", noted):
+            fleet_disk.du(root)
+        last_record = max(i for i, p in enumerate(order) if "their-project" in p)
+        self.assertLess(last_record, order.index(str(folder)))
 
     def test_tens_of_thousands_of_small_files_stay_quick(self) -> None:
         root = make_fleet()
@@ -368,6 +384,43 @@ class EndOfLife(Claude):
 
     def released(self, root: Path) -> list:
         return [r["agent"] for r in fleet_reap.reap(root, run=True, finished=False)["removed"]]
+
+
+class MigrateIsGone(Claude):
+    def full_clones(self) -> Path:
+        root = make_fleet(workspace="clone")
+        path = root / ".sdlc" / "fleet.json"
+        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "workspace"}))
+        return root
+
+    def printed(self, root: Path, *argv: str) -> tuple[int, str]:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), no_sessions(), \
+                unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(root)}):
+            code = fleet.main(list(argv))
+        return code, out.getvalue()
+
+    def test_the_verb_is_unknown(self) -> None:
+        self.assertNotIn("migrate", fleet.VERBS)
+        self.assertNotEqual(self.printed(self.full_clones(), "migrate", "--run")[0], 0)
+
+    def test_a_fleet_of_full_clones_keeps_working(self) -> None:
+        root = self.full_clones()
+        save_done(clone_of(root, "a"))
+        self.assertEqual(self.printed(root, "status")[0], 0)
+        self.assertEqual(self.printed(root, "du")[0], 0)
+        with no_sessions():
+            self.assertEqual(fleet_reap.reap(root, run=True, finished=False)["removed"], [])
+        self.assertEqual(self.printed(root, "retire", "a", "--run")[0], 0)
+        self.assertTrue((clone_of(root, "a") / ".git").is_dir())
+        self.assertIn("a", fleet.waves(root)["done"])
+
+    def test_du_prints_text_and_json_when_asked(self) -> None:
+        root = make_fleet()
+        code, text = self.printed(root, "du")
+        self.assertEqual(code, 0)
+        self.assertTrue(text.startswith("fleet epic: "), text)
+        self.assertIn("job_bytes", json.loads(self.printed(root, "du", "--json")[1])["agents"]["a"])
 
 
 if __name__ == "__main__":

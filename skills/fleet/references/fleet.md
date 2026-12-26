@@ -43,8 +43,8 @@ The bus file is the record; `send` gets the message to the recipient, and a live
 - Each source repository is cloned once into `<root>/.sdlc/repos/`; every agent gets a linked worktree of it, so trusting the store once covers its agents. `"workspace": "clone"`, or a worktree that cannot be added, gives a `git clone --reference` of the store instead.
 - Dependencies: the stack pack's `deps` (`lockfile`, `dir`, `command`, `shared`) run once per lockfile hash; shared folders are copied with `cp -c` (copy on write). `"deps": [...]` replaces the list, `false` turns it off. `fleet.py deps --run` follows changed lockfiles.
 - Caches: `TURBO_CACHE_DIR` (and `PLAYWRIGHT_BROWSERS_PATH` when the user has no browsers yet) point under `<root>/.sdlc/cache`; npm, pnpm and uv keep their per-user caches.
-- `"limits": {"free_gb": 20, "disk_gb": 30}`: nothing launches under `free_gb` free (default 20) or once the fleet uses `disk_gb`. `fleet.py du` shows bytes per agent and shared; the watcher warns first.
-- Cleanup (`cleanup` gate): `orchestrate` removes a done agent's worktree once its PR merged and nothing is unpushed; the branch stays. At the epic's end installs and caches go too. `fleet.py sweep` lists stale clones of any fleet; `fleet.py migrate [--run]` converts full clones (gate `clone_delete`).
+- `"limits": {"free_gb": 20, "disk_gb": 30}`: nothing launches under `free_gb` free (default 20) or once the fleet uses `disk_gb`. `fleet.py du` (`--json`) shows workspaces, job folders, session records and shared, largest first; the watcher warns first.
+- Cleanup (`cleanup` gate): `orchestrate` removes a done agent's worktree once its PR merged and nothing is unpushed; the branch stays. At the epic's end installs and caches go too. `fleet.py sweep` lists stale clones of any fleet.
 
 ## Trust
 Claude Code keys folder trust on the repository. A fleet keeps one store per source under `<root>/.sdlc/repos/` and gives each agent a linked working copy of it, so the folder looked up is the store: marking the agent folder is not enough, and a hand-written alias that marks only `<root>/<agent>/<repo>` prints trusted while the launch is still refused.
