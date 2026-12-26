@@ -27,7 +27,8 @@ SHOWN = 3
 REPLAY_S = 20  # a hook has 30 s in all: a replay gives up first and says why
 SURE_MOVES = re.compile(  # the plain cds a line starts with, among settings that cannot fail: what follows runs where they led
     r"\A\s*(?:(?:cd[ \t]+[^;&|\n()<>{}]*?(?:[ \t]*\d?>{1,2}[ \t]*(?:&\d|[^\s;&|<>]+))*[ \t]*(?:&&|;|\n|\|\|[ \t]*exit\b[^;&|\n]*(?:;|\n|&&))"
-    r"|(?:set[ \t]+[-+][^;&|\n()<>]*|(?:export[ \t]+)?\w+=[^\s;&|()<>]*[ \t]*)(?:&&|;|\n))\s*)*")
+    r"|(?:set[ \t]+[-+][^;&|\n()<>]*|(?:export[ \t]+)?\w+=[^\s;&|()<>`]*[ \t]*)(?:&&|;|\n))\s*)*")
+RUNS_AGAIN = re.compile(r"(?<![\w$./-])(?:for|while|until|function)(?![\w./-])|\(\s*\)")  # a loop or a function body
 MOVES = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 OPENERS = frozenset({"then", "do", "else", "if", "while", "!"})
 NO_REPOSITORY = "its folder is not a repository yet; run git init in its own command first"
@@ -170,6 +171,8 @@ def read_line(command: str, cwd: Path) -> Line:
         line.read(words_of(segment))
         for _ in range(-opened):
             line.folder = outside.pop() if outside else line.folder
+    if RUNS_AGAIN.search(shown):  # a cd written after the commit can still run before it
+        line.doubted = line.doubted or line.lost
     return line
 
 

@@ -209,7 +209,9 @@ class Judged(unittest.TestCase):
                         "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x",
                         "test -f x && cd other || true; git commit -m x", "test -f x && cd other || git commit -m x",
                         "cd other 2>&1 | cat; git commit -m x", "cd other >/dev/null 2>&1 & git commit -m x",
-                        "A=1 false && cd other; git commit -m x"):
+                        "A=1 false && cd other; git commit -m x",
+                        "cd other; save() { git commit -am x; }; save; cd ..; save",
+                        "cd other; for d in .. .; do git commit -am x; cd $d; done", "V=`./v.sh` && cd other; git commit -m x"):
             with self.subTest(command):
                 self.assertIn(self.here, self.folders(command))
 

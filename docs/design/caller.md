@@ -64,7 +64,7 @@ The same reading serves the push, pull request, merge and branch delete gates: e
 line hands on. A merge handed to something else is never allowed outright.
 
 A commit is judged where it goes. When the line does not say that for sure (a `cd` it cannot read or follow, one that may
-not run, one that is not among the plain cds the line starts with, settings and comments aside, and that stands before a commit) and no commit found is in the session's repository,
+not run, one that is not among the plain cds the line starts with, settings and comments aside, and that stands before a commit (anywhere on a line with a loop or a function)) and no commit found is in the session's repository,
 the session's own folder is judged too. A `( )` group gives the folder back when it closes. Staging is told apart by repository, however its folder is spelled. A
 replay gives up after 20 s and says so, inside the hook's own 30 s. The stash is also kept from the ref commands that name
 it by its short form or take every log.
