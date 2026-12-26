@@ -156,7 +156,7 @@ def slot(stack: dict):
 
     nested = check.HELD in os.environ
     try:
-        with check.check_slot(stack):
+        with check.check_slot(stack, "land"):
             yield
     finally:
         if not nested:
