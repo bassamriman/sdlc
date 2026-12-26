@@ -11,6 +11,7 @@ from pathlib import Path
 
 import drift
 import gates
+import plugin_update
 import record
 import state as st
 
@@ -38,6 +39,8 @@ try:
     drift.refresh(plugin_root)
 except Exception:  # a missing git or an unwritable data folder must not cost the rest of the session start
     pass
+with contextlib.suppress(Exception):  # an unwritable fleet folder: the session then shows as unknown
+    plugin_update.record_loaded(plugin_root, event)
 if workspace := os.environ.get("SDLC_AGENT_WORKSPACE"):
     pinned, live = os.environ.get("SDLC_GATES", ""), gates.live()
     shown = ",".join(f"{k}={v}" for k, v in live.items()) if live else pinned or "default"

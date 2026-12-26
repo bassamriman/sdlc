@@ -38,6 +38,8 @@ MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|c
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 LEASE = re.compile(r"(^|\s)--force-(?:with-lease(=\S*)?|if-includes)(?=\s|$)")  # no force by themselves
 FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust)\b(?P<rest>[^|&;]*)""")
+PLUGIN_VERB = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?(?:"[^"\n]*fleet\.py"|'[^'\n]*fleet\.py'|[^\s;&|"']*fleet\.py)"""
+                         r"""\s+["']?plugin["']?(?![\w-])(?P<rest>[^|&;\n]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
@@ -50,6 +52,10 @@ def ask(gate: str, text: str, mode: str | None, command: str) -> None:
     if not gates.unattended(mode):
         return decide("ask", text)
     notify.gate_blocked(gate, command)
+    if gate == "plugin_update":  # nothing to save as blocked: the owner does it, or nobody
+        own = Path(__file__).with_name("fleet.py")
+        return decide("deny", f"{text}; nobody answers prompts in this mode, so it is denied. The owner runs it in a terminal "
+                              f"of their own: python3 {own} plugin --update --run")
     decide("deny", text + gates.next_step(gate))
 
 
@@ -545,6 +551,8 @@ def behind_base(command: str, cwd: str | None) -> bool:
 
 def fleet_gate(command: str) -> str | None:
     """The gate an orchestrator's fleet.py command acts under; a dry run (no --run) acts on nothing."""
+    if updates_plugin(command):
+        return "plugin_update"
     found = FLEET.search(command)
     if not found or "--run" not in found.group("rest").split():
         return None
@@ -554,6 +562,13 @@ def fleet_gate(command: str) -> str | None:
     if verb == "retire":
         return "clone_delete" if "--delete-clone" in rest else "retire"
     return {"prune": "cleanup", "cleanup": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
+
+
+def updates_plugin(command: str) -> bool:
+    """`fleet.py plugin` with --run, or with a word only the shell can tell."""
+    found = PLUGIN_VERB.search(command)
+    words = [word.strip("\"'") for word in found.group("rest").split()] if found else []
+    return any(word == "--run" or "$" in word or "`" in word for word in words)
 
 
 def gate_asked(command: str, gate: dict) -> tuple[str, str] | None:

@@ -42,7 +42,7 @@ def line(root: Path) -> str | None:
     count = behind(root)
     if not count:
         return None
-    return f"sdlc plugin is {count} commit{'s' if count != 1 else ''} behind its origin: git -C {root} pull --ff-only, then /reload-plugins."
+    return f"sdlc plugin is {count} commit{'s' if count != 1 else ''} behind its origin: python3 {root / 'scripts' / 'fleet.py'} plugin --update"
 
 
 if __name__ == "__main__":

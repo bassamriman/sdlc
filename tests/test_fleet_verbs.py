@@ -22,7 +22,7 @@ REACHES = {"init": "init", "waves": "waves", "launch": "launch", "relaunch": "re
            "pause": "pause", "resume": "resume", "reset": "reset", "rename": "rename", "retire": "retire", "agents": "agents_table",
            "view": "view", "ide": "ide", "trust": None, "prune": "prune", "orchestrate": "orchestrate", "du": "du", "cleanup": "reap",
            "sweep": "sweep", "deps": "sync_deps", "land": "land", "standing": None, "sync": "sync", "watch": "watch",
-           "status": "status_report", "ask": None, "answer": None}
+           "status": "status_report", "ask": None, "answer": None, "plugin": None}
 
 
 def documented() -> list[str]:
@@ -70,6 +70,7 @@ class Verbs(unittest.TestCase):
             with contextlib.ExitStack() as stack:
                 mocks = {n: stack.enter_context(fleetpatch.patch(n, return_value={})) for n in names}
                 mocks["trust"] = stack.enter_context(unittest.mock.patch("trust.command", return_value=0))
+                mocks["plugin"] = stack.enter_context(unittest.mock.patch("plugin_update.command", return_value=0))
                 mocks["standing"] = stack.enter_context(unittest.mock.patch("fleet_standing.cli", return_value=0))
                 mocks["ask"] = mocks["answer"] = stack.enter_context(unittest.mock.patch("decisions.command", return_value=0))
                 stack.enter_context(fleetpatch.patch("log_usage"))

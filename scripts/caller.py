@@ -256,6 +256,8 @@ def changes(cmd: str, args: list[str]) -> bool:
     words and only hands over a message already on the bus."""
     if cmd == "wake" and {"--once", "--run"} <= set(args) and "--force-restart" not in args:
         return False
+    if cmd == "plugin":
+        return {"--update", "--run"} <= set(args)
     if cmd == "standing":
         return args[:1] in (["once"], ["run"])
     return cmd in ALWAYS or (cmd in WITH_RUN and "--run" in args)
