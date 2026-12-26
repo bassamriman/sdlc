@@ -110,7 +110,8 @@ def holding_message(root: Path, agent: dict) -> dict | None:
 
 
 def held_line(root: Path, name: str, message: dict) -> str:
-    remedy = ("it is retired and is not woken, so nothing reads it and the folder stays: `bus.py log` shows you the message"
+    remedy = (f"it is retired and is not woken, so nothing reads it: `fleet.py retire {name} --force --delete-clone --run` "
+              f"releases the folder and keeps the message in .sdlc/archive/{name}/unread.md"
               if name in retired(root) else
               f"a finished session does not read on its own: `fleet.py wake {name} --run` lets it read it")
     return f"an unread message from {message['from']} to {message['to']} ({message['ts'][:16]}) keeps its folder, and {remedy}"
@@ -160,9 +161,10 @@ def workspace_bytes(repo: Path) -> int:
     return allocated(repo, set(), {str(c) for c in shared_copies(repo)})
 
 
-def remove(root: Path, agent: dict) -> None:
+def remove(root: Path, agent: dict) -> str:
     """The one way a folder is given up: keep what the fleet still reads (status, PR) before it goes. Only an agent that
-    is done is recorded, since the record makes it count as done."""
+    is done is recorded, since the record makes it count as done; returns its status. Whatever cannot be written here
+    raises before anything is removed."""
     repo, name = repo_dir(root, agent), agent["name"]
     status = read_status(root, agent)
     archive = root / ".sdlc" / "archive" / name
@@ -170,20 +172,28 @@ def remove(root: Path, agent: dict) -> None:
     if (repo / ".sdlc").is_dir():
         shutil.copytree(repo / ".sdlc", archive, dirs_exist_ok=True)
     carry(repo, archive / "ignored", skip={*CLEAN_DEFAULT, ".venv", ".sdlc", ".claude"})  # env files and the like
+    if unread := bus.pending(root, name):
+        with (archive / "unread.md").open("a") as out:
+            out.write("".join(f"{line}\n" for line in bus.lines(unread)))
     remove_workspace(repo)
     if status["status"] == "done":
         _store(reaped_file(root), {**_load(reaped_file(root), {}), name: {"pr": status["pr"]}})  # only what really went
+    return status["status"]
 
 
 def release(root: Path, plan: dict, agent: dict) -> str | None:
     """Give up the folder the way the cleanup does, or clean a kept clone; why it could not."""
     if plan["clone"] != "kept":
         repo = Path(plan["clone"])
+        unread = bus.lines(bus.pending(root, agent["name"]))
         try:
-            if repo.exists():
-                remove(root, agent)
+            status = remove(root, agent) if repo.exists() else "done"
         except (NotRemoved, OSError, shutil.Error) as e:
             return str(e)
+        if unread:
+            plan["unread"], plan["unread_kept_in"] = unread, str(root / ".sdlc" / "archive" / agent["name"] / "unread.md")
+        if status != "done":
+            plan["done"] = f"not recorded as done: the epic waits for it until `fleet.py reset {agent['name']} --run` or it leaves fleet.json"
         if repo.parent.is_dir() and {p.name for p in repo.parent.iterdir()} <= {"BRIEF.md"}:  # an outbox or notes stay
             shutil.rmtree(repo.parent)
     elif os.environ.get("SDLC_AGENT_NAME") != plan["agent"]:  # a self-retiring agent's session is still running; prune cleans its clone later

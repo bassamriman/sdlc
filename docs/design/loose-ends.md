@@ -1,6 +1,6 @@
 # Loose ends: an epic that ends, no wake for nothing, input that is checked
 
-Repairs: 21, 22, 33, 41
+Repairs: 15, 21, 22, 24, 33, 41, 46, 49
 
 ## One way out of a folder
 `retire --delete-clone` and the cleanup give up a folder through the same function. The saved state and the ignored files go
@@ -31,3 +31,27 @@ signalled only while one recorded process, with that start time, is still in it.
 
 Not done, and said in the output instead: a session with no process, or no process list, gives nothing to prove by, so
 nothing is ended. A process that left its group for one of its own is not followed.
+
+## Unread messages of a finished agent
+The cleanup still keeps such a folder. `retire <agent> --force --delete-clone --run` releases it: the unread messages go to
+`.sdlc/archive/<agent>/unread.md` and are printed. With `--delete-clone`, `--force` skips only the unread and the saved-status
+checks. A session at work or waiting on a person, sessions that cannot be listed, a process that did not stop, unpushed work,
+an archive that cannot be written and a removal git refuses all still keep the folder.
+
+A group of shells is also left when it holds a claude process, or a process that does not descend from the session.
+
+## No wake for nothing
+```mermaid
+sequenceDiagram
+  participant S as step
+  participant O as origin
+  participant L as step lock
+  S->>O: base tip, fetch for open PRs (time limit, no lock)
+  O-->>S: an answer, or none: nothing is reported behind
+  S->>L: take
+  L-->>S: held: read the gates, order rebases, wake
+```
+- A quiet message is not counted by the watcher: not in its signature and not as a reason to wake the orchestrator.
+- A wake the fleet sends itself takes the step lock and then reads the wake gate.
+- A rebase order and a broadcast ask for a save only if the status changed.
+- A place in the check queue untouched for 30 seconds is a waiter that hangs, and counts as no work.

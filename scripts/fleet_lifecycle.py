@@ -97,11 +97,12 @@ def retire_plan(root: Path, agent: dict, args: list[str], listing: list[dict] | 
             "freed_bytes": size["freed_bytes"], "freed": human(size["freed_bytes"]), "clean": clean_names(root) if keep else []}
 
 
-def keep_reasons(root: Path, agent: dict, listing: list[dict] | None = None) -> list[str]:
-    """Why this agent's session still has something to do. A self-retiring agent is busy by definition."""
+def keep_reasons(root: Path, agent: dict, listing: list[dict] | None = None, *, forced: bool = False) -> list[str]:
+    """Why this agent's session still has something to do. A self-retiring agent is busy by definition. `forced` leaves
+    only what stopping it would cut off."""
     name = agent["name"]
-    saved, unread = agent_saved(root, agent), bus.unread_count(root, name)
-    reasons = [] if saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
+    saved, unread = agent_saved(root, agent), 0 if forced else bus.unread_count(root, name)
+    reasons = [] if forced or saved.startswith("done") else [f"its saved status is {saved!r}, not done"]
     if unread:
         reasons.append(f"it has {unread} unread message(s)")
     if os.environ.get("SDLC_AGENT_NAME") != name and (state := session_state(root, name, listing)) in ("busy", "waiting"):
@@ -136,7 +137,8 @@ def retire_run(root: Path, plan: dict) -> str | None:
 def retire(root: Path, args: list[str]) -> int:
     """`retire <agent> [--force] [--delete-clone] [--run]`: end a done agent's session, which stays listed and marked retired.
     Refused, unless --force, while it has unread messages, is busy, or has not itself saved done. The clone stays unless
-    --delete-clone, which refuses while anything is unpushed; the fleet.json record stays for dependents."""
+    --delete-clone, which keeps it while anything is unpushed, and which --force does not let remove a folder a session is
+    at work in; the fleet.json record stays for dependents."""
     name = known_agent(root, args)
     if name is None:
         return 2
@@ -145,9 +147,10 @@ def retire(root: Path, args: list[str]) -> int:
     if "--delete-clone" in args and "--run" in args and (listing := listing_or_none()) is None:  # also with --force
         print(f"{name} is not retired: the sessions could not be listed (claude agents); nothing was changed")
         return 2
-    reasons = [] if "--force" in args else keep_reasons(root, agent, listing)
+    forced = "--force" in args
+    reasons = [] if forced and "--delete-clone" not in args else keep_reasons(root, agent, listing, forced=forced)
     if reasons:
-        print(f"{name} is not retired: {'; '.join(reasons)}. Pass --force to retire it anyway.")
+        print(f"{name} is not retired: {'; '.join(reasons)}." + ("" if forced else " Pass --force to retire it anyway."))
         return 2
     plan = retire_plan(root, agent, args, listing)
     if "--run" in args and (why := retire_run(root, plan)):

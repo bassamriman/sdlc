@@ -87,6 +87,23 @@ def unpushed(repo: Path, base: str | None = None) -> list[str]:
     return list(dict.fromkeys([*unknown, *stashes, *lost]))
 
 
+def fetched(repo: Path, base: str) -> bool:
+    try:
+        return subprocess.run(["git", "fetch", "-q", "origin", "--", base], cwd=repo, capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def contains_base(repo: Path, base: str, *, fetch: bool = True) -> bool:
+    """False only when the clone, with a fresh origin ref, lacks the base tip: unknown must not produce a "rebase" order."""
+    if fetch and not fetched(repo, base):
+        return True
+    try:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
 def add_publish_remote(source: str, repo: Path) -> None:
     """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
     url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
@@ -115,7 +132,7 @@ def ensure_store(root: Path, agent: dict) -> Path:
     """The fleet's one copy of this source, fetched; created on first use with its HEAD detached so every branch is free."""
     store, source = store_dir(root, agent), source_of(agent)
     if store.exists():
-        run_git(store, "fetch", "-q", "origin")
+        git_try(store, "fetch", "-q", "origin")  # a time limit: a reset asks this while it holds the fleet's step
         return store
     store.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--quiet", "--no-checkout", source, str(store)], check=True)

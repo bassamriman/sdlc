@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import signal
 import subprocess
@@ -13,8 +14,14 @@ import unittest.mock
 from pathlib import Path
 
 import fixtures  # noqa: F401  (puts scripts/ on sys.path)
-import fleet
 import fleetpatch
+import bus
+import fleet
+import fleet_delivery
+import fleet_reap
+import fleet_single
+import fleet_watch
+import fleet_waves
 from test_store_reap import no_sessions, save_done
 from test_store_worktree import Hermetic, clone_of, make_fleet
 
@@ -119,6 +126,87 @@ class StopsWhenACommandFails(Hermetic):
         self.assertTrue((clone_of(root, "a") / ".sdlc" / "context.md").is_file())
 
 
+class UnreadMail(Hermetic):
+    """A done agent with unread messages has one way out: retire --force --delete-clone, and nothing else is skipped."""
+
+    def held(self, status: str = "done") -> Path:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"), status)
+        bus.send((root, bus.ORCHESTRATOR), "a", "one more thing")
+        return root
+
+    def out_of(self, root: Path, state: str = "absent", **patched) -> tuple[int, str]:
+        out = io.StringIO()
+        with no_sessions(), fleetpatch.patch("session_id", return_value=None), fleetpatch.patch("session_state", return_value=state), \
+                contextlib.redirect_stdout(out):
+            code = fleet.retire(root, ["a", "--force", "--delete-clone", "--run"])
+        return code, out.getvalue()
+
+    def test_the_messages_are_archived_and_named(self) -> None:
+        root = self.held()
+        code, said = self.out_of(root)
+        self.assertEqual(code, 0)
+        self.assertIn("one more thing", said)
+        self.assertIn("one more thing", (root / ".sdlc" / "archive" / "a" / "unread.md").read_text())
+        self.assertEqual(fleet.waves(root)["done"], ["a"])
+
+    def test_an_unfinished_agent_is_said_not_to_be_done(self) -> None:
+        code, said = self.out_of(self.held("blocked"))
+        self.assertEqual(code, 0)
+        self.assertIn("not recorded as done", said)
+
+    def stays(self, root: Path, code: int, expected: int) -> None:
+        self.assertEqual((code, clone_of(root, "a").exists(), fleet.waves(root)["done"] if expected else []), (expected, True, fleet.waves(root)["done"] if expected else []))
+
+    def test_a_session_at_work_is_still_refused(self) -> None:
+        for state in ("busy", "waiting"):
+            with self.subTest(state):
+                root = self.held()
+                code, _ = self.out_of(root, state)
+                self.assertEqual((code, clone_of(root, "a").exists(), fleet.retired(root)), (2, True, set()))
+
+    def test_unpushed_work_still_keeps_the_folder(self) -> None:
+        root = self.held()
+        (clone_of(root, "a") / "new.py").write_text("x")
+        code, said = self.out_of(root)
+        self.assertEqual((code, clone_of(root, "a").exists()), (0, True))
+        self.assertIn("new.py", said)
+
+    def test_sessions_that_cannot_be_listed_still_refuse(self) -> None:
+        root = self.held()
+        with fleetpatch.patch("listing_or_none", return_value=None), contextlib.redirect_stdout(io.StringIO()):
+            code = fleet.retire(root, ["a", "--force", "--delete-clone", "--run"])
+        self.assertEqual((code, clone_of(root, "a").exists()), (2, True))
+
+    def test_a_process_that_did_not_stop_still_refuses(self) -> None:
+        root = self.held()
+        with no_sessions(), fleetpatch.patch("session_id", return_value="0" * 36), fleetpatch.patch("stop_and_wait", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = fleet.retire(root, ["a", "--force", "--delete-clone", "--run"])
+        self.assertEqual((code, clone_of(root, "a").exists()), (1, True))
+
+    def test_an_archive_that_cannot_be_written_removes_nothing(self) -> None:
+        root = self.held()
+        (root / ".sdlc" / "archive").mkdir(parents=True, exist_ok=True)
+        (root / ".sdlc" / "archive" / "a").write_text("a file where the folder belongs")
+        code, _ = self.out_of(root)
+        self.assertEqual((code, clone_of(root, "a").exists(), fleet.retired(root)), (1, True, set()))
+
+    def test_messages_that_cannot_be_written_remove_nothing(self) -> None:
+        root = self.held()
+        (root / ".sdlc" / "archive" / "a" / "unread.md").mkdir(parents=True)
+        code, _ = self.out_of(root)
+        self.assertEqual((code, clone_of(root, "a").exists(), fleet.retired(root)), (1, True, set()))
+
+    def test_the_cleanup_names_the_command_for_a_retired_agent(self) -> None:
+        root = self.held()
+        fleet._store(fleet.retired_file(root), ["a"])
+        with no_sessions():
+            report = fleet_reap.reap(root, run=True, finished=False)
+        self.assertIn("fleet.py retire a --force --delete-clone --run", report["kept"][0]["why"])
+        self.assertTrue(clone_of(root, "a").exists())
+
+
 def gone(pid: int) -> bool:
     """No such process, or one that has ended and is only waiting to be collected."""
     said = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False).stdout.strip()
@@ -188,6 +276,23 @@ class Shells(Hermetic):
         with unittest.mock.patch.object(self.shells.os, "getpgrp", return_value=self.leader):
             self.assertEqual(self.shells.of_session(self.session.pid), {})
 
+    def test_a_group_with_a_claude_process_is_left(self) -> None:
+        with unittest.mock.patch.object(self.shells, "commands", return_value={self.child: "claude bg-spare"}):
+            found = self.found()
+            self.assertEqual(found, {self.leader: set()})
+            self.assertEqual(self.shells.end(found), ([], [self.leader]))
+        self.assertFalse(gone(self.child))
+
+    def test_a_group_with_a_member_that_is_no_descendant_is_left(self) -> None:
+        stranger = {999999: (1, self.leader, "long ago")}
+        with unittest.mock.patch.object(self.shells, "table", return_value={**self.shells.table(), **stranger}):
+            self.assertEqual(self.found(), {self.leader: set()})
+
+    def test_only_a_claude_program_reads_as_claude(self) -> None:
+        for command in ("claude bg-spare", "/x/share/claude/versions/2.1 --flag", "node /n/@anthropic-ai/claude-code/cli.js"):
+            self.assertTrue(self.shells.is_claude(command), command)
+        self.assertFalse(self.shells.is_claude("/bin/zsh -c source /h/.claude/shell-snapshots/s.sh"))
+
     def retire_session(self, row: dict) -> str:
         root = make_fleet(names=("a",))
         out = io.StringIO()
@@ -206,6 +311,74 @@ class Shells(Hermetic):
     def test_retire_of_a_session_with_no_process_says_that_none_were_ended(self) -> None:
         self.assertIn("none were ended", self.retire_session({}))
         self.assertFalse(gone(self.child))
+
+
+class NothingForNothing(Hermetic):
+    def test_a_quiet_message_never_wakes_the_orchestrator(self) -> None:
+        root = make_fleet(names=("a",))
+        with fleetpatch.patch("base_sha", return_value="1" * 40):
+            before = fleet_watch.watch_signature(root)
+            bus.send((root, "a"), bus.ORCHESTRATOR, "for information", quiet=True)
+            self.assertEqual(fleet_watch.watch_signature(root), before)
+            with no_sessions(), fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now") as wake, \
+                    fleetpatch.patch("retry_owed"), fleetpatch.patch("write_status"):
+                self.assertEqual(fleet_watch.watch_tick(root, before, False)[1], False)
+        wake.assert_not_called()
+
+    def test_a_wake_gate_closed_while_the_wake_waited_for_the_lock_wakes_nobody(self) -> None:
+        root = make_fleet(names=("a",))
+        bus.send((root, bus.ORCHESTRATOR), "a", "news")
+        real = fleet_single.locked
+
+        def closed_meanwhile(handle) -> bool:
+            spec = root / ".sdlc" / "fleet.json"
+            spec.write_text(json.dumps({**json.loads(spec.read_text()), "gates": {"wake": "ask"}}))
+            return real(handle)
+
+        for args in (["a", "--once", "--run"], None):
+            with self.subTest(args), fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("sync"), \
+                    fleetpatch.patch("wake_command", return_value="claude --resume x"), fleetpatch.patch("wake_now") as wake, \
+                    unittest.mock.patch.object(fleet_single, "locked", side_effect=closed_meanwhile), contextlib.redirect_stdout(io.StringIO()):
+                fleet.wake(root, args) if args else fleet.wake_active(root, run=True)
+                wake.assert_not_called()
+
+    def test_a_step_asks_the_network_for_the_base_outside_the_lock(self) -> None:
+        root = make_fleet(names=("a",))
+        save_done(clone_of(root, "a"), "pr-open")
+        real, held = subprocess.run, []
+
+        def run(command, *args, **kwargs):
+            if command[0] == "git" and {"fetch", "ls-remote"} & set(command):
+                held.append((command[-1], root in fleet_single.holding, kwargs.get("timeout")))
+            return real(command, *args, **kwargs)
+
+        with no_sessions(), fleetpatch.patch("start_watch"), fleetpatch.patch("sync"), fleetpatch.patch("launch_new", return_value=[]), \
+                unittest.mock.patch.object(subprocess, "run", side_effect=run):
+            fleet.orchestrate(root, run=True, read=False)
+        self.assertTrue(held)
+        self.assertEqual([h for h in held if h[1] or not h[2]], [])
+
+    def test_a_rebase_order_and_a_broadcast_ask_for_no_save_of_an_unchanged_status(self) -> None:
+        root = make_fleet(names=("a",))
+        with no_sessions(), fleetpatch.patch("wake_now", return_value=True) as wake:
+            fleet_waves.order_rebase(root, [{"name": "a"}], "1" * 40, run=True)
+        with fleetpatch.patch("session_state", return_value="idle"), fleetpatch.patch("wake_now") as broadcast:
+            fleet.wake_active(root, run=True)
+        said = [r["text"] for r in bus.all_messages(root)] + [c.args[2] for c in [*wake.call_args_list, *broadcast.call_args_list]]
+        self.assertEqual(len(said), 3)
+        for text in said:
+            self.assertIn("Save only if your status changed.", text)
+        self.assertNotIn("then /sdlc:save", " ".join(said))
+
+    def test_a_waiter_that_hangs_is_no_work(self) -> None:
+        root = make_fleet(names=("a",))
+        slots = root / ".sdlc" / "slots"
+        slots.mkdir(parents=True, exist_ok=True)
+        place = slots / f"wait-1-1-{os.getpid()}.lock"
+        place.write_text(json.dumps({"agent": "a", "pid": os.getpid(), "since": time.time(), "waits": "check"}))
+        self.assertTrue(fleet_delivery.holds_slot(root, "a"))
+        os.utime(place, (time.time() - 31, time.time() - 31))
+        self.assertFalse(fleet_delivery.holds_slot(root, "a"))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 from fleet_clean import prune
 from fleet_delivery import ending, overdue, post
@@ -19,6 +20,7 @@ from fleet_refusals import refusal_file, refused_launch, tell_untrusted, untrust
 from fleet_core import _load, _store, active, launched_file, load_fleet, parked, repo_dir, waves
 from fleet_single import BUSY, LAUNCH_GRACE, held_step, is_lost, one_each, recently_launched, record_started, refuse_second, start, turn  # noqa: F401
 from fleet_state import landed, pr_merged
+from fleet_store import contains_base, fetched
 from fleet_wakes import Reason, agent_head, dependency_prs, keys_of
 from fleet_launch import launch_command, orchestrator_command, sync
 from fleet_sessions import WAKEABLE, listing_or_none, session_state, wake_now
@@ -65,7 +67,7 @@ def start_ready(root: Path, ready: list[str], *, run: bool) -> list[str]:
     return ran if run else started
 
 
-def wake_reasons(root: Path, entry: dict) -> list[str]:
+def wake_reasons(root: Path, entry: dict, origin: Origin | None = None) -> list[str]:
     name, reasons = entry["name"], []
     if fleet_wakes.unread_key(root, name):
         reasons.append(Reason("you have unread fleet messages", fleet_wakes.unread_key(root, name)))
@@ -75,7 +77,7 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     elif (entry["status"] == "blocked" or entry["status"] == "waiting" and entry.get("who") != "owner") and not gate and not entry["cannot_land_until"] and (prs := dependency_prs(root, name)):
         # nothing left to wait on reads the same as never having had a dependency: prs tells them apart
         reasons.append(Reason(f"your merge dependencies landed ({prs}): /sdlc:rebase, /sdlc:check, then follow the merge rule in your brief", f"deps:{prs}"))
-    if entry["status"] == "pr-open" and landed(root, name):
+    if entry["status"] == "pr-open" and (name in origin.landed if origin else landed(root, name)):
         reasons.append(Reason("your branch is on the base now: /sdlc:load and save **Status**: done", f"landed:{entry.get('pr')}"))
     return reasons
 
@@ -94,11 +96,11 @@ def answer(root: Path, name: str, state: str, reasons: list, text: str, *, run: 
     return False
 
 
-def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], list[str]]:
+def wake_waiting(root: Path, current: dict, *, run: bool, origin: Origin | None = None) -> tuple[list[str], list[str]]:
     """Wake idle agents with unread messages, a landed merge dependency, a landed branch, or a session that stopped mid-brief."""
     woken, stalled, gone, waiting = [], [], parked(root), {} if run and fleet_wakes.gated(root, "wake") else None
     for entry in (e for e in current["running"] if e["name"] not in gone):
-        name, reasons = entry["name"], wake_reasons(root, entry)
+        name, reasons = entry["name"], wake_reasons(root, entry, origin)
         state = session_state(root, name)
         if entry["status"] == "in-progress" and not reasons and state in WAKEABLE:
             reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: waiting:<who> or blocked with the reason",
@@ -136,10 +138,25 @@ def base_sha(root: Path, fleet: dict) -> str | None:
     return None
 
 
-def base_moved(root: Path, fleet: dict, *, run: bool) -> str | None:
+class Origin(NamedTuple):
+    """What the origin and GitHub said, asked before the step's lock is taken, so nobody is held up by the network."""
+    tip: str | None
+    fetched: frozenset  # clones of open PRs whose fetch of the base worked
+    landed: frozenset  # agents with an open PR that is on the base now
+
+
+def ask_origin(root: Path) -> Origin:
+    fleet = load_fleet(root)
+    by_name = {a["name"]: repo_dir(root, a) for a in fleet["agents"]}
+    names = [e["name"] for e in waves(root)["running"] if e["status"] == "pr-open"]
+    fresh = frozenset(by_name[n] for n in names if by_name[n].exists() and fetched(by_name[n], fleet.get("base", "main")))
+    return Origin(base_sha(root, fleet), fresh, frozenset(n for n in names if landed(root, n)))
+
+
+def base_moved(root: Path, fleet: dict, *, run: bool, origin: Origin | None = None) -> str | None:
     """When the base advanced (a PR merged), tell every agent without waking any: each reads it at its next command or turn
     end. Only an open PR that lacks the new base is woken, by order_rebase."""
-    marker, now = root / bus.ORCHESTRATOR / "base.sha", base_sha(root, fleet)
+    marker, now = root / bus.ORCHESTRATOR / "base.sha", origin.tip if origin else base_sha(root, fleet)
     before = marker.read_text().strip() if marker.exists() else None
     if now is None or now == before:
         return None
@@ -164,25 +181,26 @@ def orchestrate(root: Path, *, run: bool, read: bool = True) -> dict:
     """One orchestration step, one at a time: a second one waits, and then says it was held."""
     if run:
         log_merges(root, [])  # outside the lock: it may wait on GitHub, starts nothing, and has its own lock; before any prune
+    origin = ask_origin(root)
     with turn(root, run) as mine:
-        return one_step(root, run=run, read=read) if mine else held_step(root)
+        return one_step(root, origin, run=run, read=read) if mine else held_step(root)
 
 
-def one_step(root: Path, *, run: bool, read: bool) -> dict:
+def one_step(root: Path, origin: Origin, *, run: bool, read: bool) -> dict:
     """Launch the new READY wave, wake agents that are waited on, report the inbox and what to do next."""
     if run:
         sync(root)
         one_each(root)  # before prune, which would remove a copy without a word
     fleet, current = load_fleet(root), waves(root)
-    moved = base_moved(root, fleet, run=run)
+    moved = base_moved(root, fleet, run=run, origin=origin)
     started = launch_new(root, current["ready"], run=run)
     untrusted = untrusted_agents(root, current["ready"], run=run)
-    woken, stalled = wake_waiting(root, current, run=run)
+    woken, stalled = wake_waiting(root, current, run=run, origin=origin)
     finished = len(current["done"]) == len(fleet["agents"])
     if run and not finished:
         start_watch(root)  # every step replaces a dead watcher
-    behind = behind_base(root, current) if run else []
-    ordered = order_rebase(root, behind, base_sha(root, fleet), run=run)
+    behind = behind_base(root, current, origin) if run else []
+    ordered = order_rebase(root, behind, origin.tip, run=run)
     may_prune = run and gates.current_of(load_fleet(root))["cleanup"] == "auto"  # read now: a gate change applies at once
     pruned = prune(root, finished=False, run=may_prune)  # stray copies only: finished sessions stay listed until `prune --done`
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
@@ -193,22 +211,14 @@ def one_step(root: Path, *, run: bool, read: bool) -> dict:
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
-def contains_base(repo: Path, base: str) -> bool:
-    try:
-        fetched = subprocess.run(["git", "fetch", "-q", "origin", "--", base], cwd=repo, capture_output=True, timeout=30).returncode == 0
-        return not fetched or subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True, timeout=30).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return True  # unknown is not reported: a stale origin ref must not produce a false "rebase" order
-
-
-def behind_base(root: Path, current: dict) -> list[dict]:
+def behind_base(root: Path, current: dict, origin: Origin | None = None) -> list[dict]:
     """pr-open agents whose branch lacks the base tip: two PRs green alone can break the base together. Merging is the human's
     act, so this only reports; GitHub branch protection enforces it."""
     fleet = load_fleet(root)
     by_name = {a["name"]: a for a in fleet["agents"]}
     return [{"name": e["name"], "advice": "rebase and recheck before merge"} for e in current["running"]
-            if e["status"] == "pr-open" and repo_dir(root, by_name[e["name"]]).exists()
-            and not contains_base(repo_dir(root, by_name[e["name"]]), fleet.get("base", "main"))]
+            if e["status"] == "pr-open" and (repo := repo_dir(root, by_name[e["name"]])).exists() and (not origin or repo in origin.fetched)
+            and not contains_base(repo, fleet.get("base", "main"), fetch=not origin)]
 
 
 def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) -> list[str]:
@@ -222,9 +232,9 @@ def order_rebase(root: Path, behind: list[dict], tip: str | None, *, run: bool) 
         marker.parent.mkdir(parents=True, exist_ok=True)
         if not (sent.exists() and sent.read_text().strip() == tip):  # the message goes out once per tip; only the wake is retried
             bus.send((root, bus.ORCHESTRATOR), entry["name"], f"Your PR branch lacks base {tip[:12]}: /sdlc:rebase (a pushed branch merges the base in: never rebase a pushed branch), /sdlc:check "
-                                                         "(a merge is denied until a check ran against that base), push normally, /sdlc:save pr-open, then tell the orchestrator on the bus.")
+                                                         "(a merge is denied until a check ran against that base), push normally, then tell the orchestrator on the bus. Save only if your status changed.")
             sent.write_text(tip)
-        if not fleet_wakes.gated(root, "wake") and wake_now(root, entry["name"], "Fleet: new message, act on it, then /sdlc:save.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
+        if not fleet_wakes.gated(root, "wake") and wake_now(root, entry["name"], "Fleet: new message, act on it. Save only if your status changed.", [f"behind:{tip}"]):  # a busy or absent agent is woken again next step
             marker.write_text(tip)
             ordered.append(entry["name"])
     return ordered

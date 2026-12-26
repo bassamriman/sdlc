@@ -31,23 +31,49 @@ def members(procs: dict, group: int) -> set[tuple[int, str]]:
     return {(pid, started) for pid, (_, its, started) in procs.items() if its == group}
 
 
+def commands() -> dict[int, str] | None:
+    lines = (probe(["ps", "-A", "-o", "pid=", "-o", "command="]) or "").splitlines()
+    return {int(p): c for p, _, c in (line.strip().partition(" ") for line in lines) if p.isdigit()} or None
+
+
+def is_claude(command: str) -> bool:
+    """The program, or the script an interpreter runs, is Claude Code; a path under .claude is not."""
+    parts = [part for word in command.split()[:2] for part in word.split("/")]
+    return any(part == "claude" or part.startswith("claude-code") for part in parts)
+
+
+def descendants(procs: dict, root: int) -> set[int]:
+    found, grown = set(), {root}
+    while grown:
+        grown = {pid for pid, (parent, _, _) in procs.items() if parent in grown} - found - {root}
+        found |= grown
+    return found
+
+
 def of_session(session: int) -> Groups | None:
-    """The groups of the session's shells, never the caller's own; None when nothing can be told of this session."""
-    procs = table()
-    if not procs or session <= 1 or session not in procs:
+    """The groups of the session's shells, never the caller's own; None when nothing can be told of this session. A group
+    holding a claude process, or one that does not descend from the session, is recorded with nobody, so it is left."""
+    procs, said = table(), commands()
+    if not procs or said is None or session <= 1 or session not in procs:
         return None
     ours = {0, 1, os.getpgrp(), procs[session][1]}
     leaders = {pid for pid, (parent, group, _) in procs.items() if parent == session and pid == group} - ours
-    return {group: members(procs, group) for group in leaders}
+    below = descendants(procs, session)
+
+    def ours_alone(found: set) -> bool:
+        return all(pid in below and not is_claude(said.get(pid, "")) for pid, _ in found)
+
+    return {group: found if ours_alone(found := members(procs, group)) else set() for group in leaders}
 
 
 def still(groups: Groups) -> tuple[list[int], list[int]] | None:
     """(groups proven to be the recorded ones, groups with processes that cannot be proven); None with no process list."""
-    procs = table()
-    if procs is None:
+    procs, said = table(), commands()
+    if procs is None or said is None:
         return None
     now = {group: members(procs, group) for group in groups}
-    return ([g for g in groups if now[g] & groups[g]], [g for g in groups if now[g] and not now[g] & groups[g]])
+    proven = [g for g in groups if now[g] & groups[g] and not any(is_claude(said.get(pid, "")) for pid, _ in now[g])]
+    return (proven, [g for g in groups if now[g] and g not in proven])
 
 
 def signal_groups(groups: list[int], number: int) -> None:
