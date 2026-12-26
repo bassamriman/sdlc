@@ -12,6 +12,7 @@ from pathlib import Path
 from test_store_worktree import clone_of, git, make_fleet
 
 import fleet  # noqa: E402
+import fleetpatch
 import fleet_deps  # noqa: E402
 
 
@@ -49,7 +50,8 @@ class Deps(unittest.TestCase):
         root, counter = fleet_with_deps(names=("a",))
         a = clone_of(root, "a")
         (a / "package-lock.json").write_text("v2")
-        report = fleet_deps.sync_deps(root, run=True)
+        with fleetpatch.patch("listing_or_none", return_value=[]):
+            report = fleet_deps.sync_deps(root, run=True)
         self.assertEqual(runs(counter), 2)
         self.assertEqual((a / "node_modules" / "p" / "i").read_text(), "v2")
         self.assertEqual(len(report["dropped"]), 1)

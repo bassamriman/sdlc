@@ -55,3 +55,22 @@ sequenceDiagram
 - A wake the fleet sends itself takes the step lock and then reads the wake gate.
 - A rebase order and a broadcast ask for a save only if the status changed.
 - A place in the check queue untouched for 30 seconds is a waiter that hangs, and counts as no work.
+
+## Input and display
+- `init` refuses an agent named like a folder of the fleet: `orchestrator`, `resources` or a standing agent, in any case
+  of letters. A fleet already in use is not refused for it.
+- `deps.shared` must be `true` or `false`, at every load.
+- `deps --run` takes its own look at who is at work and stops, changing nothing, when the sessions cannot be listed.
+- A merge whose branch names no agent is named by the agent that saved its PR.
+
+```mermaid
+flowchart LR
+  R[merge row] --> A{agent in the row?}
+  A -- yes --> N[that name]
+  A -- no --> P{a saved PR matches?}
+  P -- yes --> N
+  P -- no --> X[no agent]
+```
+
+The perf timeout test bounded the whole check by ten seconds, so a busy machine could fail it. It now asserts that the
+command after the sleep never ran.

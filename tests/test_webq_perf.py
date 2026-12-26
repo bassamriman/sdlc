@@ -108,7 +108,8 @@ class PerfCheckTests(PerfRepo):
 
 
 class PerfTimeoutTests(PerfRepo):
-    SLOW = "sleep 20; echo done"  # the sleep is the shell's child, so killing only the shell would leave it running
+    # the sleep is the shell's child, so killing only the shell would leave it running; "finished" appears only if it ended by itself
+    SLOW = "sleep 60; touch .sdlc/finished"
 
     def timed(self, timeout: object, command: str):
         self.stack(command)
@@ -119,11 +120,11 @@ class PerfTimeoutTests(PerfRepo):
         return self.script("check.py"), time.monotonic() - began
 
     def test_a_perf_command_over_its_timeout_is_red_and_says_so(self) -> None:
-        out, seconds = self.timed(1, self.SLOW)
+        out, _ = self.timed(1, self.SLOW)
         self.assertEqual(out.returncode, 1, out.stdout)
         self.assertIn("timed out after 1s (perf_timeout_s)", out.stdout)
         self.assertNotIn("GREEN", out.stdout)
-        self.assertLess(seconds, 10)
+        self.assertFalse((self.dir / ".sdlc" / "finished").exists(), "the check waited for the command to end by itself")
 
     # the child would live far past the limit and past every wait here, so only a kill makes it go
     LINGER = "sleep 90 & echo $! > .sdlc/child"

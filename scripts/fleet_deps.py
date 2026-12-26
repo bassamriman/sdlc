@@ -12,6 +12,7 @@ from pathlib import Path
 
 import detect
 from fleet_core import cache_env, load_fleet, repo_dir
+from fleet_sessions import listing_or_none
 
 INSTALL_TIMEOUT = 900
 
@@ -119,8 +120,15 @@ def unused_keys(root: Path) -> list[Path]:
 
 
 def sync_deps(root: Path, *, run: bool, busy: frozenset = frozenset()) -> dict:
-    """Bring every idle workspace's dependencies to its lockfile, then drop the shared installs nobody uses."""
+    """Bring every idle workspace's dependencies to its lockfile, then drop the shared installs nobody uses. With run it
+    takes its own look at who is at work, and stops when the sessions cannot be listed."""
     fleet = load_fleet(root)
+    if run:
+        from fleet_reap import occupied  # here: fleet_reap imports this module
+
+        if (listing := listing_or_none()) is None:
+            raise SystemExit("deps: the sessions could not be listed (claude agents), so nobody can be ruled out as at work; nothing was changed")
+        busy |= {a["name"] for a in fleet["agents"] if occupied(root, a["name"], listing)}
     repos = {a["name"]: repo_dir(root, a) for a in fleet["agents"] if a["name"] not in busy}
     provided = {n: provide_all(root, r) for n, r in repos.items() if r.exists()} if run else {}
     dropped = unused_keys(root)

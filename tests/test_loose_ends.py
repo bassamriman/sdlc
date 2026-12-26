@@ -18,10 +18,14 @@ import fleetpatch
 import bus
 import fleet
 import fleet_delivery
+import fleet_deps
+import fleet_file
 import fleet_reap
 import fleet_single
+import fleet_status
 import fleet_watch
 import fleet_waves
+import test_0hermetic  # noqa: F401  (a lone run must not act as the session it runs in)
 from test_store_reap import no_sessions, save_done
 from test_store_worktree import Hermetic, clone_of, make_fleet
 
@@ -228,8 +232,8 @@ class Shells(Hermetic):
 
         self.shells = fleet_shells
         self.session = subprocess.Popen([sys.executable, "-c", self.SESSION], start_new_session=True, stdout=subprocess.PIPE, text=True)
+        assert self.session.stdout
         self.said = self.session.stdout
-        assert self.said
         self.leader, self.child, self.beside = map(int, self.said.readline().split())
         self.addCleanup(self.tidy)
 
@@ -285,7 +289,9 @@ class Shells(Hermetic):
 
     def test_a_group_with_a_member_that_is_no_descendant_is_left(self) -> None:
         stranger = {999999: (1, self.leader, "long ago")}
-        with unittest.mock.patch.object(self.shells, "table", return_value={**self.shells.table(), **stranger}):
+        procs = self.shells.table()
+        assert procs
+        with unittest.mock.patch.object(self.shells, "table", return_value={**procs, **stranger}):
             self.assertEqual(self.found(), {self.leader: set()})
 
     def test_only_a_claude_program_reads_as_claude(self) -> None:
@@ -379,6 +385,58 @@ class NothingForNothing(Hermetic):
         self.assertTrue(fleet_delivery.holds_slot(root, "a"))
         os.utime(place, (time.time() - 31, time.time() - 31))
         self.assertFalse(fleet_delivery.holds_slot(root, "a"))
+
+
+class InputAndDisplay(Hermetic):
+    def fleet_of(self, *names: str, **extra) -> dict:
+        agents = [{"name": n, "repo": "git@github.com:o/app.git", "branch": f"b-{i}"} for i, n in enumerate(names)]
+        return {"name": "epic", "agents": agents, **extra}
+
+    def test_an_agent_named_like_a_folder_of_the_fleet_is_refused_at_init(self) -> None:
+        watcher = {"standing": [{"name": "triage"}]}
+        for name, extra in (("orchestrator", {}), ("resources", {}), ("Resources", {}), ("triage", watcher)):
+            with self.subTest(name), self.assertRaises(fleet_file.BadFleet) as refused:
+                fleet_file.checked(self.fleet_of(name, **extra), new=True)
+            self.assertIn(f"agent name {name!r} is taken", str(refused.exception))
+
+    def test_shared_must_be_true_or_false(self) -> None:
+        spec = {"lockfile": "a.lock", "dir": "deps", "command": "true"}
+        for value in ("false", 1, None):
+            with self.subTest(value), self.assertRaises(fleet_file.BadFleet) as refused:
+                fleet_file.checked(self.fleet_of("a", deps=[{**spec, "shared": value}]))
+            self.assertIn("deps.shared", str(refused.exception))
+        for fine in (spec, {**spec, "shared": False}, {**spec, "shared": True}):
+            fleet_file.checked(self.fleet_of("a", deps=[fine]))
+
+    def test_deps_stops_when_the_sessions_cannot_be_listed(self) -> None:
+        root = make_fleet(names=("a",))
+        with fleetpatch.patch("listing_or_none", return_value=None), fleetpatch.patch("provide_all") as provide, \
+                self.assertRaises(SystemExit) as stopped:
+            fleet_deps.sync_deps(root, run=True)
+        self.assertIn("could not be listed", str(stopped.exception))
+        provide.assert_not_called()
+
+    def test_deps_leaves_a_workspace_that_is_at_work_in_its_own_listing(self) -> None:
+        root = make_fleet(names=("a",))
+        with fleetpatch.patch("listing_or_none", return_value=[]), fleetpatch.patch("occupied", return_value=True), \
+                fleetpatch.patch("provide_all") as provide:
+            fleet_deps.sync_deps(root, run=True)
+        provide.assert_not_called()
+
+    def test_the_page_names_the_agent_whose_saved_pr_it_is(self) -> None:
+        root = make_fleet(names=("a",))
+        url = "https://github.com/o/app/pull/7"
+        save_done(clone_of(root, "a"))
+        (clone_of(root, "a") / ".sdlc" / "state.json").write_text(json.dumps({"pr_url": url}))
+        (root / "orchestrator").mkdir(exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        seen = {"o/app#7": {"url": url, "number": 7, "merged_at": stamp, "agent": None}}
+        (root / "orchestrator" / "merges.json").write_text(json.dumps({"tips": {"x": "1"}, "seen": seen, "named": {}}))
+        with fleetpatch.patch("listing_or_none", return_value=[]):
+            self.assertTrue(fleet_status.write(root))
+        merged = (root / "orchestrator" / "status.md").read_text().split("## Merged in the last 24 hours\n")[1].split("\n## ")[0]
+        self.assertIn("#7 · a ·", merged)
+        self.assertNotIn("no agent", merged)
 
 
 if __name__ == "__main__":
