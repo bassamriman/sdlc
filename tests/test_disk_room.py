@@ -395,7 +395,7 @@ class Release(Claude):
         bus.send((root, "orchestrator"), "a", "thanks")
         why = self.reap(root)["kept"][0]["why"]
         self.assertNotIn("fleet.py wake", why)
-        self.assertNotIn("--delete-clone", why)  # it would skip the archive and the record that keeps the agent done
+        self.assertIn("retire a --force --delete-clone --run", why)  # it archives and records like the cleanup
         self.assertIn("is retired", why)
 
     def test_a_woken_agent_that_has_read_its_message_is_still_held(self) -> None:
@@ -446,7 +446,8 @@ class EndOfLife(Claude):
 
     def retires_itself(self, root: Path) -> None:
         with unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "a"}), contextlib.redirect_stdout(io.StringIO()), \
-                unittest.mock.patch.object(fleet_lifecycle.subprocess, "Popen") as later:
+                unittest.mock.patch.object(fleet_lifecycle.subprocess, "Popen") as later, \
+                fleetpatch.patch("of_agent", return_value="no process is read here"):  # every process starts through Popen
             self.assertEqual(fleet_lifecycle.retire(root, ["a", "--run"]), 0)
             self.assertEqual(self.released(root), [], "never its own folder")
         self.assertIn("claude stop", later.call_args[0][0][2])
