@@ -59,7 +59,12 @@ sequenceDiagram
     R->>P: question leaves, answer shows for 24 hours
 ```
 
-- Numbers are never given twice while the record exists: `next` outlives the questions, which leave 30 days after their answer.
+- Numbers are never given twice: `next` outlives the questions, which leave 30 days after their answer, and is also held
+  in `decisions.lock`, so a record that is moved away gives no number again.
+- An asker has at most five open questions. An answer not yet sent to its asker is marked and goes with the next
+  ask or answer.
+- "A terminal" means a keyboard, no session and no sign of an agent; anything else needs `--said`.
+- `--reason` is one quoted text, and is refused beside `blocked:<gate>`, whose form carries nothing after it.
 - An answer in a session needs `--said`, the owner's own words; it is kept and shown, so the owner can object. An agent
   session answers nothing. An answer opens no gate, grants no trust and allows no refused command.
 - `waiting:owner` with no open question shows on the page as such, with its reason.

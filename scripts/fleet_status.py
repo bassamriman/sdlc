@@ -148,6 +148,9 @@ def agent_line(page: Page, agent: dict, merged: set) -> str | None:
 
         landed = ", PR merged" if merges.key_of(pr) in merged else ""  # added, never instead: an old link may linger
     why = blocked_note(page, agent) if status == "blocked" or status.startswith("waiting:") else ""
+    known = ("owner", "orchestrator", *(a["name"] for a in page.fleet["agents"]))
+    if status.startswith("waiting:") and status.partition(":")[2] not in known:
+        status = "unknown"  # the name is free text in the saved file
     return f"- {agent['name']}: saved {status}{landed} · {pr or 'no PR'} · saved {stamp(at) if at else 'unknown'}{why}"
 
 

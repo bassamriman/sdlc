@@ -413,10 +413,11 @@ def set_status(args: list[str]) -> int:
         return 2
     status, pr = args[0], None
     if "--reason" in args[1:]:
-        said = args[args.index("--reason") + 1:][:1]
-        reason = " ".join(said[0].replace("*", "").split()) if said else ""
-        if not reason:
-            print("state.py status: --reason needs a text", file=sys.stderr)
+        at = args.index("--reason") + 1
+        said, after = args[at:at + 1], args[at + 1:at + 2]
+        reason = " ".join(said[0].replace("*", "").split())[:200] if said and not said[0].startswith("--") else ""
+        if not reason or after not in ([], ["--pr"]) or status.startswith("blocked:"):
+            print("state.py status: --reason takes one quoted text, and none beside blocked:<gate>", file=sys.stderr)
             return 2
         status = f"{status} - {reason}"
     if "--pr" in args[1:]:
@@ -444,7 +445,8 @@ def set_status(args: list[str]) -> int:
     except Exception:  # telemetry never breaks the report
         pass
     try:
-        if notify.notify(f"status {status}; pr {shown_pr}") and (line := notify.ring_orchestrator()):
+        said = notify.fields_of(text).get("Status", status).strip()  # as the hook words it, so one report is one
+        if notify.notify(f"status {said}; pr {shown_pr}") and (line := notify.ring_orchestrator()):
             print(line)
     except Exception as exc:  # the saved line is the truth; a failed report must not undo it
         print(f"state.py status: saved, but the orchestrator was not told ({exc})", file=sys.stderr)

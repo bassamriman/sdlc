@@ -54,11 +54,12 @@ def notify(text: str, ring: list | None = None) -> bool:
     if me == bus.ORCHESTRATOR:
         return False
     last = root / me / "status-told"
-    if text.startswith("status ") and last.exists() and last.read_text() == text:
+    report = f"{os.environ.get('CLAUDE_CODE_SESSION_ID', '')}\n{text}"  # a new session, as after a reset, reports again
+    if text.startswith("status ") and last.exists() and last.read_text() == report:
         return False  # the same word, reason and PR as the last report: nothing to send and nobody to wake
     bus.send((root, me), bus.ORCHESTRATOR, text)
     if text.startswith("status "):
-        last.write_text(text)
+        last.write_text(report)
     if ring is not None and (line := ring_orchestrator()):
         ring.append(line)
     wake_orchestrator(root)

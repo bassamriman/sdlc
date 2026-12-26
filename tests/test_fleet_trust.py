@@ -392,14 +392,15 @@ class DamagedFile(SharedFile):
 
     def test_a_second_change_after_one_we_replaced_is_reported_not_written_over(self) -> None:
         self.init("api")
-        real = time.sleep
+        real, swapped = time.sleep, []
 
         def sleep(seconds: float) -> None:
-            if seconds and "third" not in self.config.read_text():
+            if swapped and seconds and "third" not in self.config.read_text():  # any earlier wait, such as git's, is not ours
                 self.add("third")
             real(0)
 
-        with self.during_the_swap(before=lambda: self.add("theirs")), unittest.mock.patch.object(trust.time, "sleep", sleep):
+        with self.during_the_swap(before=lambda: self.add("theirs"), after=lambda: swapped.append(True)), \
+                unittest.mock.patch.object(trust.time, "sleep", sleep):
             code, out = self.quiet("trust", "--run")
         self.assertEqual(code, 2, out)
         self.assertIn("third", json.loads(self.config.read_text()))

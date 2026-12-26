@@ -16,7 +16,7 @@ WORD = re.compile(r"[A-Za-z]+(?:-[A-Za-z]+)*")
 
 MARKUP = " \t*_`"
 
-WHO = re.compile(r":(\w(?:[\w.-]*\w)?)")  # "waiting:<owner, orchestrator or an agent>", joined to the word
+WHO = re.compile(r":(\w(?:[\w.-]{0,62}\w)?)(?![\w-])")  # "waiting:<owner, orchestrator or an agent>", joined to the word
 
 
 class Saved(NamedTuple):

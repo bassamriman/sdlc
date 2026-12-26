@@ -30,13 +30,13 @@ def fleet_rules(root: Path) -> str:
     shown = ",".join(f"{k}={v}" for k, v in chosen.items()) if chosen else os.environ.get("SDLC_GATES", "default")
     try:
         mine = [q for q in decisions.open_questions(Path(fleet_root)) if q["by"] == os.environ.get("SDLC_AGENT_NAME")]
-        asked = "; ".join(f"#{q['n']} {q['question']} (recommended {q['recommended']}; meanwhile {q['meanwhile']})" for q in mine) or "none"
+        asked = "; ".join(f"#{int(q['n'])} {decisions.clean(q['question'], 200)} (recommended {q['recommended']}; meanwhile {decisions.clean(q['meanwhile'], 120)})" for q in mine) or "none"
     except decisions.Damaged:
         asked = "the record could not be read"
     lines = ["Also keep these fleet rules in the summary, as written:",
              f"- brief: {brief}" if brief.exists() else "- you are the orchestrator: run /sdlc:orchestrate",
              f"- gates: {shown}", f"- your open questions: {asked}",
-             f"- next step: {found.group(1).strip() if found else '/sdlc:load'}",
+             f"- next step: {decisions.clean(found.group(1), 200) if found else '/sdlc:load'}",
              f"- never wait for a person: ask with python3 {Path(__file__).with_name('fleet.py')} ask; never assume what cannot be undone."]
     return "\n".join(lines)
 

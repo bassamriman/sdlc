@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -28,6 +29,7 @@ import notify
 import state
 
 AGENTS = ("api", "web")
+REFRESH = decisions.refresh
 
 
 class Fleet(unittest.TestCase):
@@ -47,7 +49,9 @@ class Fleet(unittest.TestCase):
         self.woke = unittest.mock.MagicMock()
         self.patch(unittest.mock.patch.object(notify, "wake_orchestrator", self.woke))
         self.patch(unittest.mock.patch.object(notify, "ring_orchestrator", return_value=None))
-        self.patch(unittest.mock.patch.object(bus, "wake_recipient"))
+        self.woken = unittest.mock.MagicMock()
+        self.patch(unittest.mock.patch.object(bus, "wake_recipient", self.woken))
+        self.patch(unittest.mock.patch.object(decisions, "at_a_terminal", return_value=True))
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.root)
 
@@ -110,6 +114,20 @@ class Waiting(Fleet):
         self.assertEqual(self.status("api")["reason"], "its endpoint please")
         self.assertEqual(self.run_state("blocked:push"), 0)
 
+    def test_the_script_refuses_a_reason_it_would_lose(self) -> None:
+        self.become("api")
+        self.save("api", "in-progress")
+        for args in (("blocked:push", "--reason", "x"), ("waiting:owner", "--reason"), ("waiting:owner", "--reason", "**"),
+                     ("waiting:owner", "--reason", "--pr", "none"), ("waiting:owner", "--reason", "two", "words")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_state(*args), 2)
+                self.assertEqual(self.status("api")["status"], "in-progress")
+
+    def test_the_page_names_only_the_fleets_own_as_the_one_waited_for(self) -> None:
+        self.save("api", "waiting:www.evil.example.com - x")
+        page = fleet_status.Page(self.root, self.definition(), fleet_status.clock(), {})
+        self.assertNotIn("evil", fleet_status.agent_lines(page)[0])
+
     def test_the_owner_sees_who_waits_on_them_and_nobody_else(self) -> None:
         self.save("api", "waiting:owner - pick a <store>, see https://example.com/x")
         self.save("web", "waiting:api - its endpoint")
@@ -151,6 +169,21 @@ class Repeats(Fleet):
         self.assertEqual([t.split(";")[0] for t in self.messages()],
                          ["status waiting:owner - a", "status waiting:owner - b", "status in-progress", "status waiting:owner - b"])
         self.assertEqual(self.woke.call_count, 4)
+
+    def test_the_script_and_the_saved_file_report_one_status_once(self) -> None:
+        self.become("api")
+        self.save("api", "in-progress")
+        self.run_state("waiting:owner", "--reason", "Need the key.")
+        fields = notify.fields_of((self.root / "api" / "app" / ".sdlc" / "context.md").read_text())
+        notify.notify(f"status {fields['Status']}; pr {fields['PR']}")
+        self.assertEqual(len(self.messages()), 1)
+
+    def test_a_new_session_reports_again(self) -> None:
+        self.become("api")
+        for session in ("one", "two"):
+            with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session}):
+                notify.notify("status in-progress; pr none")
+        self.assertEqual(len(self.messages()), 2)
 
     def test_other_messages_are_never_dropped(self) -> None:
         self.become("api")
@@ -276,6 +309,80 @@ class Answer(Questions):
         with unittest.mock.patch.object(decisions, "now", return_value=decisions.now() + dt.timedelta(days=31)):
             self.asked("api")
         self.assertEqual([q["n"] for q in self.record()["questions"]], [2])
+
+
+class Hardening(Questions):
+    def test_without_a_keyboard_or_in_any_session_an_answer_needs_the_owners_words(self) -> None:
+        self.asked("api")
+        self.become(None)
+        with unittest.mock.patch.object(decisions, "at_a_terminal", return_value=False):
+            self.assertEqual(self.verb("answer", "1 a")[0], 2)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertEqual(self.verb("answer", "1 a")[0], 2)
+        self.assertIsNone(self.record()["questions"][0]["answer"])
+
+    def test_an_agent_known_only_by_its_session_answers_nothing(self) -> None:
+        self.asked("api")
+        self.become(None)
+        (self.root / bus.ORCHESTRATOR / "sessions.json").write_text(json.dumps({"api": "sid-api"}))
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "sid-api"}):
+            self.assertEqual(self.verb("answer", "1 a", "--said", "1 a")[0], 2)
+
+    def test_an_answer_wakes_the_asker_and_a_question_wakes_nobody(self) -> None:
+        self.asked("api")
+        self.woken.assert_not_called()
+        self.become(None)
+        self.verb("answer", "1 a")
+        self.woken.assert_called_once_with("api")
+
+    def test_the_orchestrators_question_answered_outside_the_fleet_reaches_it(self) -> None:
+        self.asked("orchestrator")
+        self.become(None)
+        with unittest.mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertEqual(self.verb("answer", "1 a", "--said", "1 a")[0], 0)
+        self.assertEqual([m["text"][:25] for m in bus.pending(self.root, bus.ORCHESTRATOR)], ["answer to your question 1"])
+
+    def test_an_answer_that_could_not_be_told_is_told_later(self) -> None:
+        self.asked("api")
+        self.become(None)
+        with unittest.mock.patch.object(bus, "send", side_effect=OSError("disk")):
+            self.assertEqual(self.verb("answer", "1 a")[0], 0)
+        self.assertFalse(self.record()["questions"][0]["answer"]["told"])
+        self.asked("web")
+        self.assertTrue(self.record()["questions"][0]["answer"]["told"])
+        self.assertEqual(sum(m.startswith("answer to") for m in self.messages()), 1)
+
+    def test_a_record_with_half_an_answer_is_damaged_and_nothing_is_said_done(self) -> None:
+        self.asked("api", times=2)
+        record = self.record()
+        record["questions"][0]["answer"] = {"at": decisions.now().isoformat()}
+        decisions.record_file(self.root).write_text(json.dumps(record))
+        self.become(None)
+        code, said = self.verb("answer", "2 a, 1 a")
+        self.assertEqual((code, "nothing changed" in said), (2, True))
+        self.assertEqual(self.messages().count("answer"), 0)
+
+    def test_a_number_stays_used_after_the_record_is_moved_away(self) -> None:
+        self.asked("api")
+        decisions.record_file(self.root).unlink()
+        self.asked("api")
+        self.assertEqual([q["n"] for q in self.record()["questions"]], [2])
+
+    def test_one_asker_cannot_fill_the_page(self) -> None:
+        self.asked("api", times=decisions.MOST_OPEN)
+        self.assertEqual(self.verb("ask", *QUESTION)[0], 2)
+
+    def test_links_and_escapes_do_not_reach_the_owner_and_long_text_is_cheap(self) -> None:
+        self.assertEqual(decisions.clean("see evil.example/login now\x1b]8", 80), "see now 8")
+        started = time.monotonic()
+        decisions.clean("a" * 200_000, 100)
+        self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_page_that_cannot_be_written_does_not_lose_the_question(self) -> None:
+        self.become("api")
+        with unittest.mock.patch.object(decisions, "refresh", REFRESH), unittest.mock.patch.object(fleet_status, "write", side_effect=OSError):
+            code, said = self.verb("ask", *QUESTION)
+        self.assertEqual((code, "was not updated" in said, len(self.record()["questions"])), (0, True, 1))
 
 
 class Page(Questions):
