@@ -30,7 +30,8 @@ A session that retires itself is stopped last, after everything is recorded.
 Claude Code gives each shell a process group of its own, led by a direct child of the session's process. While the session
 lives, `retire` records those groups and each process in them with its start time. After the session stopped, a group is
 signalled only while one recorded process, with that start time, is still in it, and it is called ended only when
-nobody is in it any more. Shells are ended only after the session's stop was confirmed. The caller's own group is never one of them.
+nobody is in it any more. Shells are ended only after the session's stop was confirmed; a session retiring itself is still alive, so its shells
+are ended last, once nothing can refuse any more. The caller's own group is never one of them.
 
 Not done, and said in the output instead: a session with no process, or no process list, gives nothing to prove by, so
 nothing is ended. A process that left its group for one of its own is not followed.
@@ -54,7 +55,7 @@ sequenceDiagram
   S->>L: take
   L-->>S: held: read the gates, order rebases, wake
 ```
-- A tip recorded by another step while this one waited for the lock wins: the older one is dropped.
+- A tip recorded by another step while this one waited for the lock wins: the older one is dropped, and the watcher asks again.
 - The watcher's retry asks only which open PRs are on the base. A silent origin is not asked again for each PR.
 - A quiet message is not counted by the watcher: not in its signature and not as a reason to wake the orchestrator.
 - A wake the fleet sends itself takes the step lock and then reads the wake gate.

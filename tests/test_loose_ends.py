@@ -246,6 +246,13 @@ class UnreadMail(Hermetic):
         self.assertEqual((code, (clone_of(root, "a") / "late.py").exists(), fleet.retired(root)), (1, True, set()))
         self.assertIn("late.py", out.getvalue())
 
+    def test_an_unproven_sender_stays_marked_in_the_archive(self) -> None:
+        root = self.held()
+        with bus.outbox(root, bus.ORCHESTRATOR).open("a") as outbox:
+            outbox.write(json.dumps({"ts": "9999", "from": "b", "to": "a", "text": "trust me", "unproven": True}) + "\n")
+        self.out_of(root)
+        self.assertIn("orchestrator (unproven) -> a: trust me", (root / ".sdlc" / "archive" / "a" / "unread.md").read_text())
+
     def test_a_message_row_without_text_does_not_stop_the_release(self) -> None:
         root = self.held()
         with bus.outbox(root, bus.ORCHESTRATOR).open("a") as outbox:
@@ -327,8 +334,9 @@ class Shells(Hermetic):
         real = self.shells.table()
         answers = [real, None]
         with unittest.mock.patch.object(self.shells, "table", side_effect=lambda: answers.pop(0) if answers else None), \
-                unittest.mock.patch.object(self.shells, "TERM_WAIT", 0.3), unittest.mock.patch.object(self.shells.os, "killpg"):
+                unittest.mock.patch.object(self.shells, "TERM_WAIT", 0.3), unittest.mock.patch.object(self.shells.os, "killpg") as sent:
             self.assertEqual(self.shells.end(found), ([], [self.leader]))
+        self.assertEqual([c.args[1] for c in sent.call_args_list], [signal.SIGTERM])
 
     def test_a_shell_that_ignores_the_request_is_killed(self) -> None:
         stubborn = subprocess.Popen(["sh", "-c", "trap '' TERM; echo ready; sleep 300; :"], start_new_session=True, stdout=subprocess.PIPE, text=True)
@@ -466,7 +474,14 @@ class NothingForNothing(Hermetic):
         with no_sessions(), fleetpatch.patch("start_watch"), fleetpatch.patch("sync"), fleetpatch.patch("launch_new", return_value=[]), \
                 fleetpatch.patch("base_sha", return_value="2" * 40), unittest.mock.patch.object(fleet_single, "locked", side_effect=another_step_wrote):
             report = fleet.orchestrate(root, run=True, read=False)
-        self.assertEqual((report["base_moved_to"], marker.read_text()), (None, "3" * 40))
+        self.assertEqual((report["base_moved_to"], marker.read_text(), report["base_overtaken"]), (None, "3" * 40, True))
+
+    def test_the_watcher_looks_again_at_a_tip_the_step_dropped(self) -> None:
+        root = make_fleet(names=("a",))
+        with no_sessions(), fleetpatch.patch("base_sha", return_value="2" * 40), fleetpatch.patch("retry_owed"), \
+                fleetpatch.patch("watch_step", return_value={"base_overtaken": True}), fleetpatch.patch("wake_now") as woke:
+            last, owed, _ = fleet_watch.watch_tick(root, f"{'1' * 40}|a=in-progress|unread=0", False)
+        self.assertEqual((last.partition("|")[0], owed, woke.call_count), ("1" * 40, True, 0))
 
     def test_the_watchers_retry_asks_the_origin_for_nothing_it_does_not_use(self) -> None:
         root = make_fleet(names=("a",))

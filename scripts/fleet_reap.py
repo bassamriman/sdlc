@@ -164,7 +164,7 @@ def workspace_bytes(repo: Path) -> int:
 def keep_mail(root: Path, name: str) -> list[str]:
     """Write every unread message of this agent beside its archive; written whole, so a retry adds nothing twice. A row is
     another session's text, so nothing in it is taken for granted."""
-    lines = [f"[{r.get('ts')}] {r.get('from')} -> {r.get('to')}: {r.get('text')}" for r in bus.pending(root, name)]
+    lines = [f"[{r.get('ts')}] {bus.sender(r)} -> {r.get('to')}: {r.get('text')}" for r in bus.pending(root, name)]
     if lines:
         archive = root / ".sdlc" / "archive" / name
         archive.mkdir(parents=True, exist_ok=True)

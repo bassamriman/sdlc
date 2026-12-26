@@ -104,7 +104,8 @@ def end(groups: Groups) -> tuple[list[int], list[int]]:
     ours, unproven = found
     signal_groups(ours, signal.SIGTERM)
     running = wait_for({g: groups[g] for g in ours}, TERM_WAIT)
-    signal_groups(running, signal.SIGKILL)
+    proven = still({g: groups[g] for g in running})  # the wait may have ended without one look
+    signal_groups(proven[0] if proven else [], signal.SIGKILL)
     wait_for({g: groups[g] for g in running}, TERM_WAIT)
     procs = table()
     ended = [] if procs is None else [g for g in ours if not members(procs, g)]
@@ -125,7 +126,8 @@ def report(found: Groups | str) -> str:
     if isinstance(found, str):
         return found
     ended, left = end(found)
-    said = [f"ended {', '.join(map(str, ended))}" if ended else "none running"]
+    said = [f"ended {', '.join(map(str, ended))}"] if ended else []
     if left:
-        said.append(f"left {', '.join(map(str, left))}: not provably the session's")
+        said.append(f"left {', '.join(map(str, left))}: not provably the session's, or not seen to end")
+    said = said or ["none running"]
     return f"process groups of its shells: {'; '.join(said)}"

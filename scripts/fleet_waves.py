@@ -159,7 +159,8 @@ def one_step(root: Path, origin: Origin, *, run: bool, read: bool) -> dict:
         sync(root)
         one_each(root)  # before prune, which would remove a copy without a word
     fleet, current = load_fleet(root), waves(root)
-    if recorded_tip(root) != origin.marker:  # another step recorded a tip while this one waited: ours may be the older one
+    overtaken = recorded_tip(root) != origin.marker  # another step recorded a tip while this one waited: ours may be older
+    if overtaken:
         origin = origin._replace(tip=None)
     moved = base_moved(root, fleet, run=run, origin=origin)
     started = launch_new(root, current["ready"], run=run)
@@ -174,9 +175,10 @@ def one_step(root: Path, origin: Origin, *, run: bool, read: bool) -> dict:
     pruned = prune(root, finished=False, run=may_prune)  # stray copies only: finished sessions stay listed until `prune --done`
     from fleet_reap import reap  # here: fleet_reap needs pr_merged from this module
     reaped = reap(root, run=run, finished=finished)
+    again = {"base_overtaken": True} if overtaken else {}  # the watcher asks again
     refused = {"launch_refused": refusal_file(root).read_text()} if run and refusal_file(root).exists() else {}
     mine = run and read and os.environ.get("SDLC_AGENT_NAME") == bus.ORCHESTRATOR  # only its session sees what it marks read
-    return {**current, **refused, "held_back": fleet_wakes.held_commands(root) if run else [], "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
+    return {**current, **again, **refused, "held_back": fleet_wakes.held_commands(root) if run else [], "launched_now": started, "untrusted": untrusted, "woken": woken, "stalled": stalled, "base_moved_to": moved, "behind_base": behind, "rebase_ordered": ordered, **pruned, "cleanup": reaped, "messages": (bus.inbox if mine else bus.pending)(root, bus.ORCHESTRATOR), "epic_done": finished,
             "next": "all agents done: wrap the epic" if finished else "end your turn; status hooks and messages wake you"}
 
 
