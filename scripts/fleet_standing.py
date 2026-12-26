@@ -75,8 +75,9 @@ def only_one(poll: Poll):
 
 
 def tell_once(root: Path, memory: dict, text: str) -> None:
-    if text not in memory.setdefault("told", []):
-        memory["told"].append(text)
+    key = re.sub(r"(launch refused:[^\n]*?)[\d.]+[^\n]*(\n.*)?$", r"\1", text, flags=re.S)  # a refusal's kind: its sizes move on every poll
+    if key not in memory.setdefault("told", []):
+        memory["told"].append(key)
         log_for_owner(root, f"standing {text}")
 
 
