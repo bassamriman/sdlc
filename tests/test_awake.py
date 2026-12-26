@@ -339,6 +339,18 @@ class Pause(unittest.TestCase):
             self.tick(1500, answer="failed")
         self.assertEqual([c.args[1] for c in tried.call_args_list], ["orchestrator"])
 
+    def test_two_sessions_that_cannot_resume_do_not_take_turns_for_ever(self) -> None:
+        path = self.root / ".sdlc" / "fleet.json"
+        spec = json.loads(path.read_text())
+        spec["agents"].append({"name": "web", "repo": "git@github.com:o/web.git", "branch": "w"})
+        path.write_text(json.dumps(spec))
+        for name in ("api", "web", "orchestrator"):
+            self.die(name)
+        with fleetpatch.patch("log") as tried:
+            for after in (730, 1500, 2300):
+                self.tick(after, answer="failed")
+        self.assertEqual([c.args[1] for c in tried.call_args_list], ["api", "web", "orchestrator"])
+
     def test_an_idle_session_is_only_tried_when_nothing_of_its_own_is_at_work(self) -> None:
         self.die()
         self.assertEqual(self.tick(730, states=("idle",), quiet=10), 0)

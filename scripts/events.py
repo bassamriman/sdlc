@@ -240,15 +240,16 @@ def account_tick(root: Path, listing: list[dict]) -> None:
     if now < pause["next"] or (trial and now - trial["at"] < TRIAL_SECONDS) or gated:
         return
     # an agent before the orchestrator: the owner types there
+    tries = pause.get("tries", {})  # when each was last tried: the longest ago goes first
     names = sorted({*pause["died"], *fleet_core.active(root)},
-                   key=lambda n: (n == pause.get("last"), n == "orchestrator", n not in pause["died"], n))  # the last one tried last
-    tried, last = None, pause.get("last")
+                   key=lambda n: (tries.get(n, 0), n == "orchestrator", n not in pause["died"], n))
+    tried = None
     for name in (n for n in names if n not in fleet_core.parked(root)):
         if result := try_one(root, name):
-            tried, last = {"name": name, "at": now} if result == "sent" else None, name
+            tried, tries = {"name": name, "at": now} if result == "sent" else None, {**tries, name: now}
             break
     with pause_edit(root) as state:
-        state.update(trial=tried, last=last)
+        state.update(trial=tried, tries=tries)
         if all(died < now for died in state.get("died", {}).values()):  # a death since then named its own time
             state["next"] = now + TRY_EVERY
 

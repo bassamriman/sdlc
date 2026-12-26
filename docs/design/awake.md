@@ -107,6 +107,8 @@ what they were owed is delivered again.
 A session whose job record lists any task of its own, a scheduled one included, is never stopped, so its messages wait
 for that task. Standing agents are outside the epic and their deaths pause nothing.
 
+Trials go to the session tried longest ago, so sessions that cannot resume never keep the others from being tried.
+
 With agents not done, a fleet with no turn, check, commit or message for 15 minutes is told to the owner once, with each
 agent's status. Nothing open is silence; new activity starts a new spell.
 
