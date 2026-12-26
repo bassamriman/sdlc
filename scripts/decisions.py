@@ -1,6 +1,5 @@
-"""Questions that wait for the owner, in one place: `fleet.py ask` and `fleet.py answer` over one record. A question has a
-number that is never given twice. An answer picks one of its letters and nothing else: it opens no gate, grants no trust
-and allows no refused command. Python 3.9+."""
+"""Questions for the owner: `fleet.py ask` and `answer` over one record. A number is never given twice, and an answer picks a
+letter and nothing else: it opens no gate, grants no trust and allows no refused command. Python 3.9+."""
 from __future__ import annotations
 
 import argparse
@@ -183,7 +182,14 @@ def recent_answers(root: Path) -> list[str]:
 
 
 def tell_askers(root: Path) -> None:
-    """Send every answer not yet told; one that fails stays marked and goes with the next ask or answer."""
+    """Send every answer not yet told, one program at a time; one that fails stays marked and goes with the next ask or answer."""
+    record_file(root).parent.mkdir(exist_ok=True)
+    with record_file(root).with_name("decisions.tell.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        send_untold(root)
+
+
+def send_untold(root: Path) -> None:
     told = set()
     for q in (q for q in read(root)["questions"] if q["answer"] and not q["answer"].get("told")):
         letter, by = q["answer"]["letter"], q["answer"]["by"]
@@ -205,7 +211,10 @@ def tell(root: Path, sender: str, to: str, text: str, *, wake: bool) -> None:
     bus.send((root, sender), to, text, quiet=not wake)
     if wake:
         os.environ.setdefault("SDLC_FLEET_ROOT", str(root))  # a terminal has none, and the wake needs it
-        bus.wake_recipient(to)
+        try:
+            bus.wake_recipient(to)
+        except OSError as error:  # the message is sent: the watcher wakes its reader
+            print(f"sdlc: {to} was not woken ({error})", file=sys.stderr)
 
 
 def refresh(root: Path) -> None:
@@ -248,12 +257,11 @@ def ask(root: Path, args: list[str]) -> int:
         return 2
     tell_askers(root)
     if sum(q["by"] == me for q in open_questions(root)) >= MOST_OPEN:
-        print(f"you have {MOST_OPEN} open questions already: go on with your recommended answers", file=sys.stderr)
+        print(f"you have {MOST_OPEN} open questions: go on with your recommended answers", file=sys.stderr)
         return 2
     number = add(root, me, said.question.strip(), options, said.recommend, said.meanwhile.strip(), said.unanswered.strip())
     if me != bus.ORCHESTRATOR:
-        tell(root, me, bus.ORCHESTRATOR, f"question {number} for the owner: {clean(said.question, 200)} (recommended {said.recommend}); "
-                                         "it is on the status page", wake=False)
+        tell(root, me, bus.ORCHESTRATOR, f"question {number} for the owner, on the status page: {clean(said.question, 200)} (recommended {said.recommend})", wake=False)
     refresh(root)
     print(f"question {number} asked; recommended {said.recommend}. {NOTHING_ELSE}")
     return 0

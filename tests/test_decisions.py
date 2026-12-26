@@ -185,6 +185,13 @@ class Repeats(Fleet):
                 notify.notify("status in-progress; pr none")
         self.assertEqual(len(self.messages()), 2)
 
+    def test_a_sender_that_knows_no_session_repeats_nothing(self) -> None:
+        self.become("api")
+        for session in ("one", ""):
+            with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": session}):
+                notify.notify("status in-progress; pr none")
+        self.assertEqual(len(self.messages()), 1)
+
     def test_other_messages_are_never_dropped(self) -> None:
         self.become("api")
         notify.notify("api is stopped")
@@ -352,6 +359,15 @@ class Hardening(Questions):
         self.assertTrue(self.record()["questions"][0]["answer"]["told"])
         self.assertEqual(sum(m.startswith("answer to") for m in self.messages()), 1)
 
+    def test_an_answer_that_was_sent_is_not_sent_again_when_the_wake_fails(self) -> None:
+        self.asked("api")
+        self.become(None)
+        self.woken.side_effect = OSError("no process")
+        self.assertEqual(self.verb("answer", "1 a")[0], 0)
+        self.woken.side_effect = None
+        self.asked("web")
+        self.assertEqual(sum(m.startswith("answer to") for m in self.messages()), 1)
+
     def test_a_record_with_half_an_answer_is_damaged_and_nothing_is_said_done(self) -> None:
         self.asked("api", times=2)
         record = self.record()
@@ -450,6 +466,12 @@ class Compact(Fleet):
         for part in (str(self.root / "api" / "BRIEF.md"), "push=ask", "merge=ask", "#1 Keep the old column?", "/sdlc:red slice 2", "fleet.py"):
             self.assertIn(part, said)
         self.assertNotIn("Not yours", said)
+
+    def test_the_next_step_is_said_as_it_was_saved(self) -> None:
+        subprocess.run(["git", "init", "-q"], cwd=self.root / "api" / "app", check=True)
+        step = "merge https://github.com/o/r/pull/12 then run pytest tests/a.py[x]"
+        (self.root / "api" / "app" / ".sdlc" / "context.md").write_text(f"**Next**: {step}\n")
+        self.assertIn(f"next step: {step}", self.told("api"))
 
     def test_a_damaged_record_does_not_stop_the_compaction(self) -> None:
         decisions.record_file(self.root).write_text("{broken")

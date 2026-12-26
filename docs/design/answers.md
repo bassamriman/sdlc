@@ -29,7 +29,7 @@ The status report (word, reason and PR) that equals the agent's last one is not 
 ## The list of questions
 
 `<fleet root>/orchestrator/decisions.json`, written only by `fleet.py ask` and `fleet.py answer`, under one lock
-(`decisions.lock`) and swapped in whole. A file that does not read is reported and left as it is. To protect from
+(`decisions.lock`) and swapped in whole; `decisions.tell.lock` lets one program at a time send answers. A file that does not read is reported and left as it is. To protect from
 writes by hand: `*/orchestrator/decisions.json` and `decisions.lock` (not yet done; a guard change).
 
 ```json
@@ -92,6 +92,6 @@ left. What cannot be undone is never done on an assumption. Outside a fleet the 
 
 Before: `session.py` (source `compact`) said the gates and the saved Status, Branch and Next; `precompact.py` asked the
 summary to keep slices and decisions, and only with a stack pack. Missing were the brief's path and the open questions.
-`precompact.py` now puts them, with the gates and the next step, into the compaction instructions of every fleet session,
+`precompact.py` now puts them, the next step as it was saved, with the gates and the next step, into the compaction instructions of every fleet session,
 the orchestrator's too. A damaged record is said and the compaction goes on. This relies on the summary keeping what
 the instructions ask; `session.py` is not changed.

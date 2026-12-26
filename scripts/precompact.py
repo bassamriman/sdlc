@@ -36,7 +36,7 @@ def fleet_rules(root: Path) -> str:
     lines = ["Also keep these fleet rules in the summary, as written:",
              f"- brief: {brief}" if brief.exists() else "- you are the orchestrator: run /sdlc:orchestrate",
              f"- gates: {shown}", f"- your open questions: {asked}",
-             f"- next step: {decisions.clean(found.group(1), 200) if found else '/sdlc:load'}",
+             f"- next step: {' '.join(found.group(1).split())[:300] if found else '/sdlc:load'}",  # its own words: a link or bracket is part of the step
              f"- never wait for a person: ask with python3 {Path(__file__).with_name('fleet.py')} ask; never assume what cannot be undone."]
     return "\n".join(lines)
 
