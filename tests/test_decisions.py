@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
@@ -14,6 +15,7 @@ from pathlib import Path
 
 import fleetpatch  # noqa: F401  (puts scripts/ on the path)
 import bus
+import decisions
 import fleet
 import fleet_saved
 import fleet_status
@@ -111,7 +113,7 @@ class Waiting(Fleet):
         self.save("web", "waiting:api - its endpoint")
         fleet_ = self.definition()
         look = fleet_status_waits.Look(self.root, fleet_, 0.0, True, [], {a["name"]: a for a in fleet_["agents"]}, [], [])
-        self.assertEqual([i.text for i in fleet_status_waits.gate_items(look)], ["api: waits on you: pick a store, see"])
+        self.assertEqual([i.text for i in fleet_status_waits.gate_items(look)], ["api: waits on you, no question asked: pick a store, see"])
 
 
 class Readers(Fleet):
@@ -153,6 +155,142 @@ class Repeats(Fleet):
         notify.notify("api is stopped")
         notify.notify("api is stopped")
         self.assertEqual(len(self.messages()), 2)
+
+
+QUESTION = ["Keep the old column?", "--a", "keep it", "--b", "drop it", "--recommend", "a", "--meanwhile", "I build slice 2",
+            "--unanswered", "the column stays"]
+
+
+class Questions(Fleet):
+    def setUp(self) -> None:
+        super().setUp()
+        self.patch(unittest.mock.patch.object(decisions, "refresh"))  # the page asks the claude CLI for sessions
+
+    def verb(self, *args: str) -> tuple[int, str]:
+        out = StringIO()
+        with redirect_stdout(out), redirect_stderr(out):
+            code = fleet.main(list(args))
+        return code, out.getvalue()
+
+    def asked(self, by: str, *, times: int = 1) -> None:
+        self.become(by)
+        for _ in range(times):
+            self.assertEqual(self.verb("ask", *QUESTION)[0], 0)
+
+    def record(self) -> dict:
+        return json.loads(decisions.record_file(self.root).read_text())
+
+    def look(self) -> fleet_status_waits.Look:
+        fleet_ = self.definition()
+        return fleet_status_waits.Look(self.root, fleet_, 0.0, True, [], {a["name"]: a for a in fleet_["agents"]}, [], [])
+
+    def page(self) -> str:
+        with unittest.mock.patch.object(fleet_status_waits, "listing_or_none", return_value=[]):
+            return "\n".join(fleet_status_waits.waiting(self.root, self.definition(), 0.0, {})[0])
+
+
+class Ask(Questions):
+    def test_a_question_is_numbered_recorded_and_told_to_the_orchestrator(self) -> None:
+        self.asked("api")
+        self.asked("orchestrator")
+        self.assertEqual([(q["n"], q["by"], q["recommended"], q["answer"]) for q in self.record()["questions"]],
+                         [(1, "api", "a", None), (2, "orchestrator", "a", None)])
+        self.assertEqual(sum("question 1 for the owner" in m for m in self.messages()), 1)
+
+    def test_a_question_that_is_not_complete_is_refused(self) -> None:
+        self.become("api")
+        only_one = ["Q?", "--a", "x", "--recommend", "a", "--meanwhile", "m", "--unanswered", "u"]
+        unknown_pick = [*QUESTION[:5], "--recommend", "c", *QUESTION[7:]]
+        no_fallback = QUESTION[:-2]
+        for args in (only_one, unknown_pick, no_fallback, ["x" * 201, *QUESTION[1:]]):
+            with self.subTest(args=args[:3]):
+                self.assertNotEqual(self.verb("ask", *args)[0], 0)
+        self.assertFalse(decisions.record_file(self.root).exists())
+
+    def test_two_programs_at_once_get_two_numbers(self) -> None:
+        threads = [threading.Thread(target=decisions.add, args=(self.root, "api", "Q?", {"a": "x", "b": "y"}, "a", "m", "u")) for _ in range(20)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(q["n"] for q in self.record()["questions"]), list(range(1, 21)))
+
+    def test_a_damaged_record_is_reported_and_kept(self) -> None:
+        self.asked("api")
+        decisions.record_file(self.root).write_text("{broken")
+        code, said = self.verb("ask", *QUESTION)
+        self.assertEqual((code, "kept as it is" in said), (2, True))
+        self.assertEqual(decisions.record_file(self.root).read_text(), "{broken")
+        self.assertIn("could not be read", self.page())
+
+
+class Answer(Questions):
+    def test_the_owner_answers_several_in_one_line_and_the_askers_are_told(self) -> None:
+        self.asked("api")
+        self.asked("web")
+        self.become(None)
+        code, _ = self.verb("answer", "1 a, 2 B")
+        self.assertEqual(code, 0)
+        self.assertEqual([(q["answer"]["letter"], q["answer"]["by"]) for q in self.record()["questions"]], [("a", "terminal"), ("b", "terminal")])
+        told = [(m["to"], m["text"]) for m in bus.all_messages(self.root) if m["text"].startswith("answer to")]
+        self.assertEqual([to for to, _ in told], ["api", "web"])
+        self.assertIn("b) drop it", told[1][1])
+        self.assertIn("opens no gate", told[1][1])
+        self.assertNotIn("#1", self.page().split("answered")[0])
+
+    def test_one_wrong_part_changes_nothing(self) -> None:
+        self.asked("api", times=2)
+        self.become(None)
+        self.assertEqual(self.verb("answer", "1 a")[0], 0)
+        for line in ("2 a, 9 a", "2 c", "1 b, 2 a", "2 a, 2 b", "2 a and more", ""):
+            with self.subTest(line=line):
+                self.assertEqual(self.verb("answer", line)[0], 2)
+                self.assertIsNone(self.record()["questions"][1]["answer"])
+
+    def test_an_agent_answers_no_question(self) -> None:
+        self.asked("api")
+        for who in ("api", "web"):
+            self.become(who)
+            self.assertEqual(self.verb("answer", "1 a", "--said", "1 a")[0], 2)
+        with unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(self.root)}):
+            os.chdir(self.root / "api" / "app")
+            for key in ("SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE"):
+                os.environ.pop(key, None)
+            self.assertEqual(self.verb("answer", "1 a", "--said", "1 a")[0], 2)
+        self.assertIsNone(self.record()["questions"][0]["answer"])
+
+    def test_the_orchestrator_passes_on_the_owners_words_and_the_page_shows_how(self) -> None:
+        self.asked("orchestrator")
+        self.become("orchestrator")
+        self.assertEqual(self.verb("answer", "1 b")[0], 2)
+        self.assertEqual(self.verb("answer", "1 b", "--said", "1 b please")[0], 0)
+        self.assertEqual(self.record()["questions"][0]["answer"]["said"], "1 b please")
+        self.assertIn('answered #1 b) drop it · passed on by the orchestrator, typed: "1 b please"', self.page())
+
+    def test_old_answers_leave_the_record_and_their_numbers_stay_used(self) -> None:
+        self.asked("api")
+        self.become(None)
+        self.verb("answer", "1 a")
+        with unittest.mock.patch.object(decisions, "now", return_value=decisions.now() + dt.timedelta(days=31)):
+            self.asked("api")
+        self.assertEqual([q["n"] for q in self.record()["questions"]], [2])
+
+
+class Page(Questions):
+    def test_open_questions_show_oldest_first_with_what_a_reply_cannot_do(self) -> None:
+        self.asked("api")
+        self.asked("web")
+        text = self.page()
+        self.assertLess(text.index("#1 api asks: Keep the old column?"), text.index("#2 web asks"))
+        for part in ("a) keep it (recommended)", "b) drop it", "meanwhile: I build slice 2", "if nobody answers: the column stays",
+                     "opens no gate, grants no trust"):
+            self.assertIn(part, text)
+
+    def test_waiting_on_the_owner_without_a_question_says_so(self) -> None:
+        self.save("web", "waiting:owner - the key")
+        self.assertIn("web: waits on you, no question asked: the key", self.page())
+        self.asked("web")
+        self.assertNotIn("web: waits on you", self.page())
 
 
 if __name__ == "__main__":

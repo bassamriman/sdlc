@@ -25,3 +25,48 @@ satisfied, not woken for stopping. Its `state.py status` refuses the word. No sa
 
 The status report (word, reason and PR) that equals the agent's last one is not sent: no message, no ring, no wake.
 `<agent folder>/status-told` holds the last one.
+
+## The list of questions
+
+`<fleet root>/orchestrator/decisions.json`, written only by `fleet.py ask` and `fleet.py answer`, under one lock
+(`decisions.lock`) and swapped in whole. A file that does not read is reported and left as it is. To protect from
+writes by hand: `*/orchestrator/decisions.json` and `decisions.lock` (not yet done; a guard change).
+
+```json
+{"next": 4, "questions": [
+  {"n": 1, "by": "api", "at": "<time>", "question": "Keep the old column?", "options": {"a": "keep", "b": "drop"},
+   "recommended": "a", "meanwhile": "I build the next slice", "unanswered": "the column stays",
+   "answer": {"letter": "b", "by": "terminal", "at": "<time>"}},
+  {"n": 2, "by": "orchestrator", "at": "<time>", "question": "Release today?", "options": {"a": "yes", "b": "no"},
+   "recommended": "b", "meanwhile": "work goes on", "unanswered": "no release", "answer": null},
+  {"n": 3, "by": "web", "at": "<time>", "question": "Which name?", "options": {"a": "one", "b": "two"},
+   "recommended": "a", "meanwhile": "I use one", "unanswered": "one stays",
+   "answer": {"letter": "a", "by": "orchestrator", "at": "<time>", "said": "3 a"}}
+]}
+```
+
+```mermaid
+sequenceDiagram
+    participant A as agent
+    participant R as decisions.json
+    participant P as status page
+    participant O as owner
+    A->>R: fleet.py ask (lock, next number)
+    R->>P: open question
+    O->>R: fleet.py answer "1 b" (all parts or none)
+    R-->>O: refused and unchanged: unknown number or letter, answered already, agent session, damaged file
+    R->>A: bus message and wake
+    R->>P: question leaves, answer shows for 24 hours
+```
+
+- Numbers are never given twice while the record exists: `next` outlives the questions, which leave 30 days after their answer.
+- An answer in a session needs `--said`, the owner's own words; it is kept and shown, so the owner can object. An agent
+  session answers nothing. An answer opens no gate, grants no trust and allows no refused command.
+- `waiting:owner` with no open question shows on the page as such, with its reason.
+
+| Pitfall | where | state |
+|---|---|---|
+| Two writers give one number | decisions.locked | fixed: one lock over read and write, verified by a test |
+| Text of a session reaches the owner's page | decisions.shown | fixed: markup and links removed, lengths bounded |
+| A write by hand forges a question or an answer | decisions.record_file | deferred: the guard is another agent's file |
+| The orchestrator words `--said` itself | decisions.answer | deferred: not provable; the page shows how each answer came |

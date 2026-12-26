@@ -31,6 +31,7 @@ from fleet_store import store_dir
 
 SHORT_ID = re.compile(r"[\w-]+")
 MOST_WAITING = 12
+MOST_ANSWERED = 5
 LONGEST_REASON = 100
 REMEDY = re.escape("see what can be freed with fleet.py du, fleet.py cleanup and fleet.py sweep, then launch again")
 SIZE = r"[\d.]+ ?\w{1,3}"
@@ -138,20 +139,44 @@ def refused_items(look: Look) -> list[Item]:
     return [Item("launch-refused", None, mtime(path), said)]
 
 
+def question_items(look: Look) -> list[Item]:
+    """The open questions, each with its fixed number."""
+    return [Item(f"ask:{int(q['n'])}", None, dt.datetime.fromisoformat(q["at"]).timestamp(), decisions.shown(q))
+            for q in decisions.open_questions(look.root)]
+
+
+def asking(root: Path) -> set:
+    """Who has an open question; a record that does not read is reported by its own source."""
+    try:
+        return {q["by"] for q in decisions.open_questions(root)}
+    except decisions.Damaged:
+        return set()
+
+
+def replies(root: Path, open_asked: bool) -> list[str]:
+    """How to reply, and the answers of the last day, so the owner can object to one."""
+    how = [f'Reply with numbers and letters, such as "3 a": to the orchestrator, or fleet.py answer "3 a". {decisions.NOTHING_ELSE}']
+    try:
+        answered = decisions.recent_answers(root)[-MOST_ANSWERED:]
+    except decisions.Damaged:
+        answered = []  # said above, by the questions' own source
+    return (how if open_asked else []) + answered
+
+
 def on_owner(context: Path, name: str) -> str:
     said = saved_in(context.read_text(errors="replace")) if context.exists() else None
     why = decisions.clean(said.reason, LONGEST_REASON) if said else ""
-    return f"{name}: waits on you: {why or 'reason not saved'}"
+    return f"{name}: waits on you, no question asked: {why or 'reason not saved'}"
 
 
 def gate_items(look: Look) -> list[Item]:
     """What a saved status says only the owner can move: a refused gate, or a wait that names them."""
-    items = []
+    items, asked = [], asking(look.root)
     for name, agent in look.awake.items():
         try:
             head, _, gate = agent_saved(look.root, agent).partition(":")
             context = repo_dir(look.root, agent) / ".sdlc" / "context.md"
-            if (head, gate) == ("waiting", "owner"):
+            if (head, gate) == ("waiting", "owner") and name not in asked:
                 items.append(Item(f"owner:{name}", name, mtime(context), on_owner(context, name)))
             if head != "blocked" or gate.strip() not in gates.ACTIONS:
                 continue
@@ -220,7 +245,7 @@ def session_items(look: Look) -> list[Item]:
     return items
 
 
-SOURCES = (("untrusted folders", untrusted_items, ("untrusted:",)), ("the launch refusal", refused_items, ("launch-refused",)),
+SOURCES = (("questions", question_items, ("ask:",)), ("untrusted folders", untrusted_items, ("untrusted:",)), ("the launch refusal", refused_items, ("launch-refused",)),
            ("saved statuses", gate_items, ("gate:", "owner:")),
            ("held starts and wakes", held_items, ("held:",)), ("stalls", stall_items, ("stall:", "stuck:")), ("sessions", session_items, ("session:",)))
 
@@ -255,4 +280,4 @@ def waiting(root: Path, fleet: dict, now: float, seen: dict) -> tuple[list[str],
     lines = capped([f"- {stamp(since[i.key])} · {i.text}" for i in ordered], MOST_WAITING - len(broken))  # the page fits a phone
     # what could not be read once must not restart its clocks
     kept = {**{k: t for k, t in seen.items() if k.startswith(tuple(look.unsure))}, **since}
-    return lines + broken or ["Nothing."], kept
+    return (lines + broken or ["Nothing."]) + replies(root, any(i.key.startswith("ask:") for i in items)), kept
