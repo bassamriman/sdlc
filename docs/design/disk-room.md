@@ -30,3 +30,26 @@ folder of the present session of each agent that is not done, retired or paused.
 message (it wakes nobody) and is told again only after a complete walk showed it below. A walk cut short that already
 counted 2 GB is enough to tell; the next pass starts with the first agent this one did not finish. The agent decides what
 to delete.
+
+## A finished agent's folder
+
+An unread message used to keep a done agent's folder for ever. It still does when it is addressed to the agent by name, or
+was sent to everyone before the agent saved done. One sent to everyone after that only announces something and keeps
+nothing. "Saved done" is the time the saved context was last written; with no such time, or one later than now, the folder
+is kept. The kept line appears in the step's output once per message, and the same line goes to the orchestrator as one
+quiet message, because a step the watcher runs has no reader. A dry run always shows it. `prune --done` and `retire` are
+unchanged: they remove no session they kept before.
+
+A retired agent whose folder has no saved context fits no cleanup rule. It is listed with its size and why, and left.
+
+The order at the end of an agent's life is under test: merged, `/sdlc:pr done`, retire, folder released by a later step,
+never by the retiring session and never while it is listed busy; releasing a folder deletes no branch.
+
+```mermaid
+flowchart TD
+  D[agent saved done] --> U{unread message?}
+  U -- "by name, or to all before done, or time in doubt" --> K[keep; say it once per message]
+  U -- "none, or only to all after done" --> M{PR merged and nothing unpushed?}
+  M -- no --> K2[keep and say why]
+  M -- yes --> R[release the worktree; the branch stays]
+```

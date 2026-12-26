@@ -3,6 +3,8 @@ Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import builtins
+import contextlib
+import io
 import json
 import os
 import pwd
@@ -18,9 +20,12 @@ import test_0hermetic  # noqa: F401  # isort: skip  (HOME is a scratch folder be
 
 import bus
 import fleet_disk
+import fleet_lifecycle
+import fleet_reap
 import fleet_status_waits
 from test_store_disk import disk, set_limits
-from test_store_worktree import Hermetic, clone_of, make_fleet
+from test_store_reap import no_sessions, save_done
+from test_store_worktree import Hermetic, clone_of, git, make_fleet
 
 MB = 1024 ** 2
 REAL_CLAUDE = os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".claude"))
@@ -259,6 +264,110 @@ class Told(Claude):
         with unittest.mock.patch.object(fleet_disk, "walk", slow), unittest.mock.patch.object(fleet_disk, "clock", lambda: spent[0]):
             self.assertEqual(self.look(), [])
             self.assertEqual([m["to"] for m in self.look(900)], ["b"])
+
+
+class Release(Claude):
+    """A finished agent gives its folder back."""
+
+    def done(self, root: Path, name: str = "a", at: float = -60) -> Path:
+        repo = clone_of(root, name)
+        save_done(repo)
+        when = time.time() + at
+        os.utime(repo / ".sdlc" / "context.md", (when, when))
+        return repo
+
+    def reap(self, root: Path, *, run: bool = True) -> dict:
+        with no_sessions():
+            return fleet_reap.reap(root, run=run, finished=False)
+
+    def test_an_announcement_to_everyone_after_done_keeps_nothing(self) -> None:
+        root = make_fleet()
+        repo = self.done(root)
+        bus.send((root, "orchestrator"), "all", "base moved")
+        self.assertEqual([r["agent"] for r in self.reap(root)["removed"]], ["a"])
+        self.assertFalse(repo.exists())
+
+    def test_a_message_by_name_or_an_earlier_announcement_keeps_the_folder(self) -> None:
+        for to, at in (("a", -60), ("all", 30)):
+            root = make_fleet()
+            repo = self.done(root, at=at if to == "a" else -60)
+            if to == "all":
+                bus.send((root, "orchestrator"), "all", "before it was done")
+                os.utime(repo / ".sdlc" / "context.md")
+            else:
+                bus.send((root, "orchestrator"), "a", "one question")
+            why = self.reap(root)["kept"][0]["why"]
+            self.assertIn("from orchestrator", why)
+            self.assertIn("fleet.py wake a --run", why)
+            self.assertTrue(repo.exists())
+
+    def test_when_done_was_saved_is_in_doubt_the_folder_is_kept(self) -> None:
+        root = make_fleet()
+        repo = self.done(root, at=3600)  # a clock that went back
+        bus.send((root, "orchestrator"), "all", "base moved")
+        self.assertEqual(self.reap(root)["removed"], [])
+        self.assertTrue(repo.exists())
+
+    def test_the_kept_line_is_said_once_per_message(self) -> None:
+        root = make_fleet()
+        self.done(root)
+        bus.send((root, "orchestrator"), "a", "one question")
+        self.assertEqual(len(self.reap(root)["kept"]), 1)
+        self.assertEqual(self.reap(root)["kept"], [])
+        self.assertEqual(len(self.reap(root, run=False)["kept"]), 1, "a dry run always shows what is kept")
+        told = [m for m in bus.pending(root, "orchestrator") if "one question" not in m["text"] and "wake a" in m["text"]]
+        self.assertEqual([(m["quiet"]) for m in told], [True])
+        bus.send((root, "orchestrator"), "a", "another")
+        self.assertEqual(len(self.reap(root)["kept"]), 1)
+
+    def test_a_retired_folder_with_no_saved_context_is_listed_with_its_size_and_stays(self) -> None:
+        root = make_fleet()
+        (root / "orchestrator").mkdir(exist_ok=True)
+        (root / "orchestrator" / "retired.json").write_text('["a"]')
+        report = self.reap(root)
+        [row] = report["kept"]
+        self.assertEqual(row["agent"], "a")
+        self.assertIn("no saved context", row["why"])
+        self.assertGreater(row["bytes"], 0)
+        self.assertTrue(clone_of(root, "a").exists())
+
+
+class EndOfLife(Claude):
+    """Merged, /sdlc:pr done, retire, folder released, the branch kept in the store."""
+
+    def merged_and_done(self, root: Path) -> Path:
+        repo = clone_of(root, "a")
+        (repo / "new.py").write_text("y")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "work")
+        git(root.parent / "app", "pull", "-q", str(repo), "feat-a")  # the pull request merged
+        git(repo, "fetch", "-q", "origin")
+        save_done(repo)  # what /sdlc:pr done saves
+        return repo
+
+    def retires_itself(self, root: Path) -> None:
+        with unittest.mock.patch.dict(os.environ, {"SDLC_AGENT_NAME": "a"}), contextlib.redirect_stdout(io.StringIO()), \
+                unittest.mock.patch.object(fleet_lifecycle.subprocess, "Popen") as later:
+            self.assertEqual(fleet_lifecycle.retire(root, ["a", "--run"]), 0)
+            self.assertEqual(self.released(root), [], "never its own folder")
+        self.assertIn("claude stop", later.call_args[0][0][2])
+
+    def test_a_self_retiring_session_keeps_its_folder_while_it_runs_and_the_branch_stays(self) -> None:
+        root = make_fleet()
+        repo = self.merged_and_done(root)
+        row = {"name": "sdlc/epic/a", "sessionId": sid_of(1), "id": sid_of(1)[:8], "status": "busy", "pid": os.getpid()}
+        with fleetpatch.patch("listed_sessions", return_value=[row]), fleetpatch.patch("listing_or_none", return_value=[row]):
+            self.retires_itself(root)
+            self.assertEqual(self.released(root), [], "still running")
+        self.assertTrue(repo.exists())
+        with no_sessions():
+            self.assertEqual(self.released(root), ["a"])
+        self.assertFalse(repo.exists())
+        store = next((root / ".sdlc" / "repos").iterdir())
+        self.assertIn("feat-a", git(store, "branch", "--list", "feat-a"))
+
+    def released(self, root: Path) -> list:
+        return [r["agent"] for r in fleet_reap.reap(root, run=True, finished=False)["removed"]]
 
 
 if __name__ == "__main__":

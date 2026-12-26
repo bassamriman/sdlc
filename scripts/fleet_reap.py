@@ -3,6 +3,7 @@ end also drops the shared installs and caches, and a sweep lists stale clones wi
 work is always kept and said."""
 from __future__ import annotations
 
+import datetime as dt
 import os
 import shutil
 import time
@@ -11,13 +12,14 @@ from pathlib import Path
 import bus
 import gates
 from fleet_clean import CLEAN_DEFAULT, human
-from fleet_core import _load, _store, held, load_fleet, read_status, reaped_file, repo_dir
+from fleet_core import _load, _store, held, load_fleet, read_status, reaped_file, repo_dir, retired
 from fleet_state import saved_status
 from fleet_deps import unused_keys
 from fleet_disk import allocated, log_freed, log_usage, shared_copies
 from fleet_lifecycle import unpushed
 from fleet_migrate import carry
 from fleet_sessions import listing_or_none, row_of, session_id, session_state
+from fleet_single import OUTSIDE
 from fleet_store import NotRemoved, is_worktree, remove_workspace, run_git
 from fleet_waves import pr_merged
 
@@ -29,12 +31,65 @@ def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     """Why this done agent's workspace stays; None when removing it loses nothing."""
     repo = repo_dir(root, agent)
     pr = read_status(root, agent)["pr"]
-    if bus.unread_count(root, agent["name"]):
-        return "it has unread messages"
     if pr and pr_merged(repo, pr) is not True:
         return f"the merge of {pr} is not confirmed"
     lost = unpushed(repo, fleet.get("base", "main"))
     return f"unpushed work: {'; '.join(lost[:3])}" if lost else None
+
+
+def said_done_at(repo: Path) -> float | None:
+    """When the agent saved done; None when that is in doubt: no saved context, or a time later than now."""
+    try:
+        written = (repo / ".sdlc" / "context.md").stat().st_mtime
+    except OSError:
+        return None
+    return written if written <= time.time() else None
+
+
+def only_announced(message: dict, done_at: float | None) -> bool:
+    """Sent to everyone after the agent was done: it asks nothing of a finished session."""
+    if message["to"] != "all" or done_at is None:
+        return False
+    try:
+        return dt.datetime.fromisoformat(message["ts"]).timestamp() > done_at
+    except ValueError:
+        return False
+
+
+def holding_message(root: Path, agent: dict) -> dict | None:
+    """The newest unread message that keeps a finished agent's folder."""
+    done_at = said_done_at(repo_dir(root, agent))
+    found = [m for m in bus.pending(root, agent["name"]) if not only_announced(m, done_at)]
+    return found[-1] if found else None
+
+
+def held_line(name: str, message: dict) -> str:
+    return (f"an unread message from {message['from']} to {message['to']} ({message['ts'][:16]}) keeps its folder, and a finished "
+            f"session does not read on its own: `fleet.py wake {name} --run` lets it read it")
+
+
+def news(root: Path, name: str, message: dict) -> bool:
+    """True the first time this message is found to hold the folder; the orchestrator is told then, once."""
+    path = root / bus.ORCHESTRATOR / "kept_told.json"
+    told = _load(path, {})
+    if told.get(name) == message["ts"]:
+        return False
+    _store(path, {**told, name: message["ts"]})
+    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, f"Fleet: {name}: {held_line(name, message)}.", quiet=True)
+    return True
+
+
+def stranded(root: Path, fleet: dict) -> list[dict]:
+    """Retired agents whose folder has no saved context: no cleanup rule fits them, so they are listed and left."""
+    found = []
+    for agent in fleet["agents"]:
+        repo, name = repo_dir(root, agent), agent["name"]
+        if name not in retired(root) or not repo.exists() or (repo / ".sdlc" / "context.md").exists():
+            continue
+        size = workspace_bytes(repo)
+        found.append({"agent": name, "bytes": size, "why": f"retired with no saved context, {human(size)} in {repo}: no cleanup rule "
+                      "fits it and nothing removes it; look at it and remove it yourself if you do not need it"})
+    return found
 
 
 def candidates(root: Path, fleet: dict, listing: list[dict] | None) -> list[dict]:
@@ -85,11 +140,15 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
     listing = listing_or_none()
     found = candidates(root, fleet, listing)
     if listing is None:  # anyone may be at work: keep every workspace and shared install
-        return {"removed" if act else "would_remove": [], "kept": [{"agent": a["name"], "why": UNLISTED} for a in found],
+        return {"removed" if act else "would_remove": [], "kept": [*({"agent": a["name"], "why": UNLISTED} for a in found), *stranded(root, fleet)],
                 "freed_bytes": 0, "freed": human(0), "unlisted": UNLISTED}
     if act and found:
         log_usage(root)
     for agent in found:
+        if message := holding_message(root, agent):
+            if not run or news(root, agent["name"], message):
+                kept.append({"agent": agent["name"], "why": held_line(agent["name"], message)})
+            continue
         reason = keep_reason(root, fleet, agent)
         if reason:
             kept.append({"agent": agent["name"], "why": reason})
@@ -108,6 +167,7 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
     if act and shared:
         log_freed(root, None, shared, "shared")
     total = freed + shared
+    kept += stranded(root, fleet)
     return {"removed" if act else "would_remove": removed, "kept": kept, "freed_bytes": total, "freed": human(total)}
 
 
