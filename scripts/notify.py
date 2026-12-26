@@ -13,6 +13,7 @@ from pathlib import Path
 
 import bus
 import record
+import state
 from fleet_saved import saved_in
 
 STATUS = re.compile(r"\*\*(Status|PR)\*\*:?[ \t]*([^*\n]+)")
@@ -47,6 +48,14 @@ def ring_orchestrator() -> str | None:
         return None
 
 
+def clone_head() -> str:
+    """The commit of the agent's clone, the workspace or its child that is a repository; empty without one."""
+    workspace = Path(os.environ["SDLC_AGENT_WORKSPACE"])
+    folders = (workspace, *sorted(workspace.iterdir())) if workspace.is_dir() else ()
+    repo = next((p for p in folders if (p / ".git").exists()), None)
+    return (state.head_sha(str(repo)) or "") if repo else ""
+
+
 def notify(text: str, ring: list | None = None) -> bool:
     if not os.environ.get("SDLC_FLEET_ROOT") or not os.environ.get("SDLC_AGENT_WORKSPACE"):
         return False
@@ -55,12 +64,14 @@ def notify(text: str, ring: list | None = None) -> bool:
         return False
     last = root / me / "status-told"
     session = os.environ.get("CLAUDE_CODE_SESSION_ID", "")  # a new session, as after a reset, reports again
+    news = text.startswith("status ")
+    report = f"{clone_head()}\n{text}" if news else ""  # a new commit is news: a reworked PR is saved pr-open again
     told_by, _, told = last.read_text().partition("\n") if last.exists() else ("", "", "")
-    if text.startswith("status ") and told == text and (not session or not told_by or told_by == session):
-        return False  # the same word, reason and PR as the last report: nothing to send and nobody to wake
+    if news and told == report and (not session or not told_by or told_by == session):
+        return False  # the same word, reason, PR and commit as the last report: nothing to send and nobody to wake
     bus.send((root, me), bus.ORCHESTRATOR, text)
-    if text.startswith("status "):
-        last.write_text(f"{session}\n{text}")
+    if news:
+        last.write_text(f"{session}\n{report}")
     if ring is not None and (line := ring_orchestrator()):
         ring.append(line)
     wake_orchestrator(root)

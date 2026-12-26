@@ -23,8 +23,9 @@ satisfied, not woken for stopping. Its `state.py status` refuses the word. No sa
 
 ## A repeated report
 
-The status report (word, reason and PR) that equals the agent's last one is not sent: no message, no ring, no wake.
-`<agent folder>/status-told` holds the last one.
+The status report (word, reason, PR and the clone's HEAD commit) that equals the agent's last one, from the same
+session, is not sent: no message, no ring, no wake. A new commit is news: a reworked PR saved `pr-open` again is how
+the orchestrator learns that it is ready. `<agent folder>/status-told` holds the last one.
 
 ## The list of questions
 

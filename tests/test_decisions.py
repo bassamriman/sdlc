@@ -192,6 +192,17 @@ class Repeats(Fleet):
                 notify.notify("status in-progress; pr none")
         self.assertEqual(len(self.messages()), 1)
 
+    def test_a_new_commit_in_the_clone_is_news(self) -> None:
+        self.become("api")
+        repo = self.root / "api" / "app"
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+        for message in ("first", "rework"):
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", message], cwd=repo, check=True)
+            for _ in range(2):
+                notify.notify("status pr-open; pr https://github.com/o/r/pull/1")
+        self.assertEqual(len(self.messages()), 2)
+
     def test_other_messages_are_never_dropped(self) -> None:
         self.become("api")
         notify.notify("api is stopped")
