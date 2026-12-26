@@ -206,7 +206,9 @@ class Judged(unittest.TestCase):
     def test_a_cd_that_may_not_happen_leaves_the_session_judged_too(self) -> None:
         for command in ('cd other && cd "$X" && git commit -m x', "cd other && pushd . && git commit -m x",
                         "false && cd other; git commit -m x", "true || cd other; git commit -m x", "cd other | cat; git commit -m x",
-                        "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x"):
+                        "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x",
+                        "test -f x && cd other || true; git commit -m x", "test -f x && cd other || git commit -m x",
+                        "cd other 2>&1 | cat; git commit -m x", "cd other >/dev/null 2>&1 & git commit -m x"):
             with self.subTest(command):
                 self.assertIn(self.here, self.folders(command))
 
@@ -220,6 +222,12 @@ class Judged(unittest.TestCase):
         for command in ("(cd other && git commit -m x)", "{ cd other; git commit -m x; }", "if true; then cd other; git commit -m x; fi"):
             with self.subTest(command):
                 self.assertEqual(self.folders(command), [self.other, self.here])
+
+    def test_a_group_gives_the_folder_back_when_it_closes(self) -> None:
+        for command in ("(cd sub && true) && git add . && git commit -m x", "(cd other && true) && git add . && git commit -m x"):
+            with self.subTest(command):
+                self.assertEqual(self.folders(command), [self.here])
+                self.assertEqual(commitscope.commits(command, self.here)[0].staged, ((self.here, (".",)),))
 
     def test_a_link_to_a_repository_is_that_repository(self) -> None:
         (self.here / "link").symlink_to(self.other)

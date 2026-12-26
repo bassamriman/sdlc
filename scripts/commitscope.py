@@ -25,7 +25,9 @@ ADD_FLAGS = frozenset({"-A", "-u", "-f", "-N", "-v", "--all", "--update", "--for
 STAGES = frozenset({"rm", "mv", "reset", "restore", "checkout", "switch", "apply", "stash", "merge", "rebase", "cherry-pick", "read-tree", "update-index"})
 SHOWN = 3
 REPLAY_S = 20  # a hook has 30 s in all: a replay gives up first and says why
-UNSURE_MOVE = re.compile(r"\|\|\s*cd\s|&&\s*cd\s[^;&|\n]*[;\n]|(?:^|[;&|\n])\s*(?:pushd|popd)\b|\bcd\s[^;&|\n]*(?:\|(?!\|)|(?<![&>])&(?![&>]))")
+SURE_MOVES = re.compile(  # the plain cds a line starts with: nothing after them runs unless they held, or in their place
+    r"\A\s*(?:cd[ \t]+[^;&|\n()<>{}]*?(?:[ \t]*\d?>{1,2}[ \t]*(?:&\d|[^\s;&|<>]+))*[ \t]*(?:&&|;|\n|\|\|[ \t]*exit\b[^;&|\n]*(?:;|\n|&&))\s*)*")
+MOVES = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 OPENERS = frozenset({"then", "do", "else", "if", "while", "!"})
 NO_REPOSITORY = "its folder is not a repository yet; run git init in its own command first"
 STAGE_FIRST = "sdlc: what this commit would hold cannot be told from the line ({}). Stage in its own command first, then commit."
@@ -152,10 +154,16 @@ class Line:
 
 def read_line(command: str, cwd: Path) -> Line:
     text, _ = shellread.without_heredocs(command)
-    line = Line(cwd)
-    line.lost = bool(UNSURE_MOVE.search(shellread.mask(text))) and bool(re.search(r"\b(?:cd|pushd|popd)\b", shellread.mask(text)))
-    for segment, _shown in shellread.segments(text):
+    line, outside = Line(cwd), []
+    shown = shellread.mask(text)
+    sure = SURE_MOVES.match(shown)  # it matches the empty start too
+    line.lost = bool(MOVES.search(shown, sure.end() if sure else 0))
+    for segment, masked in shellread.segments(text):
+        opened = masked.count("(") - masked.count(")")
+        outside += [line.folder] * opened  # a ( ) group gives the folder back when it closes
         line.read(words_of(segment))
+        for _ in range(-opened):
+            line.folder = outside.pop() if outside else line.folder
     return line
 
 
@@ -255,7 +263,8 @@ def judged(command: str, cwd: str | None) -> list[tuple[Path, Commit]]:
     line = read_line(command, here)
     found = [(goes_to(c, here), c) for c in line.commits]
     found = [(folder, c if common_dir(c.folder) else c._replace(untold=NO_REPOSITORY)) for folder, c in found]
-    return found if found and not line.lost and not hidden(command) else [*found, (here, Commit(here))]
+    unsure = line.lost and not any(repository(c.folder) == repository(here) for _, c in found)
+    return found if found and not unsure and not hidden(command) else [*found, (here, Commit(here))]
 
 
 class Replay:
