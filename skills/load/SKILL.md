@@ -10,4 +10,4 @@ allowed-tools: Read, Grep, Bash(git:*), Bash(python3:*)
 5. If **PR** is set: `gh pr view --json state,reviewDecision` and report in one line.
 
 Output, max 8 lines: status, what changed since the snapshot, then exactly one next command (from **Next**, adjusted if step 3 or 5 changed the picture).
-In a fleet session (`SDLC_FLEET_ROOT` set): act on the messages the hooks show you before anything else.
+In a fleet session (`SDLC_FLEET_ROOT` set): act on hook messages first; on divergence run `/sdlc:rebase` instead of stopping.

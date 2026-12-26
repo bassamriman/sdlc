@@ -15,3 +15,4 @@ Write `.sdlc/plan.md`, hard cap 10 lines, one slice per line in exactly this sha
 ```
 Rules: smallest working slice first, thin end-to-end before polish, each slice fits a diff under 60 lines, a data-model change is its own slice with a migration check. Say which slice is the "thin version" to have working by 57% of the timebox.
 Next: `/sdlc:red <slice 1>`.
+In a fleet session take your recommendation; what cannot be undone goes to `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" ask` first.

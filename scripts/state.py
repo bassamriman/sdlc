@@ -381,18 +381,45 @@ def phase_hook() -> int:
     return 0
 
 
-STATUSES = ("not-started", "in-progress", "blocked", "pr-open", "done")
+STATUSES = ("not-started", "in-progress", "waiting", "blocked", "pr-open", "done")
+
+
+def nameable() -> list[str]:
+    """Who a session may wait on: the owner, the orchestrator, or another agent of its fleet."""
+    fleet_root, me = os.environ.get("SDLC_FLEET_ROOT"), os.environ.get("SDLC_AGENT_NAME")
+    if not fleet_root:
+        return ["owner"]
+    from fleet_core import load_fleet
+
+    return [n for n in ("owner", "orchestrator", *(a["name"] for a in load_fleet(Path(fleet_root))["agents"])) if n != me]
+
+
+def valid_status(value: str) -> bool:
+    """A word of STATUSES, "blocked:<gate>", or "waiting:<who>"; waiting alone names nobody and is refused."""
+    import gates
+
+    word, _, joined = value.partition(":")
+    if word == "waiting":
+        return joined in nameable()
+    return value in STATUSES or (word == "blocked" and joined in gates.ACTIONS)
 
 
 def set_status(args: list[str]) -> int:
-    """`status <value> [--pr <url|none>]`: rewrite only the Status and PR fields of .sdlc/context.md, tell the orchestrator and the
+    """`status <value> [--reason <text>] [--pr <url|none>]`: rewrite only the Status and PR fields of .sdlc/context.md, tell the orchestrator and the
     usage log what the saving hook would have; /sdlc:save stays for the full snapshot."""
-    import gates
-
-    if not args or args[0] not in [*STATUSES, *(f"blocked:{g}" for g in gates.ACTIONS)]:
-        print(f"usage: state.py status {'|'.join(STATUSES)}|blocked:<gate> [--pr <url|none>]", file=sys.stderr)
+    if not args or not valid_status(args[0]):
+        words = "|".join(w for w in STATUSES if w != "waiting")
+        print(f"usage: state.py status {words}|blocked:<gate>|waiting:<who> [--reason <text>] [--pr <url|none>]; who is one of {', '.join(nameable())}", file=sys.stderr)
         return 2
     status, pr = args[0], None
+    if "--reason" in args[1:]:
+        at = args.index("--reason") + 1
+        said, after = args[at:at + 1], args[at + 1:at + 2]
+        reason = " ".join(said[0].replace("*", "").split())[:200] if said and not said[0].startswith("--") else ""
+        if not reason or after not in ([], ["--pr"]) or status.startswith("blocked:"):
+            print("state.py status: --reason takes one quoted text, and none beside blocked:<gate>", file=sys.stderr)
+            return 2
+        status = f"{status} - {reason}"
     if "--pr" in args[1:]:
         at = args.index("--pr") + 1
         if at >= len(args):
@@ -414,11 +441,12 @@ def set_status(args: list[str]) -> int:
     import notify
     import record
     try:
-        record.on_status(status, shown_pr)
+        record.on_status(args[0], shown_pr)  # the word only: a reason is free text
     except Exception:  # telemetry never breaks the report
         pass
     try:
-        if notify.notify(f"status {status}; pr {shown_pr}") and (line := notify.ring_orchestrator()):
+        said = notify.fields_of(text).get("Status", status).strip()  # as the hook words it, so one report is one
+        if notify.notify(f"status {said}; pr {shown_pr}") and (line := notify.ring_orchestrator()):
             print(line)
     except Exception as exc:  # the saved line is the truth; a failed report must not undo it
         print(f"state.py status: saved, but the orchestrator was not told ({exc})", file=sys.stderr)
