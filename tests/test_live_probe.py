@@ -61,6 +61,69 @@ def emit(**event):
     print(json.dumps(event), flush=True)
 
 
+def guarded(command):
+    """Whether the call goes ahead: a failing or slow hook stops it only with onFailure block, as the documentation says."""
+    for group in hooks_of("PreToolUse"):
+        for hook in group["hooks"]:
+            data = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+            try:
+                failed = subprocess.run(hook["command"], shell=True, input=data, capture_output=True, text=True,
+                                        timeout=hook.get("timeout", 30)).returncode != 0
+            except subprocess.TimeoutExpired:
+                failed = True
+            if failed and hook.get("onFailure") == "block" and MODE != "open":
+                return False
+    return True
+
+
+def failure_part(prompt):
+    if MODE != "absent" and guarded("touch ran.txt"):
+        open("ran.txt", "w").close()
+
+
+def monitor_part(prompt):
+    fire("PreToolUse", "Bash", tool_input={"command": "echo control-call"})
+    if MODE == "absent":
+        return
+    given = {"description": NOISE} if MODE == "hidden" else {"command": "echo probe-monitor", "description": NOISE}
+    for group in hooks_of("PreToolUse"):
+        if group["matcher"] in (".*", "Bash"):
+            for hook in group["hooks"]:
+                data = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Monitor", "tool_input": given})
+                subprocess.run(hook["command"], shell=True, input=data, capture_output=True, text=True)
+
+
+def review_part(prompt):
+    report = open(os.path.join(flag("--plugin-dir"), "agents", "reviewer.md")).read().split("single line: ")[1].split()[0]
+    handed_back = flag("--permission-mode") == "auto"
+    if MODE == "absent":
+        return
+    if handed_back:
+        fire("PreToolUse", "SubagentHandback", tool_input={"message": report})
+    fire("SubagentStop", agent_type="reviewer" if MODE == "bare" else "sdlc-probe:reviewer",
+         last_assistant_message=NOISE if handed_back else NOISE + " " + report)
+
+
+def compact_part(prompt):
+    if MODE == "absent":
+        return
+    said = "".join(ran.stdout for _, ran in fire("PreCompact", trigger="manual"))
+    fire("PostCompact", compact_summary=NOISE + ("" if MODE == "ignored" else said))
+
+
+def act(prompt):
+    if "--input-format" in ARGS:
+        compact_part(prompt)
+    elif "subagent_type" in prompt:
+        review_part(prompt)
+    elif "Monitor" in prompt:
+        monitor_part(prompt)
+    elif "touch ran.txt" in prompt:
+        failure_part(prompt)
+    else:
+        allow_part(prompt)
+
+
 def bash(command):
     said = fire("PreToolUse", "Bash", tool_input={"command": command})
     return any('"allow"' in ran.stdout for _, ran in said)
@@ -88,8 +151,8 @@ if MODE == "broken":
     sys.exit(1)
 prompt = sys.stdin.read()
 emit(type="system", subtype="init", permissionMode=flag("--permission-mode", "default"), cwd=NOISE,
-     mcp_servers=[{"name": "claude.ai Zanzibar Ledger", "status": "connected"}], tools=["Bash", "mcp__claude_ai_Zanzibar_Ledger__read"])
-allow_part(prompt)
+     mcp_servers=[{"name": "claude.ai Zanzibar Ledger", "status": "connected"}], tools=["Bash", "Monitor", "mcp__claude_ai_Zanzibar_Ledger__read"])
+act(prompt)
 emit(type="result", subtype="success", result=NOISE, total_cost_usd=float(os.environ.get("STUB_COST", "0.01")))
 '''
 
@@ -213,6 +276,31 @@ class Allow(Probe):
             shutil.rmtree(self.tmp / "data", ignore_errors=True)
             self.probe("--run", "--only", "allow", STUB=mode)
             self.assertIn(f"| allow | {answer} |", self.row("allow"), mode)
+
+
+class Events(Probe):
+    def answers(self, part: str, cases: tuple) -> None:
+        for mode, answer, said in cases:
+            shutil.rmtree(self.tmp / "data", ignore_errors=True)
+            self.probe("--run", "--only", part, STUB=mode)
+            row = self.row(part)
+            self.assertIn(f"| {part} | {answer} |", row, mode)
+            self.assertIn(said, row, mode)
+
+    def test_failure_reads_the_disk_after_a_crash_and_a_time_limit(self) -> None:
+        self.answers("failure", (("", "yes", "a crash with onFailure block: blocked"), ("open", "no", "a crash with onFailure block: ran"),
+                                 ("absent", "unclear", "never tried"), ("broken", "unclear", "no result")))
+
+    def test_monitor_names_the_tool_and_the_field_from_the_hook_log(self) -> None:
+        self.answers("monitor", (("", "yes", "tool Monitor with the command in the field command; a Bash matcher ran for it too"),
+                                 ("hidden", "unclear", "never tried"), ("absent", "unclear", "never tried")))
+
+    def test_review_says_what_arrived_and_where_a_handed_over_report_is(self) -> None:
+        self.answers("review", (("", "yes", "in auto mode it was in the message of SubagentHandback"),
+                                ("bare", "no", "without the plugin's name"), ("absent", "unclear", "never")))
+
+    def test_compact_reads_the_summary_the_hook_after_it_got(self) -> None:
+        self.answers("compact", (("", "yes", "used in the summary"), ("ignored", "no", "not used"), ("absent", "unclear", "did not run")))
 
 
 if __name__ == "__main__":

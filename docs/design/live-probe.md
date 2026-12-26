@@ -27,6 +27,19 @@ sequenceDiagram
     P-->>O: table, then the path of the result file
 ```
 
+## What each hook part reads
+
+```mermaid
+flowchart LR
+    R[review: SubagentStop and SubagentHandback hooks of a throwaway plugin] --> L[(hook log)]
+    F[failure: hook that crashes or sleeps, with and without onFailure] --> D[(marker file)]
+    M[monitor: hooks matching every tool and Bash] --> L
+    C[compact: PreCompact prints a word] --> S[PostCompact hook gets compact_summary] --> L
+```
+
+- The hook that is too slow has a limit of 2 s and sleeps 20 s, so that slow is not taken for blocked.
+- `review` judges the run outside auto mode; the auto mode run only adds where a handed-over report was.
+
 ## State of one part
 
 ```mermaid

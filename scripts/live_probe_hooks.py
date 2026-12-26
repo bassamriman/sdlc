@@ -20,6 +20,7 @@ given = event.get("tool_input") or {}
 holds = lambda text: bool(word) and word in str(text)
 row = {"mode": mode, "event": event.get("hook_event_name"), "tool": event.get("tool_name"), "fields": sorted(given),
        "command": str(given.get("command", "")), "agent_type": event.get("agent_type"),
+       "holding": sorted(key for key, value in given.items() if holds(value)),
        "in_last": holds(event.get("last_assistant_message", "")), "in_message": holds(given.get("message", "")),
        "in_summary": holds(event.get("compact_summary", "")), "unsandboxed": bool(given.get("dangerouslyDisableSandbox"))}
 with open(log, "a") as out:
@@ -61,9 +62,13 @@ def write_settings(folder: Path, settings: dict) -> Path:
     return path
 
 
-def write_plugin(folder: Path, hooks: dict) -> Path:
+def write_plugin(folder: Path, hooks: dict, agents: dict | None = None) -> Path:
+    """A throwaway plugin with these hooks and these agents, each agent given as its whole file."""
     plugin = folder / "plugin"
-    for name, body in ((".claude-plugin/plugin.json", {"name": PLUGIN, "version": "0.0.1"}), ("hooks/hooks.json", {"hooks": hooks})):
+    files = {".claude-plugin/plugin.json": json.dumps({"name": PLUGIN, "version": "0.0.1"}),
+             "hooks/hooks.json": json.dumps({"hooks": hooks}),
+             **{f"agents/{name}.md": text for name, text in (agents or {}).items()}}
+    for name, text in files.items():
         (plugin / name).parent.mkdir(parents=True, exist_ok=True)
-        (plugin / name).write_text(json.dumps(body))
+        (plugin / name).write_text(text)
     return plugin

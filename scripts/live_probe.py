@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import live_probe_allow
+import live_probe_events
 import record
 from live_probe_run import (
     MODEL,
@@ -43,7 +44,13 @@ class Part:
     run: Callable[[Ledger, Path], Verdict]
 
 
-PARTS = (Part("allow", "does a plugin hook's allow outrank the auto mode classifier?", 0.08, live_probe_allow.part),)
+PARTS = (
+    Part("review", "what does a plugin agent's SubagentStop hook get, and where is its report?", 0.08, live_probe_events.review),
+    Part("allow", "does a plugin hook's allow outrank the auto mode classifier?", 0.08, live_probe_allow.part),
+    Part("failure", "what becomes of a call when its hook crashes or is too slow?", 0.10, live_probe_events.failure),
+    Part("monitor", "which tool and field does a hook see for a Monitor command?", 0.04, live_probe_events.monitor),
+    Part("compact", "is what a PreCompact hook prints used in the summary?", 0.08, live_probe_events.compact),
+)
 
 
 @dataclass(frozen=True)
