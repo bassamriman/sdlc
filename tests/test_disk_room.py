@@ -348,7 +348,14 @@ class Release(Claude):
         bus.send((root, "orchestrator"), "a", "thanks")
         why = self.reap(root)["kept"][0]["why"]
         self.assertNotIn("fleet.py wake", why)
-        self.assertIn("fleet.py retire a --delete-clone --force --run", why)
+        self.assertNotIn("--delete-clone", why)  # it would skip the archive and the record that keeps the agent done
+        self.assertIn("is retired", why)
+
+    def test_a_wake_with_nothing_left_unread_holds_nothing(self) -> None:
+        root = make_fleet()
+        self.done(root)
+        fleet_wakes.record(root, "a", ["landed:x"], "sent")  # woken to finish, which it now has
+        self.assertEqual([r["agent"] for r in self.reap(root)["removed"]], ["a"])
 
     def test_the_kept_line_is_said_once_per_message(self) -> None:
         root = make_fleet()

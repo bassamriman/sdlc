@@ -67,7 +67,7 @@ def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     """Why this done agent's workspace stays; None when removing it loses nothing."""
     repo = repo_dir(root, agent)
     pr = read_status(root, agent)["pr"]
-    if woken_lately(root, agent["name"]):
+    if bus.unread_count(root, agent["name"]) and woken_lately(root, agent["name"]):  # only announcements are left unread here
         return "it was woken a moment ago and may be at work in it"
     if pr and pr_merged(repo, pr) is not True:
         return f"the merge of {pr} is not confirmed"
@@ -102,8 +102,8 @@ def holding_message(root: Path, agent: dict) -> dict | None:
 
 
 def held_line(root: Path, name: str, message: dict) -> str:
-    remedy = (f"it is retired and is not woken: `fleet.py retire {name} --delete-clone --force --run` removes the folder "
-              "(refused while anything is unpushed), or leave it" if name in retired(root) else
+    remedy = ("it is retired and is not woken, so nothing reads it and the folder stays: `bus.py log` shows you the message"
+              if name in retired(root) else
               f"a finished session does not read on its own: `fleet.py wake {name} --run` lets it read it")
     return f"an unread message from {message['from']} to {message['to']} ({message['ts'][:16]}) keeps its folder, and {remedy}"
 
