@@ -5,6 +5,8 @@ import contextlib
 import io
 import json
 import os
+import pwd
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,10 +15,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from test_0hermetic import SCRIPTS  # first: it puts scripts/ on the path
+
+# isort: split
 import bus
 import caller
 import fleet
-from test_0hermetic import SCRIPTS  # first: it puts scripts/ on the path
 
 SHELL = caller.Process(400, 300, "/bin/zsh -c python3 fleet.py")
 SESSION = caller.Process(300, 200, "claude bg-spare --bg-spare /tmp/x.sock")
@@ -186,6 +190,82 @@ class Verbs(Case):
         self.assertIn("agent api", out.getvalue())
 
 
+class Starting(Case):
+    """A session that sits in the folder of a fleet that is not there yet starts it."""
+
+    def start(self, root: Path, argv: list) -> int:
+        mine = [{"pid": 300, "cwd": str(root), "name": "mine"}]
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root)
+        with mock.patch.object(caller, "look", seen(IN_SESSION, mine)), mock.patch.object(fleet, "dispatch", return_value=0) as ran, \
+                mock.patch.object(fleet, "init", return_value={}) as made, mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": ""}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = fleet.main(argv)
+        self.assertEqual(ran.called or made.called, code == 0)
+        return code
+
+    def test_up_from_the_new_fleets_own_folder(self) -> None:
+        root = Path(tempfile.mkdtemp()).resolve()
+        self.assertEqual(self.start(root, ["up", "--run"]), 0)
+
+    def test_init_from_the_new_fleets_own_folder(self) -> None:
+        root = Path(tempfile.mkdtemp()).resolve()
+        (root / "f.json").write_text("{}")
+        self.assertEqual(self.start(root, ["init", str(root / "f.json")]), 0)
+
+    def test_init_over_a_fleet_is_still_refused_from_its_folder(self) -> None:
+        (self.root / "f.json").write_text("{}")
+        self.assertEqual(self.start(self.root, ["init", str(self.root / "f.json")]), 2)
+
+
+class Listing(unittest.TestCase):
+    """The program asked for the sessions, and what it is given."""
+
+    def setUp(self) -> None:
+        self.folder = Path(tempfile.mkdtemp()).resolve()
+
+    def stub(self, body: str, name: str = "claude") -> str:
+        path = self.folder / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def test_the_outermost_claude_above_is_asked_and_not_the_paths(self) -> None:
+        outer, inner = self.stub("", "claude"), "/nonexistent/claude"
+        chain = [caller.Process(3, 2, f"{inner} -p x"), caller.Process(2, 1, f"{outer} daemon run")]
+        with mock.patch.object(shutil, "which", return_value="/from/path/claude"):
+            self.assertEqual(caller.claude_program(chain), outer)
+
+    def test_a_usual_place_is_tried_before_the_path(self) -> None:
+        with mock.patch.object(caller, "USUAL", (self.stub(""),)), mock.patch.object(shutil, "which", return_value="/from/path/claude"):
+            self.assertEqual(caller.claude_program([]), str(self.folder / "claude"))
+
+    def test_rows_or_no_answer(self) -> None:
+        self.assertEqual(caller.list_sessions(self.stub("echo '[{\"pid\": 1}, 2]'")), [{"pid": 1}])
+        for body in ("exit 1", "echo not-json", "echo '{}'"):
+            with self.subTest(body):
+                self.assertIsNone(caller.list_sessions(self.stub(body)))
+        with mock.patch.object(caller, "LIST_SECONDS", 0.2):
+            self.assertIsNone(caller.list_sessions(self.stub("sleep 2")))
+        self.assertIsNone(caller.list_sessions(None))
+
+    def test_the_listing_is_not_told_another_home(self) -> None:
+        program = self.stub('echo "[{\\"home\\": \\"$HOME\\"}]"')
+        with mock.patch.dict(os.environ, {"HOME": "/nonexistent"}):
+            self.assertEqual(caller.list_sessions(program), [{"home": pwd.getpwuid(os.getuid()).pw_dir}])
+
+
+class NobodyElse(Verbs):
+    def test_a_standing_agent_and_another_fleet_change_and_say_nothing(self) -> None:
+        for folder, name in ((".sdlc/standing/scout", "sdlc/e/scout"), ("elsewhere-not-here", "sdlc/other/orchestrator")):
+            rows = [row(self.root, folder, name) if folder.startswith(".") else {"pid": 300, "cwd": "/elsewhere", "name": name}]
+            for argv in self.every_change():
+                with self.subTest(name=name, argv=argv):
+                    self.assertFalse(self.allowed("", "", *argv, rows=rows))
+            with mock.patch.object(caller, "look", seen(IN_SESSION, rows)), self.assertRaises(caller.Refused):
+                caller.name_of(self.root, lambda: "owner", "orchestrator")
+
+
 class Delivery(Case):
     def test_a_delivery_carries_only_the_plugins_own_words(self) -> None:
         said = []
@@ -237,8 +317,12 @@ class Speaking(Case):
         os.chdir(self.root / "api" / "api")
         self.assertEqual(self.say(None, "send", "web", "hi", **mine)[0], 0)
         self.assertEqual([(m["from"], "unproven" in m) for m in bus.all_messages(self.root)], [("api", True)])
-        self.assertIn("api (unproven) -> web", self.say(None, "inbox", SDLC_AGENT_NAME="web",
-                                                        SDLC_AGENT_WORKSPACE=str(self.root / "web"))[1] + "\n".join(bus.lines(bus.all_messages(self.root))))
+        (self.root / "web").mkdir(exist_ok=True)
+        os.chdir(self.root / "web")
+        code, shown = self.say(None, "inbox", SDLC_AGENT_NAME="web", SDLC_AGENT_WORKSPACE=str(self.root / "web"))
+        self.assertEqual(code, 0)
+        self.assertIn("api (unproven) -> web", shown)
+        os.chdir(self.root / "api" / "api")
         for env in ({**mine, "SDLC_AGENT_NAME": "web"}, {"SDLC_AGENT_NAME": "api"}, {}):
             with self.subTest(env=env):
                 self.assertEqual(self.say(None, "send", "web", "hi", **env)[0], 2)

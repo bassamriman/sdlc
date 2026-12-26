@@ -9,6 +9,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -23,6 +24,9 @@ UNTOLD_OPTIONS = frozenset({"--patch", "--interactive", "--pathspec-from-file"})
 ADD_FLAGS = frozenset({"-A", "-u", "-f", "-N", "-v", "--all", "--update", "--force", "--intent-to-add", "--verbose", "--renormalize", "--"})
 STAGES = frozenset({"rm", "mv", "reset", "restore", "checkout", "switch", "apply", "stash", "merge", "rebase", "cherry-pick", "read-tree", "update-index"})
 SHOWN = 3
+REPLAY_S = 20  # a hook has 30 s in all: a replay gives up first and says why
+UNSURE_MOVE = re.compile(r"\|\||&&\s*cd\s[^;&|\n]*[;\n]|(?:^|[;&|\n])\s*(?:pushd|popd)\b|\bcd\s[^;&|\n]*(?:\|(?!\|)|(?<!&)&(?!&))")
+NO_REPOSITORY = "its folder is not a repository yet; run git init in its own command first"
 STAGE_FIRST = "sdlc: what this commit would hold cannot be told from the line ({}). Stage in its own command first, then commit."
 NO_TREE = ("sdlc: the check recorded no tree a commit could hold: a file git is told to overlook (assume-unchanged, skip-worktree) "
            "counts as changed, and so does a nested repository with changes of its own. Undo that, run /sdlc:check, then commit.")
@@ -39,11 +43,12 @@ class Untold(Exception):
 
 class Commit(NamedTuple):
     folder: Path  # where git runs
-    staged: tuple[tuple[str, ...], ...] = ()  # the arguments of each `git add` before it, in that folder
+    staged: tuple[tuple[Path, tuple[str, ...]], ...] = ()  # (folder, arguments) of each `git add` before it
     everything: bool = False  # -a
     include: bool = False  # -i
     paths: tuple[str, ...] = ()
     untold: str = ""  # why the line does not say what goes in
+    dry: bool = False  # --dry-run: nothing is recorded
 
 
 def git_call(words: list[str]) -> tuple[str, list[str], str] | None:
@@ -61,6 +66,8 @@ def git_call(words: list[str]) -> tuple[str, list[str], str] | None:
 def cluster(word: str) -> tuple[str, bool]:
     """(the flags of one `-xyz` word, whether its value is the next word)."""
     for at, letter in enumerate(word[1:], 1):
+        if letter in "uS":  # their value is attached, or there is none
+            return word[1:at], False
         if letter in VALUE_LETTERS:
             return word[1:at], not word[at + 1:]
     return word[1:], False
@@ -70,6 +77,7 @@ def option(word: str, commit: Commit) -> tuple[Commit, bool]:
     """The commit with this option read, and whether the next word is its value."""
     name = word.split("=", 1)[0]
     flags, valued = ("", word in VALUE_OPTIONS) if word.startswith("--") else cluster(word)
+    commit = commit._replace(dry=commit.dry or name == "--dry-run")
     if name in UNTOLD_OPTIONS or "p" in flags:
         commit = commit._replace(untold=f"`git commit {word}` chooses what goes in as it runs")
     everything = commit.everything or "a" in flags or name == "--all"
@@ -99,36 +107,57 @@ def unstageable(verb: str, args: list[str]) -> str:
     return f"`git {verb}` comes before the commit on the same line" if verb in STAGES and not new_branch else ""
 
 
+def repository(folder: Path) -> Path:
+    """The top of the repository `folder` lies in, however it is spelled; the folder itself where there is none."""
+    plain = Path(os.path.normpath(folder))
+    return next((above for above in (plain, *plain.parents) if (above / ".git").exists()), plain)
+
+
 class Line:
     """The line read command by command: the folder it is in, and what was staged where."""
 
     def __init__(self, cwd: Path) -> None:
-        self.folder, self.staged, self.untold, self.commits = cwd, {}, {}, []
+        self.folder, self.staged, self.untold, self.commits, self.lost = cwd, {}, {}, [], False
 
     def read(self, words: list[str]) -> None:
-        if words[:1] == ["cd"] and len(words) == 2 and "$" not in words[1]:
-            self.folder = self.folder / os.path.expanduser(words[1])
+        if words[:1] == ["cd"]:
+            self.move(words[1:])
         elif call := git_call(words):
             self.git(*call)
 
+    def move(self, to: list[str]) -> None:
+        """Follow a cd; one that cannot be read, or has nowhere to go, leaves the folder unsure."""
+        if len(to) != 1 or "$" in to[0] or "`" in to[0] or to[0] == "-":
+            self.lost = True
+            return
+        self.folder = self.folder / os.path.expanduser(to[0])
+        self.lost = self.lost or not self.folder.is_dir()
+
     def git(self, verb: str, args: list[str], inner: str) -> None:
+        self.lost = self.lost or "$" in inner
         folder = self.folder if "$" in inner else self.folder / inner
+        top = repository(folder)
         if verb == "commit":
-            before = Commit(folder, tuple(self.staged.get(folder, ())), untold=self.untold.get(folder, ""))
+            before = Commit(folder, tuple(self.staged.get(top, ())), untold=self.untold.get(top, ""))
             self.commits.append(read_commit(args, before))
         elif why := unstageable(verb, args):
-            self.untold[folder] = why
+            self.untold[top] = why
         elif verb == "add":
-            self.staged.setdefault(folder, []).append(tuple(args))
+            self.staged.setdefault(top, []).append((folder, tuple(args)))
+
+
+def read_line(command: str, cwd: Path) -> Line:
+    text, _ = shellread.without_heredocs(command)
+    line = Line(cwd)
+    line.lost = bool(UNSURE_MOVE.search(shellread.mask(text))) and bool(re.search(r"\b(?:cd|pushd|popd)\b", shellread.mask(text)))
+    for segment, _shown in shellread.segments(text):
+        line.read(words_of(segment))
+    return line
 
 
 def commits(command: str, cwd: Path) -> list[Commit]:
     """Every commit the line shows as a command of its own."""
-    text, _ = shellread.without_heredocs(command)
-    line = Line(cwd)
-    for segment, _shown in shellread.segments(text):
-        line.read(words_of(segment))
-    return line.commits
+    return read_line(command, cwd).commits
 
 
 def hidden(command: str) -> bool:
@@ -173,18 +202,19 @@ def handed(command: str) -> list[str]:
     text = without_written(command)
     line, _ = shellread.without_heredocs(text)
     found: list[str] = []
+    quoted = shellread.quoted_words(line)
     for started, strings in commands(text):
-        words = started.words[next((i for i, w in enumerate(started.words) if w != "{"), len(started.words)):]
+        words = started.words
         program = os.path.basename(words[0]) if words else ""
         inner = [*strings, *handed_on(words)]
         if SHELL.fullmatch(program) and all(w.startswith("-") for w in words[1:]):  # it reads what the line pipes or feeds it
-            inner += shellread.quoted_words(line)
+            inner, quoted = [*inner, *quoted], []  # once, however many shells the line has
         for string in inner:
             found += [string, *handed(string)]
         if program in SPAWNS or program in ("git", "gh"):
             at = next((i for i, w in enumerate(words) if os.path.basename(w) in ("git", "gh")), None)
-            found += [] if at is None else [shlex.join(words[at:])]
-    return found
+            found += [] if at is None else [shlex.join([os.path.basename(words[at]), *words[at + 1:]])]
+    return list(dict.fromkeys(found))
 
 
 def runs_commit(command: str, written: re.Pattern) -> bool:
@@ -215,16 +245,20 @@ def goes_to(commit: Commit, cwd: Path) -> Path:
 
 
 def judged(command: str, cwd: str | None) -> list[tuple[Path, Commit]]:
-    """(folder that judges, commit) for every commit of the line; the session's own too when the line does not show them all."""
+    """(folder that judges, commit) for every commit of the line; the session's own too when the line does not show them all,
+    or does not say for sure where it goes."""
     here = Path(cwd or ".")
-    found = [(goes_to(c, here), c) for c in commits(command, here)]
-    return found if found and not hidden(command) else [*found, (here, Commit(here))]
+    line = read_line(command, here)
+    found = [(goes_to(c, here), c) for c in line.commits]
+    found = [(folder, c if common_dir(c.folder) else c._replace(untold=NO_REPOSITORY)) for folder, c in found]
+    return found if found and not line.lost and not hidden(command) else [*found, (here, Commit(here))]
 
 
 class Replay:
     """git over a copy of the index and an object folder of its own."""
 
     def __init__(self, folder: Path, scratch: str) -> None:
+        self.ends = time.monotonic() + REPLAY_S
         root = st.root(str(folder))
         self.index, objects = (root / st.git(root, "rev-parse", "--git-path", name).strip() for name in ("index", "objects"))
         self.folder, self.scratch = folder, scratch
@@ -237,16 +271,20 @@ class Replay:
         if self.index.exists():
             shutil.copy2(self.index, self.env["GIT_INDEX_FILE"])  # its time too, or git would trust a stale entry
 
-    def git(self, *args: str) -> str:
-        out = subprocess.run(["git", *args], cwd=self.folder, env=self.env, capture_output=True, text=True, check=False, timeout=st.TREE_S)
+    def git(self, *args: str, cwd: Path | None = None) -> str:
+        try:
+            out = subprocess.run(["git", *args], cwd=cwd or self.folder, env=self.env, capture_output=True, text=True, check=False,
+                                 timeout=max(0, self.ends - time.monotonic()))
+        except subprocess.TimeoutExpired as late:
+            raise Untold(f"`git {args[0]}` takes more than {REPLAY_S} s here") from late
         if out.returncode:
             raise Untold(f"`git {args[0]}` could not be replayed: {out.stderr.strip()[:200]}")
         return out.stdout.strip()
 
     def tree_of(self, commit: Commit) -> str:
         """The id of the tree the commit would record."""
-        for args in commit.staged:
-            self.git("add", *args)
+        for folder, args in commit.staged:
+            self.git("add", *args, cwd=folder)
         if commit.everything:
             self.git("add", "-u")
         if commit.paths:

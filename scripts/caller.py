@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from fleet_file import AGENT_NAME
 CLAUDE = re.compile(r"^(?:\S*/)?claude(?:\s|$)|^\S*/claude/versions/|^\S*/claude\.app/Contents/MacOS/claude(?:\s|$)|^\S*node\S*\s+\S*/claude-code/cli\.js")
 MARKERS = ("SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID")  # a session hands these down
 PS_SECONDS, LIST_SECONDS, RELIST_SECONDS = 10, 20, 2.0
+USUAL = (os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude")
 MESSAGE_SECONDS = 5  # a message is not held up as long as a verb
 ALWAYS = frozenset({"init", "sync", "resume", "pause"})
 WITH_RUN = frozenset({"relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "migrate", "trust", "launch",
@@ -86,19 +88,22 @@ def has_terminal() -> bool:
 
 
 def claude_program(chain: list[Process]) -> str | None:
-    """The outermost claude above that names itself by path, which this command did not choose; else the PATH's."""
+    """The outermost claude above that names itself by path, which this command did not choose; else one where it is usually
+    installed; the PATH's last."""
     for process in reversed(chain):
         program = process.command.split(None, 1)[0]
         if CLAUDE.search(process.command) and os.path.isabs(program) and os.path.isfile(program) and "node" not in Path(program).name:
             return program
-    return shutil.which("claude")
+    return next((p for p in USUAL if os.path.isfile(p)), None) or shutil.which("claude")
 
 
 def list_sessions(program: str | None) -> list | None:
     if not program:
         return None
     try:
-        out = subprocess.run([program, "agents", "--json"], capture_output=True, text=True, timeout=LIST_SECONDS, check=True)
+        home = pwd.getpwuid(os.getuid()).pw_dir  # the account's own: a command can set HOME
+        out = subprocess.run([program, "agents", "--json"], capture_output=True, text=True, timeout=LIST_SECONDS, check=True,
+                             env={**os.environ, "HOME": home})
         rows = json.loads(out.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -178,6 +183,8 @@ def twins(at: Where, expected: str, home: Path) -> str:
 
 def within(at: Where, root: Path) -> Caller:
     """A session whose folder is in this fleet's: its folder and its name must say the same."""
+    if not at.fleet:
+        return apart(at)  # no fleet there yet: whoever sits in the folder may start one
     slot = slot_of(folder_of(at.row).relative_to(root).parts, at.fleet)
     if slot is None:
         return Caller("unknown", "", f"{at.listed()}, a folder of the fleet that is nobody's")

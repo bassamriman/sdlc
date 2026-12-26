@@ -63,6 +63,15 @@ heredoc that is only written to a file which the rest of the line does not name.
 The same reading serves the push, pull request, merge and branch delete gates: each judges the line and every command the
 line hands on. A merge handed to something else is never allowed outright.
 
+A commit is judged where it goes. When the line does not say that for sure (a `cd` it cannot read or follow, one that may
+not run), the session's own folder is judged too. Staging is told apart by repository, however its folder is spelled. A
+replay gives up after 20 s and says so, inside the hook's own 30 s. The stash is also kept from the ref commands that name
+it by its short form or take every log.
+
+A session that sits in the folder of a fleet that does not exist yet may start it. The session list is asked with the
+account's own home, and of a `claude` where one is usually installed before the PATH's; `CLAUDE_CONFIG_DIR` counts among
+the variables a command may not set for git, gh, claude or a script of the plugin.
+
 ## Speaking in a name
 
 `bus.py send` and `inbox`, and `fleet.py ask` and `answer`, take the name from the same evidence (`caller.name_of`).

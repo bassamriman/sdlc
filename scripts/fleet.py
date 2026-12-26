@@ -221,7 +221,8 @@ def main(argv: list[str]) -> int:
     if root is None and cmd == "up":
         if refused(None, cmd, args):
             return 2
-        root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), epic_name(args))
+        # asked before there was a fleet: the folder it now makes is not asked about again
+        return dispatch(bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), epic_name(args)), cmd, args)
     if root is None:
         print("no .sdlc/fleet.json found here or above; run: fleet.py init <fleet.json>")
         return 2

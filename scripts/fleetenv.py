@@ -12,7 +12,7 @@ import shellread
 SCRIPTS = Path(__file__).resolve().parent
 PLUGIN_SCRIPTS = frozenset(p.name for p in SCRIPTS.glob("*.py"))
 PROGRAMS = frozenset({"git", "gh", "claude"})
-MARKERS = frozenset({"CLAUDECODE", "CLAUDE_CODE_SESSION_ID"})  # besides SDLC_*: how a session's commands are known
+MARKERS = frozenset({"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CONFIG_DIR"})  # besides SDLC_*: how a session's commands are known
 ASSIGNED = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")
 REDIRECT = re.compile(r"\d*>>?\s*(?:&\d*|[^\s;|&]*)|<+\s*[^\s<>;|&]*")
 DECLARES = frozenset({"export", "unset", "declare", "typeset", "readonly", "local", "read", "for", "getopts", "mapfile"})
@@ -60,7 +60,11 @@ class Command:
 
     def strip(self) -> None:
         while self.words:
-            word, assigned = self.words[0], ASSIGNMENT.fullmatch(self.words[0])
+            word, assigned = self.words[0].lstrip("({"), ASSIGNMENT.fullmatch(self.words[0].lstrip("({"))
+            if not word or word.endswith("()"):  # a group or a function opens: the command is what follows
+                self.words.pop(0)
+                continue
+            self.words[0] = word
             if assigned:
                 self.cleared |= fleets(assigned[1])
                 self.words.pop(0)

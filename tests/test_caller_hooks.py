@@ -16,6 +16,7 @@ import test_0hermetic  # noqa: F401  (first: the sandbox, and scripts/ on the pa
 
 # isort: split
 
+import commitscope
 import guard
 import test_exact_green as green
 import test_safe_commands as safe
@@ -84,7 +85,10 @@ class Stash(safe.SharedRepository.__bases__[0]):
                                  "git stash create", "git stash save mine", f"git stash store -m mine {full}", f"git stash apply {full}", "git stash -- notes.md"))
         self.assert_table(refused("git stash pop", "git stash drop", "git stash clear", "git stash branch b", "git stash apply",
                                   "git stash apply stash@{0}", "git stash export --print", "git stash $verb",
-                                  "git update-ref -d refs/stash", "git reflog delete refs/stash@{0}", "git reflog expire --expire=now refs/stash"))
+                                  "git update-ref -d refs/stash", "git reflog delete refs/stash@{0}", "git reflog expire --expire=now refs/stash",
+                                  "git reflog delete stash@{0}", "git reflog drop stash", "git reflog expire --expire=now --all",
+                                  "git update-ref --stdin"))
+        self.assert_table(passes("git reflog show stash", "git reflog delete HEAD@{1}", "git reflog expire --expire=now refs/heads/peer"))
 
 
 class WaysOut(safe.Hooks):
@@ -138,7 +142,8 @@ class WhatCommits(unittest.TestCase):
                 self.assertFalse(guard.commits(command))
 
 
-WRAPPED = ('bash -c "{}"', "sh -c '{}'", "eval '{}'", "echo a | xargs {}", "nohup {}", "nohup bash -c '{}'", "echo $({})")
+WRAPPED = ('bash -c "{}"', "sh -c '{}'", "eval '{}'", "echo a | xargs {}", "nohup {}", "nohup bash -c '{}'", "echo $({})", "(timeout 5 {})", "{{ timeout 5 {}; }}",
+           "timeout 5 /usr/bin/{}")
 ASKS = {**safe.AUTO, "push": "ask", "pr": "ask", "merge": "ask", "branch_delete": "ask", "review": "off"}
 GATED = ("git push origin x", "git push origin --delete x", "git branch -D x", "gh pr create --fill", "gh pr merge 3 --squash")
 
@@ -175,6 +180,59 @@ class Handed(safe.Hooks):
             command = shape.format(f"gh pr merge 3 --squash --match-head-commit {'a' * 40}")
             with self.subTest(command):
                 self.assertNotEqual(self.said(command, self.role("agent"))[0], "allow")
+
+
+class Judged(unittest.TestCase):
+    """Where each commit of a line is judged, and what the line says about it."""
+
+    def setUp(self) -> None:
+        self.here = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.here, True)
+        self.other = self.here / "other"
+        for folder in (self.here, self.other):
+            folder.mkdir(exist_ok=True)
+            subprocess.run(["git", "init", "-q"], cwd=folder, check=True, capture_output=True)
+        (self.here / "sub").mkdir()
+
+    def folders(self, command: str) -> list[Path]:
+        return [folder for folder, _ in commitscope.judged(command, str(self.here))]
+
+    def test_a_sure_cd_moves_the_judge(self) -> None:
+        self.assertEqual(self.folders("cd other && git commit -m x"), [self.other])
+
+    def test_a_cd_that_may_not_happen_leaves_the_session_judged_too(self) -> None:
+        for command in ('cd other && cd "$X" && git commit -m x', "cd other && pushd . && git commit -m x",
+                        "false && cd other; git commit -m x", "true || cd other; git commit -m x", "cd other | cat; git commit -m x",
+                        "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x"):
+            with self.subTest(command):
+                self.assertIn(self.here, self.folders(command))
+
+    def test_staging_is_known_by_its_repository_however_the_folder_is_spelled(self) -> None:
+        reset = commitscope.commits("cd sub && git reset -q a && cd .. && git commit -m x", self.here)[0]
+        self.assertIn("git reset", reset.untold)
+        added = commitscope.commits("cd sub && git add . && cd .. && git commit -m x", self.here)[0]
+        self.assertEqual(added.staged, ((self.here / "sub", (".",)),))
+
+    def test_an_attached_value_is_no_flag(self) -> None:
+        for option in ("-uall", "-Sabc", "-Skeyname"):
+            with self.subTest(option):
+                commit = commitscope.commits(f"git commit {option} -m x", self.here)[0]
+                self.assertEqual((commit.everything, commit.include, commit.untold, commit.paths), (False, False, "", ()))
+
+    def test_dry_run_is_read_as_the_commits_own_option(self) -> None:
+        self.assertTrue(commitscope.commits("git commit --dry-run", self.here)[0].dry)
+        for command in ('git commit -m "no --dry-run here"', "git add --dry-run a && git commit -m x"):
+            with self.subTest(command):
+                self.assertFalse(commitscope.commits(command, self.here)[0].dry)
+
+    def test_a_replay_is_given_up_before_the_hook_is(self) -> None:
+        with mock.patch.object(commitscope, "REPLAY_S", 0):
+            commit = commitscope.Commit(self.here)
+            self.assertRaises(commitscope.Untold, commitscope.missing, commit, "0" * 40)
+
+    def test_a_folder_that_is_no_repository_yet_is_said_so(self) -> None:
+        found = commitscope.judged("mkdir new && cd new && git init && git commit -m x", str(self.here))
+        self.assertIn("not a repository yet", found[0][1].untold)
 
 
 class PartialCommit(green.Repo):

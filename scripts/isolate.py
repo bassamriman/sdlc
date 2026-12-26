@@ -725,6 +725,7 @@ def shares_repository(folder: str) -> bool:
         here = os.path.dirname(here)
 
 
+STASH_REF = re.compile(r"(?:refs/)?stash(?:@\{.*)?")
 STASH_KEEPS = {"push", "save", "store", "create", "list", "show"}  # none of them takes or drops an entry; save is the old push
 
 
@@ -740,12 +741,15 @@ def loses_stash(verb: str, rest: str) -> bool:
     """`git stash` outside its list, or a ref command that deletes or expires the stash itself."""
     if verb == "stash":
         return takes_entry(rest)
-    removes = verb == "update-ref" or verb == "reflog" and rest.split()[:1] in (["delete"], ["expire"], ["drop"])
-    return removes and "refs/stash" in rest
+    words = [w.strip("\"'") for w in rest.split()]
+    if verb == "update-ref":
+        return "refs/stash" in rest or "--stdin" in words
+    removes = verb == "reflog" and words[:1] in (["delete"], ["expire"], ["drop"])
+    return removes and any(STASH_REF.fullmatch(w) or w == "--all" or "$" in w for w in words[1:])
 
 
 def takes_shared_stash(command: str, cwd: str) -> bool:
-    if "stash" not in command:
+    if not any(word in command for word in ("stash", "reflog", "update-ref")):
         return False
     for segment, shown, here in simple_commands(command, cwd):
         git = GIT_WRITE.match(shown, command_start(shown))

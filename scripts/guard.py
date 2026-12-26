@@ -128,11 +128,9 @@ def bypass(how: str) -> str:
 
 def tree_problems(command: str, cwd: str | None) -> list[str]:
     """Each commit of the line is judged by the repository it goes to: green there, and of everything that was checked."""
-    if "--dry-run" in command:
-        return [] if gate_open(cwd) else [STALE_TREE]
     found = []
     for folder, commit in commitscope.judged(command, cwd):
-        part = commitscope.partial(folder, commit) if gate_open(str(folder)) else STALE_TREE
+        part = STALE_TREE if not gate_open(str(folder)) else None if commit.dry else commitscope.partial(folder, commit)
         found += [part] if part and part not in found else []
     return found
 
