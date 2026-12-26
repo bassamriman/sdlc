@@ -9,7 +9,7 @@ Gather: `git log --oneline -1`, `git status --porcelain`, `.sdlc/state.json` (ba
 Overwrite `.sdlc/context.md`, hard cap 40 lines:
 ```
 # Saved context
-**Status**: not-started | in-progress | blocked | pr-open | done
+**Status**: not-started | in-progress | waiting:<who> | blocked | pr-open | done
 **Branch**: <branch> at <sha>   **Base**: <base_ref>   **PR**: <url or none>
 **Uncommitted**: <count or none>
 **Next**: <the single next command, e.g. /sdlc:red "Slice 3">

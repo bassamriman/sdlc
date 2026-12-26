@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stop hook for fleet sessions. A turn never ends on unread bus messages: they are shown as the reason to continue (reading
 them marks them read, so this cannot loop). Then agents keep going while the plan has work left: a turn may end when the
-saved status is not in-progress (blocked, pr-open, done), or when no commit landed since the last nudge (stuck). The plan
+saved status is not in-progress (waiting, blocked, pr-open, done), or when no commit landed since the last nudge (stuck). The plan
 rule does not apply to the orchestrator or a paused agent. Inert outside a fleet."""
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import fleet_state
 
 NUDGE = ("sdlc fleet: your plan still has work and **Status** is in-progress. Continue with the next slice now "
          "(/sdlc:red); when every slice is committed run /sdlc:wrap then /sdlc:pr open; if you cannot continue, "
-         "save **Status**: blocked with the reason and stop.")
+         "save **Status**: waiting:<who> or blocked with the reason and stop.")
 
 
 def clone(workspace: Path) -> Path:
