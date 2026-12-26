@@ -1,4 +1,4 @@
-"""Finished work frees its space; stale clones are only listed; full clones migrate to worktrees. Run: python3 -m unittest discover -s tests."""
+"""Finished work frees its space; stale clones are only listed. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import contextlib
@@ -14,7 +14,6 @@ from pathlib import Path
 from test_store_worktree import Hermetic, clone_of, git, make_fleet
 
 import fleet  # noqa: E402
-import fleet_migrate  # noqa: E402
 import fleet_reap  # noqa: E402
 import guard  # noqa: E402
 import fleetpatch  # noqa: E402
@@ -119,73 +118,6 @@ class Sweep(Hermetic):
         self.assertEqual(fleet_reap.sweep(root.parent, days=60), [])
 
 
-class Migrate(Hermetic):
-    def full_clones(self) -> Path:
-        root = make_fleet(workspace="clone")
-        path = root / ".sdlc" / "fleet.json"
-        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "workspace"}))
-        return root
-
-    def test_dry_run_reports_space_and_changes_nothing(self) -> None:
-        root = self.full_clones()
-        with no_sessions():
-            report = fleet_migrate.migrate(root, run=False)
-        self.assertEqual([r["agent"] for r in report["would_migrate"]], ["a", "b"])
-        self.assertGreater(report["would_free_bytes"], 0)
-        self.assertTrue((clone_of(root, "a") / ".git").is_dir())
-
-    def test_run_converts_and_carries_branch_state_and_ignored_files(self) -> None:
-        root = self.full_clones()
-        a = clone_of(root, "a")
-        save_done(a, "in-progress")
-        (a / ".env").write_text("SECRET=1")
-        git(a, "branch", "side")
-        head = git(a, "rev-parse", "HEAD")
-        with no_sessions():
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertEqual([r["agent"] for r in report["migrated"]], ["a", "b"])
-        self.assertTrue((a / ".git").is_file())
-        self.assertEqual((git(a, "rev-parse", "HEAD"), git(a, "branch", "--show-current")), (head, "feat-a"))
-        self.assertEqual((a / ".env").read_text(), "SECRET=1")
-        self.assertIn("in-progress", (a / ".sdlc" / "context.md").read_text())
-        self.assertTrue(git(a, "branch", "--list", "side"))
-        self.assertFalse(list(a.parent.glob("*.premigration")))
-        self.assertTrue(report["trust_once"])
-
-    def test_a_conversion_that_fails_puts_the_clone_back(self) -> None:
-        root = self.full_clones()
-        with no_sessions(), unittest.mock.patch.object(fleet_migrate, "add_worktree", return_value=False):
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertEqual(len(report["skipped"]), 2)
-        self.assertTrue((clone_of(root, "a") / ".git").is_dir())
-        self.assertFalse(list(clone_of(root, "a").parent.glob("*.premigration")))
-
-    def test_clones_made_at_different_times_all_convert(self) -> None:
-        root = self.full_clones()
-        origin = root.parent / "app"
-        (origin / "later.py").write_text("y")
-        git(origin, "add", "-A")
-        git(origin, "commit", "-qm", "two")
-        b = clone_of(root, "b")
-        git(b, "fetch", "-q", "origin")
-        git(b, "branch", "-f", "main", "origin/main")
-        git(clone_of(root, "a"), "branch", "-f", "main", "origin/main")  # a is one commit behind b
-        with no_sessions():
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertEqual(report["skipped"], [])
-
-    def test_clones_with_unpushed_work_or_a_stash_are_left_as_they_are(self) -> None:
-        root = self.full_clones()
-        a, b = clone_of(root, "a"), clone_of(root, "b")
-        (a / "new.py").write_text("x")
-        (b / "src.py").write_text("changed")
-        git(b, "stash")
-        with no_sessions():
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertEqual({s["agent"] for s in report["skipped"]}, {"a", "b"})
-        self.assertTrue((a / ".git").is_dir() and (b / ".git").is_dir())
-
-
 class Guard(unittest.TestCase):
     def test_migrate_and_cleanup_commands_meet_their_gates(self) -> None:
         self.assertEqual(guard.fleet_gate("python3 /p/fleet.py migrate --run"), "clone_delete")
@@ -195,9 +127,9 @@ class Guard(unittest.TestCase):
 
 
 class Cli(Hermetic):
-    def test_du_cleanup_sweep_migrate_and_deps_are_fleet_commands(self) -> None:
+    def test_du_cleanup_sweep_and_deps_are_fleet_commands(self) -> None:
         root = make_fleet()
-        for args in (["du"], ["cleanup"], ["sweep"], ["migrate"], ["deps"]):
+        for args in (["du", "--json"], ["cleanup"], ["sweep"], ["deps"]):
             out = io.StringIO()
             with redirect_stdout(out), no_sessions():
                 self.assertEqual(fleet.dispatch(root, args[0], args[1:]), 0, args)

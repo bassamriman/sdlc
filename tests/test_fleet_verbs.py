@@ -21,7 +21,7 @@ import fleetpatch
 REACHES = {"init": "init", "waves": "waves", "launch": "launch", "relaunch": "relaunch", "up": "up", "fanout": "fanout", "wake": "wake",
            "pause": "pause", "resume": "resume", "reset": "reset", "rename": "rename", "retire": "retire", "agents": "agents_table",
            "view": "view", "ide": "ide", "trust": None, "prune": "prune", "orchestrate": "orchestrate", "du": "du", "cleanup": "reap",
-           "sweep": "sweep", "migrate": "migrate", "deps": "sync_deps", "land": "land", "standing": None, "sync": "sync", "watch": "watch",
+           "sweep": "sweep", "deps": "sync_deps", "land": "land", "standing": None, "sync": "sync", "watch": "watch",
            "status": "status_report", "ask": None, "answer": None}
 
 
