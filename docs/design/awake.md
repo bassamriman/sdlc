@@ -48,6 +48,10 @@ as `asked`: whether it was never sent, failed, or the session was gone, the mess
 | idle, no job record | any | never stopped |
 | no process | any | resumed at once |
 
+A ring stops nobody, so it is also asked for when the listing says busy but the job record says no turn is under way
+(`tempo` idle or blocked): a background task keeps the listing at busy long after a turn ends. Such a session is still
+never stopped, so there the ring is the only delivery before its next turn.
+
 The limit is 120s for an agent and 900s for the orchestrator's session, where the owner types; `unread_restart_seconds`
 in fleet.json wins for both. The watcher ticks every 60s, so an agent is reached after two to three minutes. Several
 agents due in one tick are resumed one after another, under the step lock.

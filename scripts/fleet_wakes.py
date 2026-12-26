@@ -206,14 +206,27 @@ def forget(root: Path, name: str) -> None:
     ledger_file(root, name).unlink(missing_ok=True)
 
 
+def turn_ended(root: Path, name: str, listing: list[dict] | None) -> bool:
+    """The listing can say busy long after a turn ended, while a background task of the session's runs. Its job record says
+    whether a turn is under way."""
+    listing = fleet_sessions.listed_sessions() if listing is None else listing
+    row = fleet_sessions.row_of(listing, fleet_sessions.session_id(root, name, listing))
+    folder = fleet_sessions.job_folder(row) if row else None
+    found = _load(folder / "state.json", {}) if folder else {}
+    return isinstance(found, dict) and found.get("tempo") in ("idle", "blocked")
+
+
 def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None:
-    """The line that asks the calling Claude session to deliver to an idle, live recipient with SendMessage, which starts a turn
-    without stopping it. None when no session is there to send, peers need a yes, the recipient is not idle, or this message had its ring (another
-    would renew the grace for ever)."""
+    """The line that asks the calling Claude session to deliver to a live recipient with SendMessage, which starts a turn
+    without stopping it. None when no session is there to send, peers need a yes, the recipient's turn is under way, or this
+    message had its ring (another would renew the grace for ever)."""
     key = unread_key(root, name)
     if events.paused(root) or name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
-    if key in _load(ledger_file(root, name), {}) or fleet_sessions.session_state(root, name, listing) != "idle":
+    if key in _load(ledger_file(root, name), {}):
+        return None
+    state = fleet_sessions.session_state(root, name, listing)
+    if state != "idle" and not (state in ("busy", "stuck") and turn_ended(root, name, listing)):
         return None
     record(root, name, [key], "asked")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '

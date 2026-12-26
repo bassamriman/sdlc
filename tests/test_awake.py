@@ -206,6 +206,19 @@ class Delivery(unittest.TestCase):
         self.lsof = None
         self.assertEqual(self.wake(age=500), ("live", 0))
 
+    def test_a_session_listed_busy_whose_turn_ended_is_rung_and_still_never_stopped(self) -> None:
+        listed = [dict(row("busy"), pid=500)]
+        self.root = make_root({"message": "auto"})
+        for tempo, rung in (("active", False), ("idle", True)):
+            bus.send((self.root, "web"), "api", tempo)
+            folder = self.jobs / SID[:8]
+            folder.mkdir(exist_ok=True)
+            (folder / "state.json").write_text(json.dumps({"tempo": tempo}))
+            with unittest.mock.patch.dict(os.environ, {"SDLC_JOBS_DIR": str(self.jobs), "CLAUDECODE": "1"}), \
+                    fleetpatch.patch("session_state", return_value="busy"), fleetpatch.patch("session_id", return_value=SID):
+                self.assertEqual(fleet_wakes.ring(self.root, "api", listed) is not None, rung, tempo)
+        self.assertEqual(self.wake(age=500, states=("busy",), send=False), ("busy", 0))
+
     def test_busy_and_waiting_are_never_stopped(self) -> None:
         for state in ("busy", "stuck", "waiting"):
             self.assertEqual(self.wake(age=5000, states=(state,)), (state, 0))
@@ -258,6 +271,7 @@ class Pause(unittest.TestCase):
         self.assertIsNone(events.paused(self.root))
 
     def test_no_message_wakes_or_rings_anyone_while_paused(self) -> None:
+        self.root = make_root({"message": "auto"})
         self.die()
         bus.send((self.root, "web"), "api", "hi")
         with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("resume_with") as resume:
