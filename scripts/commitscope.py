@@ -25,8 +25,9 @@ ADD_FLAGS = frozenset({"-A", "-u", "-f", "-N", "-v", "--all", "--update", "--for
 STAGES = frozenset({"rm", "mv", "reset", "restore", "checkout", "switch", "apply", "stash", "merge", "rebase", "cherry-pick", "read-tree", "update-index"})
 SHOWN = 3
 REPLAY_S = 20  # a hook has 30 s in all: a replay gives up first and says why
-SURE_MOVES = re.compile(  # the plain cds a line starts with: nothing after them runs unless they held, or in their place
-    r"\A\s*(?:cd[ \t]+[^;&|\n()<>{}]*?(?:[ \t]*\d?>{1,2}[ \t]*(?:&\d|[^\s;&|<>]+))*[ \t]*(?:&&|;|\n|\|\|[ \t]*exit\b[^;&|\n]*(?:;|\n|&&))\s*)*")
+SURE_MOVES = re.compile(  # the plain cds a line starts with, among settings that cannot fail: what follows runs where they led
+    r"\A\s*(?:(?:cd[ \t]+[^;&|\n()<>{}]*?(?:[ \t]*\d?>{1,2}[ \t]*(?:&\d|[^\s;&|<>]+))*[ \t]*(?:&&|;|\n|\|\|[ \t]*exit\b[^;&|\n]*(?:;|\n|&&))"
+    r"|(?:set[ \t]+[-+][^;&|\n()<>]*|(?:export[ \t]+)?\w+=[^\s;&|()<>]*[ \t]*)(?:&&|;|\n))\s*)*")
 MOVES = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
 OPENERS = frozenset({"then", "do", "else", "if", "while", "!"})
 NO_REPOSITORY = "its folder is not a repository yet; run git init in its own command first"
@@ -120,7 +121,8 @@ class Line:
     """The line read command by command: the folder it is in, and what was staged where."""
 
     def __init__(self, cwd: Path) -> None:
-        self.folder, self.staged, self.untold, self.commits, self.lost = cwd, {}, {}, [], False
+        self.folder, self.staged, self.untold, self.commits = cwd, {}, {}, []
+        self.lost = self.doubted = False  # the folder is unsure now; it was for some commit
 
     def read(self, words: list[str]) -> None:
         bare = [w.lstrip("({") for w in words]
@@ -145,6 +147,7 @@ class Line:
         top = repository(folder)
         if verb == "commit":
             before = Commit(folder, tuple(self.staged.get(top, ())), untold=self.untold.get(top, ""))
+            self.doubted = self.doubted or self.lost
             self.commits.append(read_commit(args, before))
         elif why := unstageable(verb, args):
             self.untold[top] = why
@@ -154,11 +157,14 @@ class Line:
 
 def read_line(command: str, cwd: Path) -> Line:
     text, _ = shellread.without_heredocs(command)
-    line, outside = Line(cwd), []
+    text = shellread.without_comments(text)
+    line, outside, at = Line(cwd), [], 0
     shown = shellread.mask(text)
     sure = SURE_MOVES.match(shown)  # it matches the empty start too
-    line.lost = bool(MOVES.search(shown, sure.end() if sure else 0))
     for segment, masked in shellread.segments(text):
+        at = shown.index(masked, at)
+        line.lost = line.lost or bool(MOVES.search(masked, max(0, (sure.end() if sure else 0) - at)))
+        at += len(masked)
         opened = masked.count("(") - masked.count(")")
         outside += [line.folder] * opened  # a ( ) group gives the folder back when it closes
         line.read(words_of(segment))
@@ -263,7 +269,7 @@ def judged(command: str, cwd: str | None) -> list[tuple[Path, Commit]]:
     line = read_line(command, here)
     found = [(goes_to(c, here), c) for c in line.commits]
     found = [(folder, c if common_dir(c.folder) else c._replace(untold=NO_REPOSITORY)) for folder, c in found]
-    unsure = line.lost and not any(repository(c.folder) == repository(here) for _, c in found)
+    unsure = line.doubted and not any(repository(c.folder) == repository(here) for _, c in found)
     return found if found and not unsure and not hidden(command) else [*found, (here, Commit(here))]
 
 

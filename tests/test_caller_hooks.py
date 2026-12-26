@@ -208,13 +208,17 @@ class Judged(unittest.TestCase):
                         "false && cd other; git commit -m x", "true || cd other; git commit -m x", "cd other | cat; git commit -m x",
                         "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x",
                         "test -f x && cd other || true; git commit -m x", "test -f x && cd other || git commit -m x",
-                        "cd other 2>&1 | cat; git commit -m x", "cd other >/dev/null 2>&1 & git commit -m x"):
+                        "cd other 2>&1 | cat; git commit -m x", "cd other >/dev/null 2>&1 & git commit -m x",
+                        "A=1 false && cd other; git commit -m x"):
             with self.subTest(command):
                 self.assertIn(self.here, self.folders(command))
 
     def test_an_ordinary_line_is_judged_only_where_it_commits(self) -> None:
         for command in ("cd other && git commit -m x || echo failed", "cd other || exit 1; git commit -m x",
-                        "cd other >/dev/null 2>&1 && git commit -m x", "cd other && git log | head && git commit -m x"):
+                        "cd other >/dev/null 2>&1 && git commit -m x", "cd other && git log | head && git commit -m x",
+                        "cd other && git commit -m x; cd ..", "cd other && git commit -m x && cd -",
+                        "# commit in other\ncd other && git commit -m x", "set -e\ncd other\ngit commit -m x",
+                        "export A=1; B=2 && cd other && git commit -m x"):
             with self.subTest(command):
                 self.assertEqual(self.folders(command), [self.other])
 
