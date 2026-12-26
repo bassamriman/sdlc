@@ -73,6 +73,15 @@ class Case(unittest.TestCase):
         return next((self.root / "watch" / ".sdlc" / "batches").iterdir())
 
 
+class Refused(Case):
+    def test_a_disk_refusal_whose_sizes_moved_is_not_told_again(self) -> None:
+        said = "launch refused: {} free, under the 20 GB floor (limits.free_gb); see what can be freed\n- job folder of agent a: {}"
+        with fleetpatch.patch("blocked_launch", side_effect=[said.format("19.0 GB", "5.1 GB"), said.format("18.7 GB", "900.0 MB"),
+                                                             "the launch gate is not auto, so no triage session starts unattended"]):
+            self.assertEqual([self.poll(), self.poll(), self.poll()], ["held"] * 3)
+        self.assertEqual(len(self.told), 2)
+
+
 class Launch(Case):
     def test_one_locked_down_session_and_report_text_only_in_the_data_file(self) -> None:
         self.assertEqual(self.poll(), "launched")

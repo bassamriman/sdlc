@@ -12,7 +12,6 @@ from pathlib import Path
 
 from test_store_reap import (
     fleet,
-    fleet_migrate,
     fleet_reap,
     fleetpatch,
     no_sessions,
@@ -58,15 +57,6 @@ class GitDoesNotAnswer(Hermetic):
         self.assertIn("git could not answer", report["kept"][0]["why"])
         self.assertEqual(retire_delete(root)["clone"], "kept")
         self.assertTrue(a.exists())
-
-    def test_migrate_keeps_a_clone_git_cannot_read(self) -> None:
-        root = make_fleet(names=("a",), workspace="clone")
-        a = clone_of(root, "a")
-        (a / ".git" / "index").write_text("garbage")
-        with no_sessions():
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertIn("git could not answer", report["skipped"][0]["why"])
-        self.assertTrue((a / ".git").is_dir())
 
 
 class StashIsWork(Hermetic):
@@ -220,7 +210,7 @@ class ArchivingAgain(Hermetic):
         (outside / "link").symlink_to("x")
         archive.mkdir()
         (archive / ".env").symlink_to(outside)  # an earlier pass saw a link where there is now a folder
-        fleet_migrate.carry(a, archive, skip=set())
+        fleet_reap.carry(a, archive, skip=set())
         self.assertTrue((outside / "link").is_symlink())
         self.assertFalse((archive / ".env").is_symlink())
 
@@ -237,13 +227,13 @@ class ArchivingOverNestedLinks(Hermetic):
         (archive / ".env").mkdir(parents=True)
         (archive / ".env" / "file").symlink_to(outside / "file")
         (archive / ".env" / "folder").symlink_to(outside)
-        fleet_migrate.carry(a, archive, skip=set())
+        fleet_reap.carry(a, archive, skip=set())
         self.assertEqual(((outside / "file").read_text(), (outside / "new").exists()), ("untouched", False))
         self.assertEqual((archive / ".env" / "folder" / "new").read_text(), "n")
 
         shutil.rmtree(archive / ".env")
         (archive / ".env").symlink_to(outside)
-        fleet_migrate.clear_links(a, archive, Path(".env/file"))  # a linked parent is cleared too
+        fleet_reap.clear_links(a, archive, Path(".env/file"))  # a linked parent is cleared too
         self.assertFalse((archive / ".env").is_symlink())
 
 
@@ -257,13 +247,6 @@ class ListingDoesNotAnswer(Hermetic):
         self.assertEqual((report["removed"], report["kept"]), ([], [{"agent": "a", "why": "sessions could not be listed"}]))
         self.assertEqual(report["unlisted"], "sessions could not be listed")
         self.assertTrue(clone_of(root, "a").exists() and (root / ".sdlc" / "deps" / "k").exists())
-
-    def test_migrate_converts_nothing(self) -> None:
-        root = make_fleet(names=("a",), workspace="clone")
-        with unlisted():
-            report = fleet_migrate.migrate(root, run=True)
-        self.assertEqual(report["skipped"], [{"agent": "a", "why": "sessions could not be listed"}])
-        self.assertTrue((clone_of(root, "a") / ".git").is_dir())
 
     def test_prune_keeps_copies_when_the_real_session_was_looked_up_in_a_failed_listing(self) -> None:
         root = make_fleet(names=("a",))

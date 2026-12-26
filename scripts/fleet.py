@@ -2,7 +2,7 @@
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status [--owner] | waves |
 launch <agent|orchestrator> [--run] | relaunch <agent> [--run] | reset <agent> [--run] | rename <agent|orchestrator> [--run] |
-retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | land <PR url> | ask <question> --a .. --b .. --recommend a --meanwhile .. --unanswered .. | answer "1 a, 3 b" [--said <the owner's words>] | standing [status|once|run|plist] | sync."""
+retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du [--json] | cleanup [--run] | sweep [--days n] | deps [--run] | land <PR url> | ask <question> --a .. --b .. --recommend a --meanwhile .. --unanswered .. | answer "1 a, 3 b" [--said <the owner's words>] | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json
@@ -49,7 +49,6 @@ from fleet_delivery import ring_all
 from fleet_single import one_each  # noqa: F401
 from fleet_deps import sync_deps  # noqa: F401
 from fleet_disk import du, log_usage, refusal  # noqa: F401
-from fleet_migrate import migrate  # noqa: F401
 from fleet_reap import occupied, reap, sweep  # noqa: F401
 from fleet_land import land
 from fleet_view import (  # noqa: F401
@@ -75,6 +74,7 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
 
 
 def du_report(root: Path, args: list[str], run: bool) -> dict:
+    print("measuring, this may take a minute", file=sys.stderr, flush=True)
     log_usage(root)
     return du(root)
 
@@ -94,12 +94,12 @@ def busy_agents(root: Path) -> frozenset:
 
 
 STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
-           "migrate": lambda root, args, run: migrate(root, run=run), "deps": lambda root, args, run: sync_deps(root, run=run, busy=busy_agents(root))}
+           "deps": lambda root, args, run: sync_deps(root, run=run, busy=busy_agents(root))}
 
 
 VERBS = frozenset({"init", "status", "waves", "launch", "relaunch", "reset", "rename", "retire", "watch", "ide", "up", "fanout",
                    "fanout-wake", "wake", "pause", "resume", "agents", "view", "trust", "prune", "orchestrate", "du", "cleanup", "sweep",
-                   "migrate", "deps", "land", "standing", "sync", "ask", "answer"})
+                   "deps", "land", "standing", "sync", "ask", "answer"})
 
 
 def relaunch_verb(root: Path, args: list[str]) -> int:
@@ -157,7 +157,8 @@ def dispatch(root: Path, cmd: str, args: list[str]) -> int:
     if cmd == "view":
         return view(root, run="--run" in args)
     if cmd in STORAGE:
-        print(json.dumps(STORAGE[cmd](root, args, "--run" in args), indent=2))
+        found = STORAGE[cmd](root, args, "--run" in args)
+        print("\n".join(found["report"]) if "report" in found and "--json" not in args else json.dumps(found, indent=2))
         return 0
     if cmd == "launch":
         return launch(root, args)

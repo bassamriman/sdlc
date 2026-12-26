@@ -1,5 +1,7 @@
 # Which session is calling
 
+Repairs: 20, 41, 44, 47
+
 ## One answer
 
 `scripts/caller.py` says who runs a command, and on what evidence. The evidence is what a command cannot rewrite: its
@@ -36,7 +38,7 @@ above it and still carries the session's variables: unknown.
 | standing, another fleet's, unknown | nothing |
 
 Changing verbs: `init`, `sync`, `resume`, `pause`, `standing once|run`, and with `--run` `relaunch`, `reset`, `rename`,
-`wake`, `orchestrate`, `up`, `prune`, `retire`, `migrate`, `trust`, `launch`, `fanout`, `cleanup`, `deps`. Reads and dry
+`wake`, `orchestrate`, `up`, `prune`, `retire`, `trust`, `launch`, `fanout`, `cleanup`, `deps`. Reads and dry
 runs ask nobody, and `land` is as before.
 
 **The exception.** A process with no claude above it, no session variables and no terminal may run `standing once` and
@@ -63,9 +65,16 @@ heredoc that is only written to a file which the rest of the line does not name.
 The same reading serves the push, pull request, merge and branch delete gates: each judges the line and every command the
 line hands on. A merge handed to something else is never allowed outright.
 
-A commit is judged where it goes. When the line does not say that for sure (a `cd` it cannot read or follow, one that may
-not run, one that is not among the plain cds the line starts with, settings and comments aside, and that stands before a commit (anywhere on a line with a loop or a function)) and no commit found is in the session's repository,
-the session's own folder is judged too. A `( )` group gives the folder back when it closes. Staging is told apart by repository, however its folder is spelled. A
+A commit is judged where it goes. The session's own folder is judged as well when a commit may hide in another shell or
+a substitution, and when the line does not say for sure where a commit goes and none it shows is in the session's
+repository. The line does not say for sure when it has:
+
+- a `cd` it cannot read or follow (a variable, `cd -`, `pushd`, a folder that is not there);
+- a `cd` before a commit that is not among the plain ones the line starts with (settings and comments aside), so it may not
+  run: after `&&` or `||`, in a pipe, in a group or after a keyword;
+- any such `cd`, wherever it stands, when the line has a loop or a function.
+
+A `( )` group gives the folder back when it closes. Staging is told apart by repository, however its folder is spelled. A
 replay gives up after 20 s and says so, inside the hook's own 30 s. The stash is also kept from the ref commands that name
 it by its short form or take every log.
 

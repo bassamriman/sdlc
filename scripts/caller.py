@@ -22,7 +22,7 @@ PS_SECONDS, LIST_SECONDS, RELIST_SECONDS = 10, 20, 2.0
 USUAL = (os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude")
 MESSAGE_SECONDS = 5  # a message is not held up as long as a verb
 ALWAYS = frozenset({"init", "sync", "resume", "pause"})
-WITH_RUN = frozenset({"relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "migrate", "trust", "launch",
+WITH_RUN = frozenset({"relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "trust", "launch",
                       "fanout", "cleanup", "deps"})
 UNANSWERED = "claude agents could not be asked"
 STARTS = ("init", "up")  # what /sdlc:orchestrate needs from a session outside the fleet

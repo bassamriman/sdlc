@@ -28,7 +28,7 @@ DAEMON = caller.Process(200, 1, "/opt/bin/claude daemon run")
 TERMINAL = caller.Process(100, 1, "-zsh")
 IN_SESSION = [SHELL, SESSION, DAEMON]
 IN_TERMINAL = [SHELL, TERMINAL]
-RUN_VERBS = ("relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "migrate", "launch", "fanout", "cleanup", "deps", "trust")
+RUN_VERBS = ("relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "launch", "fanout", "cleanup", "deps", "trust")
 
 
 def make_root() -> Path:
