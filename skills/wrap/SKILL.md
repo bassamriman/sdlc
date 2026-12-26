@@ -5,12 +5,12 @@ allowed-tools: Read, Edit, Bash(git:*), Bash(python3:*), Agent
 ---
 
 1. `/sdlc:check`; do not continue on red.
-2. Read `git diff --stat <base_sha>` and `git diff <base_sha from .sdlc/state.json>` once, in one call, end to end; do not re-run it. Delete dead code and stray debug output.
+2. Read `git diff --stat` and `git diff` against `base_sha` (`.sdlc/state.json`) once, end to end. Delete dead code and stray debug output.
 3. `/sdlc:review` on the same range (fan-out per lens, large diffs split by directory; one reviewer, standards+arch, while a timebox runs). Fix BLOCKER and MAJOR findings; list MINOR ones as follow-ups.
 4. Run `/simplify` if installed, then `/sdlc:check` again if anything changed.
 5. List untested branches in the diff, max 3 lines.
 6. In a fleet session, run `/sdlc:why` once over the whole branch here (written to `.sdlc/why.md`), since slices skipped it.
-7. The review record is written by the SubagentStop hook when a reviewer finishes, bound to HEAD and the tree; never write it yourself (guard denies it). After fixes are committed, run one reviewer over the fix commits so the `review=require` gate sees this HEAD reviewed.
+7. The SubagentStop hook writes the review record for HEAD and tree; never write it (guard denies it). After fixes are committed, run one reviewer over the fix commits so the `review=require` gate sees this HEAD reviewed.
 
 Output, hard cap 11 lines:
 - What changed and why, in two sentences; if a brief-mode diagram exists, say which of its pitfalls you fixed and which you left, and why.
@@ -20,3 +20,4 @@ Output, hard cap 11 lines:
 - Next steps, max 3.
 - Commit message for whatever is still uncommitted, in the record format (`${CLAUDE_PLUGIN_ROOT}/skills/check/references/record.md`): subject under 72 characters, then Assumptions, Design and Pitfalls fixed or deferred. If every slice is already committed, say so instead.
 Next: commit, step 7, then `/sdlc:pr open` when a PR is wanted, then `/sdlc:save`.
+In a fleet session an open decision goes to `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/fleet.py" ask`.
