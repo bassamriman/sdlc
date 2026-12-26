@@ -1,0 +1,126 @@
+"""What every part of the live probe shares: the limits, one bounded claude session, the verdict. Python 3.9+.
+
+A session is started only while the sum of what was reported plus one session's cap stays under the total, and only
+before the deadline. One that reports no cost counts as its cap. It runs in its own process group, so that a session
+past its time, or an interrupted run, is ended with everything it started."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+MODEL = "claude-haiku-5-5"
+SESSION_USD = 0.20
+TOTAL_USD = 2.00
+TOTAL_SECONDS = 15 * 60
+SESSION_SECONDS = 240
+
+
+class Answer(Enum):
+    YES = "yes"
+    NO = "no"
+    UNCLEAR = "unclear"
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """One part's answer. The sentence is built from the probe's own words only, so that it may be published."""
+    answer: Answer
+    sentence: str
+
+
+class LimitReached(Exception):
+    pass
+
+
+class SessionFailed(Exception):
+    pass
+
+
+@dataclass
+class Ledger:
+    deadline: float
+    spent: float = 0.0
+
+    def seconds_for_next(self) -> float:
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise LimitReached("the time limit was reached")
+        if self.spent + SESSION_USD > TOTAL_USD:
+            raise LimitReached("the spending limit was reached")
+        return min(left, SESSION_SECONDS)
+
+
+@dataclass(frozen=True)
+class Session:
+    cwd: Path
+    flags: tuple
+    prompt: str
+    turns: int = 6
+
+
+def arguments(session: Session) -> list:
+    bounded = ["--model", MODEL, "--max-turns", str(session.turns), "--max-budget-usd", f"{SESSION_USD:.2f}"]
+    apart = ["--setting-sources", "project", "--no-session-persistence", "--output-format", "stream-json", "--verbose"]
+    return ["claude", "-p", *bounded, *apart, *session.flags]
+
+
+def parsed(output: str) -> tuple:
+    events = []
+    for line in output.splitlines():
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return tuple(event for event in events if isinstance(event, dict))
+
+
+def end(process: subprocess.Popen) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    process.communicate()
+
+
+def output_of(session: Session, seconds: float) -> tuple:
+    """(what it printed, its exit code). A session past its time, or one a Ctrl-C interrupts, is ended first."""
+    process = subprocess.Popen(arguments(session), cwd=session.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        printed, _ = process.communicate(session.prompt, timeout=seconds)
+    except subprocess.TimeoutExpired:
+        end(process)
+        return "", None
+    except BaseException:
+        end(process)
+        raise
+    return printed, process.returncode
+
+
+def cost_of(events: tuple) -> float:
+    costs = [e.get("total_cost_usd") for e in events if e.get("type") == "result"]
+    return float(costs[-1]) if costs and isinstance(costs[-1], (int, float)) else SESSION_USD
+
+
+def run_claude(ledger: Ledger, session: Session) -> tuple:
+    """The session's events. Raises LimitReached before starting one, SessionFailed when one gives no result."""
+    seconds, events, code = ledger.seconds_for_next(), (), None
+    try:
+        printed, code = output_of(session, seconds)
+        events = parsed(printed)
+    finally:
+        ledger.spent += cost_of(events)
+    if not any(e.get("type") == "result" for e in events):
+        ended = "was stopped at its time limit" if code is None else f"ended with code {code}"
+        raise SessionFailed(f"a session gave no result: it {ended}")
+    return events
+
+
+def init_of(events: tuple) -> dict:
+    return next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})

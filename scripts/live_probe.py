@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Answers what the plugin only believes about Claude Code. The owner runs it once, from their own terminal.
+
+CLI: live_probe.py [--run] [--only <part>]. Without --run it says what it would do and starts nothing. Python 3.9+."""
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import live_probe_allow
+import record
+from live_probe_run import (
+    MODEL,
+    SESSION_USD,
+    TOTAL_SECONDS,
+    TOTAL_USD,
+    Answer,
+    Ledger,
+    LimitReached,
+    SessionFailed,
+    Verdict,
+)
+
+INSIDE = ("CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "SDLC_EPIC")
+PREFIX = "sdlc-live-probe-"
+
+
+@dataclass(frozen=True)
+class Part:
+    name: str
+    question: str
+    estimate: float
+    run: Callable[[Ledger, Path], Verdict]
+
+
+PARTS = (Part("allow", "does a plugin hook's allow outrank the auto mode classifier?", 0.08, live_probe_allow.part),)
+
+
+@dataclass(frozen=True)
+class Result:
+    name: str
+    verdict: Verdict
+    usd: float
+
+
+def shown(path: Path) -> str:
+    """A path as the screen gets it: without the home folder, which names the user."""
+    home = str(Path.home())
+    return "~" + str(path)[len(home):] if str(path).startswith(home + os.sep) else str(path)
+
+
+def plan(parts: tuple) -> str:
+    limits = (f"Limits: at most {TOTAL_USD:g} USD and {TOTAL_SECONDS // 60} minutes; it stops itself at either. Model {MODEL}, "
+              f"at most {SESSION_USD:.2f} USD a session, none of your own settings or plugins.")
+    head = [limits,
+            f"Everything happens in one new folder, ~/{PREFIX}<random>, with local repositories. It is removed at the end.", ""]
+    body = [f"  {part.name:<11} about {part.estimate:.2f} USD  {part.question}" for part in parts]
+    return "\n".join([*head, *body, "", "Nothing was started. Pass --run to start, --only <part> for one part."])
+
+
+def attempt(part: Part, ledger: Ledger, folder: Path) -> Verdict:
+    """One part's verdict. Whatever goes wrong in it is that part's answer, never the end of the run."""
+    try:
+        folder.mkdir()
+        return part.run(ledger, folder)
+    except (LimitReached, SessionFailed) as problem:
+        return Verdict(Answer.UNCLEAR, str(problem))
+    except Exception as problem:  # noqa: BLE001 - its message may hold a path or a model's words, so only its kind is kept
+        return Verdict(Answer.UNCLEAR, f"the probe itself failed ({type(problem).__name__})")
+
+
+def results(parts: tuple, root: Path) -> list:
+    """Every part's result. After a Ctrl-C no further part starts, and each one left says so."""
+    ledger, done, left = Ledger(deadline=time.monotonic() + TOTAL_SECONDS), [], list(parts)
+    try:
+        while left:
+            before = ledger.spent
+            done.append(Result(left[0].name, attempt(left[0], ledger, root / left[0].name), ledger.spent - before))
+            left.pop(0)
+    except KeyboardInterrupt:
+        stopped = Verdict(Answer.UNCLEAR, "the run was interrupted")
+        unreported = ledger.spent - sum(result.usd for result in done)
+        done += [Result(part.name, stopped, unreported if part is left[0] else 0.0) for part in left]
+    return done
+
+
+def version() -> str:
+    try:
+        said = subprocess.run(["claude", "--version"], capture_output=True, text=True, timeout=30, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    found = re.match(r"\d+\.\d+\.\d+", said)
+    return found.group(0) if found else "unknown"
+
+
+def table(done: list) -> str:
+    lines = ["| part | answer | what was seen | USD |", "|---|---|---|---|"]
+    lines += [f"| {r.name} | {r.verdict.answer.value} | {r.verdict.sentence} | {r.usd:.2f} |" for r in done]
+    return "\n".join([*lines, "", f"Total cost: {sum(r.usd for r in done):.2f} USD (a session that reports none counts as {SESSION_USD:.2f})."])
+
+
+def write(text: str) -> Path:
+    folder = record.data_dir() / "live-probe"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / time.strftime("%Y-%m-%d-%H%M%S.md")
+    path.write_text(text)
+    return path
+
+
+def removed(root: Path) -> None:
+    """Exactly the folder this run made, never anything found by a pattern."""
+    shutil.rmtree(root, ignore_errors=True)
+    if root.exists():
+        print(f"Could not remove {shown(root)}: remove it yourself.")
+
+
+def interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
+def run(parts: tuple) -> int:
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, interrupt)
+    root = Path(tempfile.mkdtemp(prefix=PREFIX, dir=Path.home()))
+    try:
+        done, claude = results(parts, root), version()
+    finally:
+        removed(root)
+    text = f"# Live probe\n\nClaude Code {claude}, model {MODEL}, {time.strftime('%Y-%m-%d')}.\n\n{table(done)}\n"
+    print(text)
+    print(shown(write(text)))
+    return 0
+
+
+def main(argv: list) -> int:
+    parser = argparse.ArgumentParser(prog="live_probe.py", description=__doc__.splitlines()[0])
+    parser.add_argument("--run", action="store_true", help="start the sessions; without it nothing is started")
+    parser.add_argument("--only", choices=[part.name for part in PARTS], help="one part")
+    asked = parser.parse_args(argv)
+    parts = tuple(part for part in PARTS if asked.only in (None, part.name))
+    if not asked.run:
+        print(plan(parts))
+        return 0
+    if any(os.environ.get(name) for name in INSIDE):
+        print("live_probe: run this from your own terminal, not from inside a Claude session or a fleet.", file=sys.stderr)
+        return 2
+    return run(parts)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
