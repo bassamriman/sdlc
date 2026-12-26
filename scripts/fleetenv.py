@@ -25,7 +25,7 @@ NAME = re.compile(r"[\w*$?{}!\[\]]+")  # a variable, a pattern of names or an ex
 ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)\+?=(.*)", re.DOTALL)
 CODE_CLEARS = re.compile(
     r"(?:environ(?:\.pop\(|\.setdefault\(|\[)|unsetenv\(|putenv\(|delete\s+process\.env[.\[]|ENV\.delete\()\s*[\"']?"
-    r"(?:SDLC_|CLAUDECODE|CLAUDE_CODE_SESSION)|environ\.clear\(|\benv\s*=\s*\{\s*\}")
+    r"(?:SDLC_|CLAUDECODE|CLAUDE_CODE_SESSION|CLAUDE_CONFIG_DIR)|environ\.clear\(|\benv\s*=\s*\{\s*\}")
 CODE_RUNS = re.compile(r"\b(?:subprocess|os\.system|os\.exec\w*|os\.spawn\w*|popen|child_process|exec(?:Sync|File)?|system)\b")
 CODE_NAMES = re.compile(r"\b(?:git|gh|claude)\b|\b(?:fleet|bus|state|check)\.py\b|\b(?:import|from)\s+(?:fleet|bus|gates|state|caller)\b")
 

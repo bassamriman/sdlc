@@ -25,7 +25,8 @@ ADD_FLAGS = frozenset({"-A", "-u", "-f", "-N", "-v", "--all", "--update", "--for
 STAGES = frozenset({"rm", "mv", "reset", "restore", "checkout", "switch", "apply", "stash", "merge", "rebase", "cherry-pick", "read-tree", "update-index"})
 SHOWN = 3
 REPLAY_S = 20  # a hook has 30 s in all: a replay gives up first and says why
-UNSURE_MOVE = re.compile(r"\|\||&&\s*cd\s[^;&|\n]*[;\n]|(?:^|[;&|\n])\s*(?:pushd|popd)\b|\bcd\s[^;&|\n]*(?:\|(?!\|)|(?<!&)&(?!&))")
+UNSURE_MOVE = re.compile(r"\|\|\s*cd\s|&&\s*cd\s[^;&|\n]*[;\n]|(?:^|[;&|\n])\s*(?:pushd|popd)\b|\bcd\s[^;&|\n]*(?:\|(?!\|)|(?<![&>])&(?![&>]))")
+OPENERS = frozenset({"then", "do", "else", "if", "while", "!"})
 NO_REPOSITORY = "its folder is not a repository yet; run git init in its own command first"
 STAGE_FIRST = "sdlc: what this commit would hold cannot be told from the line ({}). Stage in its own command first, then commit."
 NO_TREE = ("sdlc: the check recorded no tree a commit could hold: a file git is told to overlook (assume-unchanged, skip-worktree) "
@@ -109,7 +110,7 @@ def unstageable(verb: str, args: list[str]) -> str:
 
 def repository(folder: Path) -> Path:
     """The top of the repository `folder` lies in, however it is spelled; the folder itself where there is none."""
-    plain = Path(os.path.normpath(folder))
+    plain = Path(os.path.realpath(folder))
     return next((above for above in (plain, *plain.parents) if (above / ".git").exists()), plain)
 
 
@@ -120,8 +121,11 @@ class Line:
         self.folder, self.staged, self.untold, self.commits, self.lost = cwd, {}, {}, [], False
 
     def read(self, words: list[str]) -> None:
-        if words[:1] == ["cd"]:
-            self.move(words[1:])
+        bare = [w.lstrip("({") for w in words]
+        start = next((i for i, w in enumerate(bare) if w and w not in OPENERS), len(bare))
+        if bare[start:start + 1] == ["cd"]:
+            self.lost = self.lost or start > 0 or bare[start] != words[start]  # in a group or after a keyword
+            self.move(words[start + 1:])
         elif call := git_call(words):
             self.git(*call)
 
@@ -257,8 +261,8 @@ def judged(command: str, cwd: str | None) -> list[tuple[Path, Commit]]:
 class Replay:
     """git over a copy of the index and an object folder of its own."""
 
-    def __init__(self, folder: Path, scratch: str) -> None:
-        self.ends = time.monotonic() + REPLAY_S
+    def __init__(self, folder: Path, scratch: str, ends: float | None = None) -> None:
+        self.ends = time.monotonic() + REPLAY_S if ends is None else ends
         root = st.root(str(folder))
         self.index, objects = (root / st.git(root, "rev-parse", "--git-path", name).strip() for name in ("index", "objects"))
         self.folder, self.scratch = folder, scratch
@@ -301,17 +305,17 @@ class Replay:
         return [n for n in names if n and ".sdlc" not in Path(n).parts]
 
 
-def missing(commit: Commit, checked: str) -> list[str]:
+def missing(commit: Commit, checked: str, ends: float | None = None) -> list[str]:
     """The checked files this commit leaves out; none when it records them all, or records nothing new."""
     with tempfile.TemporaryDirectory(prefix="sdlc-part-") as scratch:
-        replay = Replay(commit.folder, scratch)
+        replay = Replay(commit.folder, scratch, ends)
         tree = replay.tree_of(commit)
         if tree == checked or tree == st.git(st.root(str(commit.folder)), "rev-parse", "--verify", "-q", "HEAD^{tree}").strip():
             return []
         return replay.left_out(tree)
 
 
-def partial(folder: Path, commit: Commit) -> str | None:
+def partial(folder: Path, commit: Commit, ends: float | None = None) -> str | None:
     """Why this commit is not of everything the check of `folder` saw; None when it is, or where no check is recorded."""
     root = st.root(str(folder))
     state = st.load(str(root)) if (root / ".sdlc").exists() else {}
@@ -322,7 +326,7 @@ def partial(folder: Path, commit: Commit) -> str | None:
     if not state.get("checked_commit_tree"):
         return NO_TREE
     try:
-        names = missing(commit, state["checked_commit_tree"])
+        names = missing(commit, state["checked_commit_tree"], ends)
     except Untold as why:
         return STAGE_FIRST.format(why)
     more = f" and {len(names) - SHOWN} more" if len(names) > SHOWN else ""

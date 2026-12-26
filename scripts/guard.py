@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import allow
@@ -128,9 +129,9 @@ def bypass(how: str) -> str:
 
 def tree_problems(command: str, cwd: str | None) -> list[str]:
     """Each commit of the line is judged by the repository it goes to: green there, and of everything that was checked."""
-    found = []
+    found, ends = [], time.monotonic() + commitscope.REPLAY_S  # one limit for every commit of the line
     for folder, commit in commitscope.judged(command, cwd):
-        part = STALE_TREE if not gate_open(str(folder)) else None if commit.dry else commitscope.partial(folder, commit)
+        part = STALE_TREE if not gate_open(str(folder)) else None if commit.dry else commitscope.partial(folder, commit, ends)
         found += [part] if part and part not in found else []
     return found
 

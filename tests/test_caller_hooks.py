@@ -31,6 +31,9 @@ def passes(*commands: str) -> tuple:
 
 
 class Variables(safe.Hooks):
+    def test_code_that_moves_claudes_settings_is_refused_too(self) -> None:
+        self.assert_table(refused(safe.code("import os, subprocess\nos.environ['CLAUDE_CONFIG_DIR'] = '/x'\nsubprocess.run(['claude', 'agents'])")))
+
     def test_a_command_of_the_fleet_keeps_its_variables(self) -> None:
         self.assert_table(refused(
             "env -i git status", "env - git status", "env --ignore-environment gh pr list", "env -u SDLC_AGENT_NAME git push origin agent",
@@ -206,6 +209,22 @@ class Judged(unittest.TestCase):
                         "cd nowhere; git commit -m x", 'git -C "$X" commit -m x', "cd other && cd - && git commit -m x"):
             with self.subTest(command):
                 self.assertIn(self.here, self.folders(command))
+
+    def test_an_ordinary_line_is_judged_only_where_it_commits(self) -> None:
+        for command in ("cd other && git commit -m x || echo failed", "cd other || exit 1; git commit -m x",
+                        "cd other >/dev/null 2>&1 && git commit -m x", "cd other && git log | head && git commit -m x"):
+            with self.subTest(command):
+                self.assertEqual(self.folders(command), [self.other])
+
+    def test_a_cd_in_a_group_or_after_a_keyword_is_followed_and_not_trusted(self) -> None:
+        for command in ("(cd other && git commit -m x)", "{ cd other; git commit -m x; }", "if true; then cd other; git commit -m x; fi"):
+            with self.subTest(command):
+                self.assertEqual(self.folders(command), [self.other, self.here])
+
+    def test_a_link_to_a_repository_is_that_repository(self) -> None:
+        (self.here / "link").symlink_to(self.other)
+        found = commitscope.commits("git -C link reset -q a && cd other && git commit -m x", self.here)[0]
+        self.assertIn("git reset", found.untold)
 
     def test_staging_is_known_by_its_repository_however_the_folder_is_spelled(self) -> None:
         reset = commitscope.commits("cd sub && git reset -q a && cd .. && git commit -m x", self.here)[0]
