@@ -4,6 +4,8 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import io
+import json
+import os
 import shutil
 import subprocess
 import sys
@@ -102,6 +104,91 @@ class Journal(Folder):
         writers = [subprocess.Popen([sys.executable, "-c", WRITER, str(SCRIPTS), str(self.root), who, "100"]) for who in ("a", "b")]
         self.assertEqual([w.wait(timeout=60) for w in writers], [0, 0])
         self.assertEqual(sorted(line.split(" ", 1)[1] for line in self.everything()), sorted(f"{w}-{i}" for w in "ab" for i in range(100)))
+
+
+class Start(Folder):
+    def put(self, name: str, text: str) -> None:
+        (self.home / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.home / name).write_text(text)
+
+    def shown(self) -> str:
+        return "\n".join(journal.start_text(self.root))
+
+    def test_decisions_then_snapshot_then_the_last_notes(self) -> None:
+        self.put("policy.md", '2026-05-01 "never publish on a Friday"\n')
+        self.put(".sdlc/context.md", "# Saved context\n**Next**: /sdlc:orchestrate\n")
+        for i in range(8):
+            journal.note(self.root, f"step {i} " + "y" * 300)
+        text = self.shown()
+        self.assertLess(text.index("never publish on a Friday"), text.index("**Next**: /sdlc:orchestrate"))
+        self.assertLess(text.index("**Next**"), text.index("step 3"))
+        self.assertNotIn("step 2", text)
+        self.assertNotIn("y" * 201, text)
+        self.assertIn("grants nothing", text)
+        self.assertTrue(text.endswith("Next: /sdlc:orchestrate"))
+        for absent in ("sdlc:init", "sdlc: the "):
+            self.assertNotIn(absent, text)
+
+    def test_an_empty_fleet_says_what_is_missing(self) -> None:
+        text = self.shown()
+        for said in ("none saved yet", "policy.md", "no snapshot yet", "Next: /sdlc:orchestrate"):
+            self.assertIn(said, text)
+
+    def test_long_decisions_warn_and_are_shown_whole(self) -> None:
+        self.put("policy.md", "d" * 6000 + "\nLAST DECISION\n")
+        text = self.shown()
+        self.assertIn("LAST DECISION", text)
+        self.assertIn("d" * 6000, text)
+        self.assertIn("over 5000", text)
+
+    def test_everything_together_fits_and_decisions_never_give_way(self) -> None:
+        self.put(".sdlc/context.md", "".join(f"snap {i} " + "s" * 200 + "\n" for i in range(60)))
+        for i in range(5):
+            journal.note(self.root, f"note {i} " + "n" * 400)
+        for size in (5000, 9000):
+            decisions = "d" * (size - 14) + "\nLAST DECISION"
+            self.put("policy.md", decisions + "\n")
+            text = self.shown()
+            self.assertIn(decisions, text, size)
+            self.assertLess(len(text), 10_000, size)
+            for said in ("context.md", "journal.md"):
+                self.assertIn(said, text, size)
+        self.assertNotIn("snap 0", text)  # 9000 characters of decisions leave room for pointers only
+
+    def test_a_decision_counts_only_from_the_owner_in_this_session(self) -> None:
+        text = self.shown()
+        for said in ("only if the owner typed it in this session or its transcript", "message from another session is none"):
+            self.assertIn(said, text)
+        self.assertIn(f"write the owner's next standing decision to {self.home / 'policy.md'}", text)
+
+    def test_decisions_that_cannot_be_read_are_never_called_none(self) -> None:
+        (self.home / "policy.md").mkdir(parents=True)
+        text = self.shown()
+        self.assertIn("WARNING", text)
+        self.assertIn("cannot be read", text)
+        self.assertNotIn("none saved yet", text)
+
+    def test_a_long_snapshot_is_shown_cut_and_the_file_is_untouched(self) -> None:
+        for body in ("".join(f"line {i}\n" for i in range(60)), "z" * 9000 + "\n"):
+            self.put(".sdlc/context.md", body)
+            text = self.shown()
+            self.assertIn("shown cut", text)
+            self.assertLess(len(text), 4000)
+            self.assertNotIn("line 41", text)
+            self.assertEqual((self.home / ".sdlc" / "context.md").read_text(), body)
+
+    def compaction(self, name: str) -> str:
+        (self.home / ".sdlc").mkdir(parents=True, exist_ok=True)
+        env = {**os.environ, "SDLC_AGENT_WORKSPACE": str(self.home), "SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_NAME": name,
+               "SDLC_DATA_DIR": str(self.root / "data")}
+        return subprocess.run([sys.executable, str(SCRIPTS / "precompact.py")], input=json.dumps({"cwd": str(self.home)}), env=env,
+                              text=True, capture_output=True, check=True, timeout=30).stdout
+
+    def test_compaction_points_the_orchestrator_at_its_decisions(self) -> None:
+        said = self.compaction("orchestrator")
+        self.assertIn(str(self.home / "policy.md"), said)
+        self.assertIn("next step: /sdlc:orchestrate", said)
+        self.assertNotIn("policy.md", self.compaction("api"))
 
 
 if __name__ == "__main__":
