@@ -186,6 +186,29 @@ class Delivery(unittest.TestCase):
         for flight in ({"tasks": 1, "queued": 0}, {"tasks": 0, "queued": 1}):
             self.assertEqual(self.wake(age=500, flight=flight), ("live", 0), flight)
 
+    def test_a_schedule_is_not_work_and_any_other_kind_of_task_is(self) -> None:
+        for flight in ({"tasks": 1, "queued": 1, "kinds": ["session_cron"]}, {"tasks": 2, "queued": 0, "kinds": ["session_cron", "local_bash"]},
+                       {"tasks": 1, "queued": 0, "kinds": []}, {"tasks": 1, "queued": 0, "kinds": ["something_new"]}):
+            self.assertEqual(self.wake(age=500, flight=flight), ("live", 0), flight)
+        self.assertEqual(self.wake(age=500, flight={"tasks": 1, "queued": 0, "kinds": ["session_cron"]}), ("sent", 1))
+
+    def test_a_lost_ring_to_a_session_that_is_never_stopped_is_asked_for_again(self) -> None:
+        self.root = make_root({"message": "auto"})
+        self.job_record(quiet=0, at=time.time(), flight=None)
+        (self.jobs / SID[:8] / "state.json").write_text(json.dumps({"tempo": "idle"}))
+        listed = [dict(row("busy"), pid=500)]
+        bus.send((self.root, "web"), "api", "hi")
+        start = time.time()
+
+        def ring(after: float, state: str = "busy") -> bool:
+            with unittest.mock.patch.dict(os.environ, {"SDLC_JOBS_DIR": str(self.jobs), "CLAUDECODE": "1"}), \
+                    unittest.mock.patch.object(time, "time", return_value=start + after), \
+                    fleetpatch.patch("session_state", return_value=state), fleetpatch.patch("session_id", return_value=SID):
+                return fleet_wakes.ring(self.root, "api", listed) is not None
+
+        self.assertEqual([ring(after) for after in (0, 130, 290, 310, 400, 620)], [True, False, False, True, False, True])
+        self.assertFalse(ring(2000, "idle"), "the rule for an idle session stays: once per message")
+
     def test_a_session_whose_check_runs_is_not_stopped(self) -> None:
         slots = self.root / ".sdlc" / "slots"
         slots.mkdir(parents=True)
@@ -223,9 +246,9 @@ class Delivery(unittest.TestCase):
         for state in ("busy", "stuck", "waiting"):
             self.assertEqual(self.wake(age=5000, states=(state,)), (state, 0))
 
-NOW = 1_798_232_000.0  # 2026-12-25 15:53:20 in New York
-LIMIT = "You've hit your weekly limit \u00b7 resets 8pm (America/New_York)"
-RESET = 1_798_246_800.0  # 8pm that day
+NOW = 1_798_232_000.0  # 2026-12-25 21:53:20 in Paris
+LIMIT = "You've hit your weekly limit \u00b7 resets 3am (Europe/Paris)"
+RESET = 1_798_250_400.0  # 3am the next night
 
 
 class Pause(unittest.TestCase):
@@ -323,8 +346,8 @@ class Pause(unittest.TestCase):
         self.assertEqual(events.named_time(LIMIT, NOW), RESET)
         self.assertIsNone(events.named_time(LIMIT, RESET + 120))
         self.assertEqual(events.named_time(LIMIT, RESET + 5400), RESET + 86400)
-        self.assertEqual(events.named_time("resets 12:30am (America/New_York)", NOW), RESET + 4.5 * 3600)
-        for text in ("resets 8pm (Nowhere/Town)", "resets tomorrow"):
+        self.assertEqual(events.named_time("resets 12:30am (Europe/Paris)", NOW), RESET - 2.5 * 3600)
+        for text in ("resets 3am (Nowhere/Town)", "resets tomorrow"):
             self.assertIsNone(events.named_time(text, NOW), text)
 
     def test_a_trial_that_is_busy_does_not_lift_the_pause_before_it_has_lasted(self) -> None:
@@ -387,6 +410,26 @@ class Pause(unittest.TestCase):
         self.die(error="authentication_failed")
         self.tick(400)
         self.assertEqual(len(self.said), 2)
+
+    def test_every_session_that_died_is_told_to_go_on_when_the_account_works_again(self) -> None:
+        path = self.root / ".sdlc" / "fleet.json"
+        spec = json.loads(path.read_text())
+        spec["agents"] += [{"name": n, "repo": f"git@github.com:o/{n}.git", "branch": n} for n in ("web", "done-one")]
+        path.write_text(json.dumps(spec))
+        for name in ("api", "web", "done-one", "orchestrator"):
+            self.die(name)
+        self.assertEqual(self.tick(730), 1)  # api is the trial
+        self.tick(900, quiet=10)
+        self.assertIsNone(events.paused(self.root))
+        told = {r["to"]: r["from"] for r in bus.all_messages(self.root) if "works again" in r["text"]}
+        self.assertEqual(sorted(told), ["done-one", "orchestrator", "web"])
+        self.assertNotEqual(told["orchestrator"], bus.ORCHESTRATOR)
+        self.assertTrue(bus.waking(self.root, bus.ORCHESTRATOR))
+
+    def test_a_session_already_busy_again_is_not_told(self) -> None:
+        self.die()
+        self.tick(200, status="busy")
+        self.assertEqual([r for r in bus.all_messages(self.root) if "works again" in r["text"]], [])
 
     def test_the_status_page_shows_the_pause(self) -> None:
         self.die()

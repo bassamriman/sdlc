@@ -23,6 +23,9 @@ from fleet_state import agent_saved, is_cleaned
 RING_GRACE = 120
 
 
+RING_AGAIN = 300  # a session no wake ever stops is asked for again: one lost ring must not mean for ever
+
+
 KEPT = 200
 
 
@@ -219,14 +222,16 @@ def turn_ended(root: Path, name: str, listing: list[dict] | None) -> bool:
 def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None:
     """The line that asks the calling Claude session to deliver to a live recipient with SendMessage, which starts a turn
     without stopping it. None when no session is there to send, peers need a yes, the recipient's turn is under way, or this
-    message had its ring (another would renew the grace for ever)."""
+    message had its ring (another would renew the grace for ever; a session listed busy after its turn is asked again)."""
     key = unread_key(root, name)
     if events.paused(root) or name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
-    if key in _load(ledger_file(root, name), {}):
+    before = _load(ledger_file(root, name), {}).get(key)
+    if before and (before["how"] not in ("asked", "rung") or time.time() - before["at"] < RING_AGAIN):
         return None
     state = fleet_sessions.session_state(root, name, listing)
-    if state != "idle" and not (state in ("busy", "stuck") and turn_ended(root, name, listing)):
+    ended = state in ("busy", "stuck") and turn_ended(root, name, listing)
+    if not ended and (state != "idle" or before):  # an idle one has one ring per message: a resume follows
         return None
     record(root, name, [key], "asked")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '

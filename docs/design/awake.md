@@ -50,7 +50,8 @@ as `asked`: whether it was never sent, failed, or the session was gone, the mess
 
 A ring stops nobody, so it is also asked for when the listing says busy but the job record says no turn is under way
 (`tempo` idle or blocked): a background task keeps the listing at busy long after a turn ends. Such a session is still
-never stopped, so there the ring is the only delivery before its next turn.
+never stopped, so there the ring is the only delivery before its next turn, and one lost ring must not be the last: a
+later send or orchestrate step asks again, at most every five minutes.
 
 The limit is 120s for an agent and 900s for the orchestrator's session, where the owner types; `unread_restart_seconds`
 in fleet.json wins for both. The watcher ticks every 60s, so an agent is reached after two to three minutes. Several
@@ -91,7 +92,7 @@ Limit: someone attached from inside the agent view leaves no process or field th
 `rate_limit`, `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error` and
 `cloud_credential_error` are the account's: every session on it fails alike. The hook writes only the kind and times to
 `orchestrator/pause.json`, never the text. A death counts only when its session id is that agent's (when none is known yet,
-an id of the right shape from a listed name), since a claude started from an agent's shell inherits the environment. A usage limit's text was seen to end `resets 8pm (America/New_York)`: that
+an id of the right shape from a listed name), since a claude started from an agent's shell inherits the environment. A usage limit's text names a time and a zone, as in `resets 3am (Europe/Paris)`: that
 form alone is read for a time; a time just passed, or any other wording, means a try every 12 minutes.
 
 ```mermaid
@@ -105,11 +106,12 @@ stateDiagram-v2
 While paused the fleet's own wakes and rings are held back (`paused`). A person's `fleet.py wake` still goes through. The
 watcher's one trial needs the wake gate at auto, ends at the first session it touches, and stops a live one only under the
 same rules as delivery; when the gate is not auto the notice says to wake one by hand. The owner is told once (log and desktop notification), and the status page shows the pause. A
-failure within 30 minutes of a recovery is the same outage. On recovery the failed sessions' wake ledgers are cleared, so
-what they were owed is delivered again.
+failure within 30 minutes of a recovery is the same outage. On recovery the failed sessions' wake ledgers are cleared, and
+each one, except the trial and those at work again, gets one bus message to look at its tree and last check and go on; a
+session that died with its mail read or its PR open has no other reason to be woken.
 
-A session whose job record lists any task of its own, a scheduled one included, is never stopped, so its messages wait
-for that task. Standing agents are outside the epic and their deaths pause nothing.
+A schedule of its own (`session_cron`, nothing queued) does not protect a session: it survives a stop and resume. Any
+other task in the job record, named or not, does, and its messages wait for that task. Standing agents are outside the epic and their deaths pause nothing.
 
 Trials go to the session tried longest ago, so sessions that cannot resume never keep the others from being tried.
 

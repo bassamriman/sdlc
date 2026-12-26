@@ -14,7 +14,8 @@ import events
 import fleet_sessions
 import fleet_wakes
 from fleet_core import _load, _store, active, load_fleet, read_status, repo_dir
-from fleet_single import OUTSIDE, log_for_owner
+from fleet_single import OUTSIDE, live_rows, log_for_owner
+from fleet_state import is_cleaned
 
 UNREAD_RESTART_SECONDS = 120
 
@@ -92,7 +93,8 @@ def working(root: Path, name: str, row: dict) -> str | None:
 
 
 def in_flight(row: dict) -> bool:
-    """The job record lists work of the session's own that is still to come back, or it cannot be read."""
+    """The job record lists work of the session's own that is still to come back, or it cannot be read. A schedule alone is
+    not work: it survives a stop and resume. Any other kind of task, or one not named, is."""
     folder = fleet_sessions.job_folder(row)
     record = folder / "state.json" if folder else None
     if not record or not record.exists():
@@ -101,7 +103,9 @@ def in_flight(row: dict) -> bool:
     if not isinstance(found, dict):
         return True
     flight = found.get("inFlight")
-    return isinstance(flight, dict) and bool(flight.get("tasks") or flight.get("queued"))
+    if not isinstance(flight, dict):
+        return False
+    return bool(flight.get("queued")) or bool(flight.get("tasks")) and flight.get("kinds") != ["session_cron"]
 
 
 def attached(row: dict) -> bool:
@@ -142,6 +146,34 @@ def overdue(root: Path, name: str) -> str | None:
 def cooling(root: Path, name: str) -> bool:
     last = _load(fleet_wakes.ledger_file(root, name), {}).get("restart")
     return bool(last) and time.time() - last["at"] < load_fleet(root).get("restart_cooldown_seconds", RESTART_COOLDOWN_SECONDS)
+
+
+def try_one(root: Path, name: str) -> str | None:
+    """Resume one session to see whether the account works. None when it was not touched; else what came of it."""
+    def may_stop() -> bool:
+        return (fleet_sessions.session_state(root, name) == "idle"
+                and left_alone(root, name, fleet_sessions.session_row(root, name)) is not None)
+
+    if is_cleaned(root, name):
+        return None
+    with fleet_wakes.lock(root, name) as mine:
+        state = fleet_sessions.session_state(root, name) if mine else None
+        if state not in ("idle", "stopped") or (state == "idle" and not may_stop()):
+            return None
+        command = fleet_sessions.wake_command(root, name, "Fleet: the account failed earlier. Continue where you were.")
+        if not command:
+            return None
+        if state == "idle":
+            if not may_stop():  # read again: a turn may have begun while the command was built
+                return None
+            ready = fleet_sessions.stop_and_wait(root, name)
+        else:
+            ready = fleet_sessions.confirm_gone(root, name) and not live_rows(fleet_sessions.listed_sessions(), root, name)
+        if not ready and state == "stopped":
+            return None  # nothing was touched: the next one may be tried
+        result = fleet_sessions.resume_with(command) if ready else "not-stopped"
+        log(root, name, "trial", result, "the account failed earlier")
+        return result
 
 
 def started(root: Path, name: str) -> None:

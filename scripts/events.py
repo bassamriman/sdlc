@@ -57,7 +57,7 @@ def classify_denial(reason: str) -> tuple[str, str]:
 ACCOUNT = ("rate_limit", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error", "cloud_credential_error")
 TRY_EVERY = 720  # seconds
 SAME_OUTAGE = 1800  # a failure this soon after a recovery is not told again
-# Seen in a usage limit's rendered text. Any other wording means no time is known, and one is tried every TRY_EVERY.
+# The form a usage limit's rendered text takes, as in "resets 3am (Europe/Paris)". Any other wording means no time is known, and one is tried every TRY_EVERY.
 RESETS = re.compile(r"resets (\d{1,2})(?::(\d\d))? ?(am|pm) \(([A-Za-z_]+(?:/[A-Za-z_]+)+)\)")
 
 
@@ -174,43 +174,29 @@ def recovered(root: Path, pause: dict, listing: list[dict]) -> bool:
     return False
 
 
-def try_one(root: Path, name: str) -> str | None:
-    """Resume one session to see whether the account works. None when it was not touched; else what came of it."""
+def go_on(root: Path, pause: dict, listing: list[dict]) -> None:
+    """Every session that died goes on, not only the trial: its wakes are owed again, and one message gives it a reason, since
+    one that died with its mail read or its PR open has no other. The trial and a session at work already need none."""
+    import bus
     import fleet_delivery
-    import fleet_sessions
     import fleet_single
-    import fleet_state
     import fleet_wakes
 
-    def may_stop() -> bool:
-        return (fleet_sessions.session_state(root, name) == "idle"
-                and fleet_delivery.left_alone(root, name, fleet_sessions.session_row(root, name)) is not None)
-
-    if fleet_state.is_cleaned(root, name):
-        return None
-    with fleet_wakes.lock(root, name) as mine:
-        state = fleet_sessions.session_state(root, name) if mine else None
-        if state not in ("idle", "stopped") or (state == "idle" and not may_stop()):
-            return None
-        command = fleet_sessions.wake_command(root, name, "Fleet: the account failed earlier. Continue where you were.")
-        if not command:
-            return None
-        if state == "idle":
-            if not may_stop():  # read again: a turn may have begun while the command was built
-                return None
-            ready = fleet_sessions.stop_and_wait(root, name)
-        else:
-            ready = fleet_sessions.confirm_gone(root, name) and not fleet_single.live_rows(fleet_sessions.listed_sessions(), root, name)
-        if not ready and state == "stopped":
-            return None  # nothing was touched: the next one may be tried
-        result = fleet_sessions.resume_with(command) if ready else "not-stopped"
-        fleet_delivery.log(root, name, "trial", result, "the account failed earlier")
-        return result
+    trial = pause.get("trial")
+    for name, died in pause["died"].items():
+        fleet_wakes.forget(root, name)
+        tried = trial and name == trial["name"] and died < trial["at"]
+        row = fleet_delivery.quiet_at(root, name, listing)[0]
+        busy = row and row.get("status") == "busy" and not fleet_wakes.turn_ended(root, name, listing)
+        if not tried and not busy:
+            bus.send((root, fleet_single.OUTSIDE), name, "Fleet: the account works again. Look at git status and your last check, "
+                                                         "and continue where you were.")
 
 
 def account_tick(root: Path, listing: list[dict]) -> None:
     """While the account fails: tell the owner once, try one session when due, and lift the pause when one works."""
     import fleet_core
+    import fleet_delivery
     import fleet_single
     import fleet_wakes
 
@@ -223,8 +209,7 @@ def account_tick(root: Path, listing: list[dict]) -> None:
             if state.get("died") != pause["died"]:
                 return  # one failed while this was looked at
             state.update(died={}, recovered=now, trial=None)
-        for name in pause["died"]:
-            fleet_wakes.forget(root, name)  # its wakes never reached a turn: they are owed again
+        go_on(root, pause, listing)
         return
     gated = fleet_wakes.gated(root, "wake")
     if not pause.get("told"):
@@ -245,7 +230,7 @@ def account_tick(root: Path, listing: list[dict]) -> None:
                    key=lambda n: (tries.get(n, 0), n == "orchestrator", n not in pause["died"], n))
     tried = None
     for name in (n for n in names if n not in fleet_core.parked(root)):
-        if result := try_one(root, name):
+        if result := fleet_delivery.try_one(root, name):
             tried, tries = {"name": name, "at": now} if result == "sent" else None, {**tries, name: now}
             break
     with pause_edit(root) as state:
