@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 GIT_SECONDS = 10
-BUDGET_SECONDS = 1.0  # for everything read about one merge; over it the merge is unknown
+BUDGET_SECONDS = 1.0  # for the declared line of one merge; over it the reading is slow
+LINES_SECONDS = 5.0  # for its changed lines: blame on a busy repository needs more
 DIFF_CHARS = 2_000_000  # parsing a longer diff would not fit the budget
 UNREADABLE_KEPT = 20
 WINDOW = dt.timedelta(days=14)
@@ -36,11 +37,17 @@ class Unread(Exception):
     """git could not answer: the merge is unknown, never clean."""
 
 
+class Slow(Unread):
+    """Out of time: worth one more try."""
+
+
 def git(repo: Path, *args: str, seconds: float = GIT_SECONDS) -> str:
     try:
         ran = subprocess.run(["git", "-C", str(repo), "-c", "core.quotepath=off", *args], capture_output=True, timeout=seconds,
                              check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-    except (OSError, subprocess.TimeoutExpired) as failed:
+    except subprocess.TimeoutExpired as failed:
+        raise Slow(f"git {args[0]} did not answer in time") from failed
+    except OSError as failed:
         raise Unread(f"git {args[0]} did not answer") from failed
     if ran.returncode:
         raise Unread(f"git {args[0]} failed")
@@ -64,7 +71,7 @@ class Reader(NamedTuple):
 
     def __call__(self, *args: str) -> str:
         if (left := self.until - time.monotonic()) <= 0:
-            raise Unread("too large to read in time")
+            raise Slow("too large to read in time")
         return git(self.repo, *args, seconds=left)
 
 
@@ -229,6 +236,10 @@ def candidates(read: Reader, merge: Merge, known: dict) -> list[dict]:
     return [{"url": known[n].url, "hours": hours(known[n], merge), "lines": counted[n]} for n in sorted(counted)]
 
 
+def failure(failed: Unread) -> dict:
+    return {"unknown": str(failed), **({"slow": True} if isinstance(failed, Slow) else {})}
+
+
 def reading(repo: Path, merge: Merge, known: dict) -> dict:
     """The fields of one merge's followup row. `known` holds the repository's merged pull requests by number."""
     row = {"url": merge.url, "merged_at": merge.merged_at.strftime("%Y-%m-%dT%H:%M:%SZ")}
@@ -236,9 +247,9 @@ def reading(repo: Path, merge: Merge, known: dict) -> dict:
     try:
         repaired, unreadable = named(declared(read, merge.sha), merge, known)
     except Unread as failed:
-        return {**row, "repairs": None, "unreadable": [], "candidates": None, "unknown": str(failed), "unread_record": True}
+        return {**row, "repairs": None, "unreadable": [], "candidates": None, "unread_record": True, **failure(failed)}
     row = {**row, "repairs": repaired, "unreadable": unreadable}
     try:
-        return {**row, "candidates": candidates(read, merge, known)}
+        return {**row, "candidates": candidates(Reader(repo, time.monotonic() + LINES_SECONDS), merge, known)}
     except Unread as failed:
-        return {**row, "candidates": None, "unknown": str(failed)}
+        return {**row, "candidates": None, **failure(failed)}

@@ -169,6 +169,7 @@ def open_to_merge(merges: dict) -> dict:
 
 ENOUGH = 0.8  # of a period's merges must carry the line before the declared number says anything
 LINES = 5  # rule B
+UNREAD = 0.2  # of the possible repairers; over it a share says too little
 
 
 class Method(NamedTuple):
@@ -230,17 +231,14 @@ def repairers(seen: Seen, url: str) -> list[str]:
     return [u for u, then in seen.merged.items() if u != url and u.rsplit("/", 1)[0] == repository and dt.timedelta() <= then - at <= WINDOW]
 
 
-def clouded(seen: Seen, method: Method, url: str) -> bool:
-    """The merge, or one that could have repaired it, could not be read."""
-    return any(unread(seen.read.get(u), method) for u in [url, *repairers(seen, url)])
-
-
 def figure(seen: Seen, period: list[str], method: Method) -> dict:
-    """Over merges that had their 14 days. One not repaired is good only when it and its possible repairs could be read."""
+    """Over merges that had their 14 days, none left out. An unread repairer can only add repairs: the count is a floor."""
     hit = repaired(seen, method) & set(period)
-    unknown = [u for u in period if u not in hit and clouded(seen, method, u)]
-    of = len(period) - len(unknown)
-    return {"count": len(hit), "of": of, "share": ratio(len(hit), of), "unknown": len(unknown)}
+    possible = {later for url in period for later in repairers(seen, url)}
+    missing = {u for u in possible if unread(seen.read.get(u), method)}
+    floor = bool(missing) or any(unread(seen.read.get(u), method) for u in set(period) - hit)
+    found = {"count": len(hit), "of": len(period), "share": ratio(len(hit), len(period)), "unread": len(missing), "at_least": floor}
+    return {**found, "share": None, "judge": "too many unread to judge"} if len(missing) > UNREAD * len(possible) else found
 
 
 def saying(seen: Seen, period: list[str]) -> list[dict]:
@@ -262,7 +260,7 @@ def declared_figure(seen: Seen, period: list[str]) -> dict:
     found = figure(seen, period, DECLARED)
     if rows and not covered["declared"]:
         found["share"] = None
-    return {**found, "cover": covered, **({} if enough(covered) else {"judge": "too few declared to judge"}),
+    return {**({} if enough(covered) else {"judge": "too few declared to judge"}), **found, "cover": covered,
             "unreadable": sum(len(r.get("unreadable") or []) for r in rows),
             "none declared, lines say otherwise": sum(1 for r in rows if r.get("repairs") == [] and r.get("candidates"))}
 

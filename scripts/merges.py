@@ -193,8 +193,8 @@ class Reading(NamedTuple):
 
 def read_followups(book: dict, source: Source, known: dict, before: frozenset, reading: Reading) -> None:
     """One followup row per merge, once, newest first. A commit that is missing is fetched first; a failed fetch leaves
-    its merge for later. Only reading spends the seconds, not GitHub or a fetch. `before`: the keys the ledger held when
-    this visit began."""
+    its merge for later, and so does the first reading that runs out of time. Only reading spends the seconds, not GitHub
+    or a fetch. `before`: the keys the ledger held when this visit began."""
     unread = [m for m in sorted(known.values(), key=lambda m: m.merged_at, reverse=True)
               if (entry := book["seen"].get(key_of(m.url))) is not None and not entry.get("read")]
     if not unread or reading.seconds[0] <= 0:
@@ -209,8 +209,12 @@ def read_followups(book: dict, source: Source, known: dict, before: frozenset, r
         started = time.monotonic()
         row = followups.reading(source.repo, merge, known)
         reading.seconds[0] -= time.monotonic() - started
-        write_row(source, "followup", {**row, "history": is_history(source, merge, before)})
-        book["seen"][key_of(merge.url)]["read"] = True
+        entry = book["seen"][key_of(merge.url)]
+        if row.pop("slow", False) and not entry.get("slow"):
+            entry["slow"] = True
+        else:
+            write_row(source, "followup", {**row, "history": is_history(source, merge, before)})
+            entry["read"] = True
         reading.save()
 
 
