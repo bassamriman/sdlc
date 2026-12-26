@@ -351,7 +351,16 @@ class Release(Claude):
         self.assertNotIn("--delete-clone", why)  # it would skip the archive and the record that keeps the agent done
         self.assertIn("is retired", why)
 
-    def test_a_wake_with_nothing_left_unread_holds_nothing(self) -> None:
+    def test_a_woken_agent_that_has_read_its_message_is_still_held(self) -> None:
+        root = make_fleet()
+        repo = self.done(root)
+        bus.send((root, "orchestrator"), "a", "one question")
+        fleet_wakes.record(root, "a", ["unread:1"], "sent")
+        bus.inbox(root, "a")  # what its prompt hook does, at the start of the turn
+        self.assertEqual(self.reap(root)["removed"], [])
+        self.assertTrue(repo.exists())
+
+    def test_the_wake_to_finish_after_a_merge_holds_nothing_once_done(self) -> None:
         root = make_fleet()
         self.done(root)
         fleet_wakes.record(root, "a", ["landed:x"], "sent")  # woken to finish, which it now has

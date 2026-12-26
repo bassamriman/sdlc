@@ -59,15 +59,17 @@ def carry(old: Path, new: Path, skip: set | frozenset = frozenset(CLEAN_DEFAULT)
 
 
 def woken_lately(root: Path, name: str) -> bool:
-    entries = _load(fleet_wakes.ledger_file(root, name), {}).values()
-    return any(time.time() - e.get("at", 0) < WOKEN_GRACE for e in entries)
+    """Read or not: its prompt hook reads the messages as the turn starts. The wake to finish after a merge does not count,
+    since an agent that has saved done since has been at work long enough to be listed."""
+    entries = _load(fleet_wakes.ledger_file(root, name), {}).items()
+    return any(time.time() - e.get("at", 0) < WOKEN_GRACE for key, e in entries if not key.startswith("landed:"))
 
 
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     """Why this done agent's workspace stays; None when removing it loses nothing."""
     repo = repo_dir(root, agent)
     pr = read_status(root, agent)["pr"]
-    if bus.unread_count(root, agent["name"]) and woken_lately(root, agent["name"]):  # only announcements are left unread here
+    if woken_lately(root, agent["name"]):
         return "it was woken a moment ago and may be at work in it"
     if pr and pr_merged(repo, pr) is not True:
         return f"the merge of {pr} is not confirmed"
