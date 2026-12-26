@@ -331,6 +331,14 @@ class Pause(unittest.TestCase):
         self.die("orchestrator")
         self.assertEqual(self.tick(730, answer="failed"), 1)
 
+    def test_a_session_that_cannot_resume_does_not_take_every_trial(self) -> None:
+        self.die()
+        self.die("orchestrator")
+        self.tick(730, answer="failed")
+        with fleetpatch.patch("log") as tried:
+            self.tick(1500, answer="failed")
+        self.assertEqual([c.args[1] for c in tried.call_args_list], ["orchestrator"])
+
     def test_an_idle_session_is_only_tried_when_nothing_of_its_own_is_at_work(self) -> None:
         self.die()
         self.assertEqual(self.tick(730, states=("idle",), quiet=10), 0)

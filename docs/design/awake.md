@@ -104,6 +104,9 @@ same rules as delivery; when the gate is not auto the notice says to wake one by
 failure within 30 minutes of a recovery is the same outage. On recovery the failed sessions' wake ledgers are cleared, so
 what they were owed is delivered again.
 
+A session whose job record lists any task of its own, a scheduled one included, is never stopped, so its messages wait
+for that task. Standing agents are outside the epic and their deaths pause nothing.
+
 With agents not done, a fleet with no turn, check, commit or message for 15 minutes is told to the owner once, with each
 agent's status. Nothing open is silence; new activity starts a new spell.
 

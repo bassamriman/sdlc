@@ -179,12 +179,15 @@ def try_one(root: Path, name: str) -> str | None:
     import fleet_delivery
     import fleet_sessions
     import fleet_single
+    import fleet_state
     import fleet_wakes
 
     def may_stop() -> bool:
         return (fleet_sessions.session_state(root, name) == "idle"
                 and fleet_delivery.left_alone(root, name, fleet_sessions.session_row(root, name)) is not None)
 
+    if fleet_state.is_cleaned(root, name):
+        return None
     with fleet_wakes.lock(root, name) as mine:
         state = fleet_sessions.session_state(root, name) if mine else None
         if state not in ("idle", "stopped") or (state == "idle" and not may_stop()):
@@ -198,6 +201,8 @@ def try_one(root: Path, name: str) -> str | None:
             ready = fleet_sessions.stop_and_wait(root, name)
         else:
             ready = fleet_sessions.confirm_gone(root, name) and not fleet_single.live_rows(fleet_sessions.listed_sessions(), root, name)
+        if not ready and state == "stopped":
+            return None  # nothing was touched: the next one may be tried
         result = fleet_sessions.resume_with(command) if ready else "not-stopped"
         fleet_delivery.log(root, name, "trial", result, "the account failed earlier")
         return result
@@ -224,7 +229,7 @@ def account_tick(root: Path, listing: list[dict]) -> None:
     gated = fleet_wakes.gated(root, "wake")
     if not pause.get("told"):
         what, do = ADVICE.get(pause["error"], ("a problem with the account", "check the account"))
-        then = ("the wake gate is not auto, so wake one yourself: fleet.py wake <name> --run" if gated
+        then = ("the wake gate is not auto, so restart one yourself: fleet.py wake <name> --force-restart --run" if gated
                 else "one session tries again by itself, and the fleet goes on when it works")
         since = dt.datetime.fromtimestamp(pause["since"]).strftime("%H:%M")
         fleet_single.log_for_owner(root, f"The fleet is paused since {since}: {what} ({pause['error']}). Nothing is woken. "
@@ -235,14 +240,15 @@ def account_tick(root: Path, listing: list[dict]) -> None:
     if now < pause["next"] or (trial and now - trial["at"] < TRIAL_SECONDS) or gated:
         return
     # an agent before the orchestrator: the owner types there
-    names = sorted({*pause["died"], *fleet_core.active(root)}, key=lambda n: (n == "orchestrator", n not in pause["died"], n))
-    tried = None
+    names = sorted({*pause["died"], *fleet_core.active(root)},
+                   key=lambda n: (n == pause.get("last"), n == "orchestrator", n not in pause["died"], n))  # the last one tried last
+    tried, last = None, pause.get("last")
     for name in (n for n in names if n not in fleet_core.parked(root)):
         if result := try_one(root, name):
-            tried = {"name": name, "at": now} if result == "sent" else None
+            tried, last = {"name": name, "at": now} if result == "sent" else None, name
             break
     with pause_edit(root) as state:
-        state["trial"] = tried
+        state.update(trial=tried, last=last)
         if all(died < now for died in state.get("died", {}).values()):  # a death since then named its own time
             state["next"] = now + TRY_EVERY
 
