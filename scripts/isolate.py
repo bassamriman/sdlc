@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import gates
 import notify
@@ -19,12 +21,12 @@ TEMP_ROOTS = ("/var/folders/", "/private/var/folders/")  # where the user's own 
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
 OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
-PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(state|fleet)\.json$)")  # these files carry the isolation itself and the check and review records
+PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(state|fleet)\.json$)", re.IGNORECASE)  # these files carry the isolation itself and the check and review records; the macOS disk ignores case
 
 
-DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$")  # what "green" means is not the agent's to change
-PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json")  # named by code that writes: these, and Claude's settings below
-SETTINGS_NAME = re.compile(r"settings(\.local)?\.json")
+DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$", re.IGNORECASE)  # what "green" means is not the agent's to change
+PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json", re.IGNORECASE)  # named by code that writes: these, and Claude's settings below
+SETTINGS_NAME = re.compile(r"settings(\.local)?\.json", re.IGNORECASE)
 PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
 
 
@@ -58,26 +60,88 @@ def real_place(path: str) -> bool:
 REDIRECT = re.compile(r"(?<![<&\d])(?:\d|&)?>>?\|?(?![>&=])\s*([^\s;&|<>()]+)")  # a file target; `2>&1` duplicates a stream and `>=` compares
 VERB = re.compile(r"[\"']?(?:\S*/)?(tee|cp|mv|rm|rsync|install|ln|mkdir|touch|truncate|chmod|chown|sed[\"']?\s+-i|perl[\"']?\s+-p?i)\b")
 WORD = re.compile(r"\"[^\"]*\"|'[^']*'|[^\s()]+")
+STREAMS = re.compile(r"\d*>&\d*-?|<+\s*[^\s<>]+")
 DD_OUT = re.compile(r"\bdd\b.*?\bof=(\S+)")
-GIT_WRITE = re.compile(r"[\"']?(?:\S*/)?git[\"']?\s+((?:(?:-C\s+\S+|--git-dir=\S+|--work-tree=\S+|-c\s+\S+)\s+)*)(merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree)(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
+# each option matches one branch only: two ways to read one make the match exponential
+GIT_OPTION = r"(?:-C\s+\S+|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+|-c\s+\S+|(?!(?:-C|-c|--git-dir|--work-tree)(?![\w-]))--?\w[\w-]*(?:=\S+)?)\s+"
+GIT_VERBS = ("merge|checkout|switch|reset|rebase|commit|apply|am|cherry-pick|push|branch|worktree|pull|fetch|update-ref|symbolic-ref|"
+             "stash|restore|clean|rm|mv|add|revert|config|tag|remote|submodule|update-index|read-tree|reflog|gc|prune|repack")
+GIT_WRITE = re.compile(rf"[\"']?(?:\S*/)?git[\"']?\s+((?:{GIT_OPTION})*)({GIT_VERBS})(?![\w-])([^;&|#\n`$()]*)")  # rest stops at the next command or comment
 BRANCH_FLAGS = {"-a", "-r", "-v", "-vv", "--all", "--remotes", "--verbose"}  # list modifiers: read-only alone, but they do not force list mode
 BRANCH_LISTS = {"-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged"}  # these force list mode
 BRANCH_WRITES = re.compile(r"^(-[a-zA-Z]*[dDmMcCfu]|--(delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|track|no-track)\b)")
-GIT_PLACE = re.compile(r"-C\s+(\S+)|--git-dir=(\S+)|--work-tree=(\S+)")
+GIT_PLACE = re.compile(r"(?:(?<!\S)-C\s+|--git-dir(?:=|\s+)|--work-tree(?:=|\s+))(\S+)")
+CONFIG_CHANGES = {"--unset", "--unset-all", "--add", "--replace-all", "--remove-section", "--rename-section", "--edit", "-e"}
+CONFIG_READS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l"}
+TAG_CHANGES = {"-d", "-f", "-a", "-s", "-m", "-u", "-F", "--delete", "--force", "--annotate", "--sign", "--message", "--file"}
+TAG_LISTS = {"-l", "--list", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged", "-v", "--verify"}
+FIRST_WORD_READS = {"worktree": (["list"],), "remote": ([], ["show"], ["get-url"]), "submodule": ([], ["status"], ["summary"])}
 
 
-def git_read_only(verb: str, rest: str) -> bool:
-    """git branch only lists when it names no branch or asks for a list, and carries no flag that changes a branch;
-    git worktree list only reads. Anything else stays a write: fail closed."""
-    words = rest.split()
-    if verb == "worktree":
-        return words[:1] == ["list"]
-    if verb != "branch" or any(BRANCH_WRITES.match(w) for w in words):
+def branch_lists(words: list[str]) -> bool:
+    """git branch only lists when it names no branch or asks for a list, and carries no flag that changes a branch."""
+    if any(BRANCH_WRITES.match(w) for w in words):
         return False
     flags = [w.split("=", 1)[0] for w in words if w.startswith("-")]
     if any(f not in BRANCH_FLAGS | BRANCH_LISTS for f in flags):
         return False  # an option that takes a value (--format, --sort) could hide a branch name: judge it a write
     return len(flags) == len(words) or any(f in BRANCH_LISTS for f in flags)
+
+
+def config_reads(flags: set, operands: list) -> bool:
+    if flags & CONFIG_CHANGES:
+        return False
+    if flags & CONFIG_READS or operands[:1] in (["get"], ["list"]):
+        return True
+    return len(operands) == 1 and operands[0] not in ("edit", "set", "unset")  # `git config user.name` prints it
+
+
+FETCH_FLAGS = {  # none writes past the remote refs or runs a program; any other flag, or an abbreviation, counts as a write
+    "--all", "--prune", "--tags", "--no-tags", "--quiet", "--verbose", "--dry-run", "--force", "--progress", "--no-progress", "--multiple",
+    "--atomic", "--append", "--jobs", "--recurse-submodules", "--no-recurse-submodules", "--no-auto-gc", "--no-auto-maintenance",
+    "--write-fetch-head", "--no-write-fetch-head", "--show-forced-updates", "--no-show-forced-updates", "--porcelain",
+}
+
+
+def fetches_only(words: list[str]) -> bool:
+    """A fetch that changes nothing but remote refs, which every worktree shares already."""
+    for word in words:
+        flag, joined, value = word.partition("=")
+        if not word.startswith("-"):
+            continue
+        if not (flag in FETCH_FLAGS or re.fullmatch(r"-[qvptnfa46j]+\d*", word) or flag == "--refmap" and joined and remote_only(value)):
+            return False
+    operands = [w for w in words if not w.startswith("-")]
+    return "tag" not in operands[1:] and all(remote_only(spec) for spec in operands[1:])
+
+
+def remote_only(refspec: str) -> bool:
+    destination = refspec.partition(":")[2]
+    return not destination or destination.startswith("refs/remotes/")
+
+
+def git_read_only(verb: str, rest: str) -> bool:
+    """The forms of a git command that only read. Anything else stays a write: fail closed."""
+    if verb == "fetch":
+        return fetches_only(shell_words(rest))
+    words = re.sub(r"\d*>>?\s*\S+|\d*>", " ", rest).split()
+    flags = {w.split("=", 1)[0] for w in words if w.startswith("-")}
+    operands = [w for w in words if not w.startswith("-")]
+    if verb == "branch":
+        return branch_lists(words)
+    if verb == "config":
+        return config_reads(flags, operands)
+    if verb == "stash":
+        return words[:1] in (["list"], ["show"], ["create"])
+    if verb in FIRST_WORD_READS:
+        return (words if verb == "worktree" else operands)[:1] in FIRST_WORD_READS[verb]
+    if verb == "tag":
+        return not flags & TAG_CHANGES and (not operands or bool(flags & TAG_LISTS) or any(f.startswith("-n") for f in flags))
+    if verb == "clean":
+        return any(f == "--dry-run" or re.fullmatch(r"-[a-zA-Z]*n[a-zA-Z]*", f) for f in flags)
+    if verb == "symbolic-ref":
+        return len(operands) == 1 and not flags & {"-d", "--delete"}
+    return verb == "reflog" and operands[:1] not in (["expire"], ["delete"], ["drop"])
 
 
 def resolve(token: str, cwd: str) -> str:
@@ -94,12 +158,63 @@ def redirect_targets(segment: str, shown: str, cwd: str) -> list[str]:
     return [resolve(segment[m.start(1):m.end(1)], cwd) for m in REDIRECT.finditer(shown)]
 
 
+def shell_words(text: str) -> list[str]:
+    """The words of one simple command, redirects left out."""
+    text = shellread.without_comments(text)
+    for sign in (REDIRECT, STREAMS):  # found in the masked text: a sign inside quotes is part of a word
+        for found in reversed(list(sign.finditer(shellread.mask(text)))):
+            text = text[:found.start()] + " " + text[found.end():]
+    text = text.rstrip(" )}")
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def worktree_path(words: list[str]) -> str | None:
+    """Where `git worktree add` creates the new tree."""
+    rest = iter(words[1:] if words[:1] == ["add"] else [])
+    for word in rest:
+        if word in ("-b", "-B", "--reason"):
+            next(rest, None)
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
+def beyond_repository(verb: str, words: list[str], repo: str) -> list[str]:
+    """What a git write changes besides the repository it runs in."""
+    if verb == "worktree":
+        path = worktree_path(words)
+        return [resolve(path, repo)] if path else []
+    if verb != "config":
+        return []
+    named = [words[i + 1] for i, w in enumerate(words[:-1]) if w in ("--file", "-f")]
+    named += [w.partition("=")[2] for w in words if w.startswith("--file=")]
+    named += ["~/.gitconfig"] if {"--global", "--system"} & set(words) else []
+    return [resolve(n, repo) for n in named]
+
+
+SOURCE_VERBS = frozenset({"merge", "checkout", "switch", "reset", "rebase", "commit", "apply", "am", "cherry-pick", "push", "branch", "worktree"})
+
+
+class OtherRepository(str):
+    """A repository written by a git verb that edits no source file of this one."""
+
+
+def git_rest(segment: str, git: re.Match) -> str:
+    """The text after the verb. A fetch is read to the end of its command, so a refspec built from names is still seen."""
+    return segment[git.start(3):] if git.group(2) == "fetch" else segment[git.start(3):git.end(3)]
+
+
 def git_targets(segment: str, git: re.Match | None, cwd: str) -> list[str]:
     """The repository a git write at command position changes; `git` matched the masked segment, so its words are read back from the original."""
-    if not git or git_read_only(git.group(2), segment[git.start(3):git.end(3)]):
+    if not git or git_read_only(git.group(2), git_rest(segment, git)):
         return []
-    places = [next(p for p in m if p) for m in GIT_PLACE.findall(segment[git.start(1):git.end(1)])]
-    return [resolve(p, cwd) for p in places] or [cwd]
+    places = [resolve(p, cwd) for p in GIT_PLACE.findall(segment[git.start(1):git.end(1)])] or [cwd]
+    if git.group(2) in SOURCE_VERBS:
+        return places
+    return [OtherRepository(p) for p in places if "$" not in p]  # a name the line does not set says nothing about where
 
 
 def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
@@ -119,10 +234,10 @@ def command_targets(segment: str, shown: str, cwd: str) -> list[str]:
     return targets
 
 
-def walk(line: str, cwd: str):
+def walk(line: str, cwd: str, separators: re.Pattern = shellread.SEPARATOR):
     """(segment, masked segment, folder it runs in) for every simple command but cd; a cd inside ( ) ends with its subshell."""
     outer: list[str] = []
-    for segment, shown in shellread.segments(line):
+    for segment, shown in shellread.segments(line, separators):
         opens = re.match(r"[\s(]*", shown).group(0).count("(")
         outer += [cwd] * opens
         moved = CD.match(segment, shellread.AT_COMMAND.match(shown).end())
@@ -319,6 +434,340 @@ def write_targets(command: str, cwd: str) -> list[str]:
     return targets
 
 
+WRITE_VERBS = {"cp", "mv", "rm", "rmdir", "unlink", "ln", "rsync", "install", "tee", "truncate", "touch", "mkdir", "chmod", "chown", "sed", "perl", "dd"}
+COPIES = {"cp", "mv", "ln", "rsync", "install"}
+REMOVES = {"rm", "rmdir", "unlink", "truncate"}
+VALUE_FLAGS = {"sed": {"-e", "-f"}, "perl": {"-e", "-E", "-I", "-M"}, "install": {"-m", "-o", "-g"}, "mkdir": {"-m"},
+               "touch": {"-d", "-t", "-r"}, "truncate": {"-s", "-r"}, "rsync": {"--exclude", "--include", "--filter", "-f", "-e", "--rsh"}}
+INTERNALS = re.compile(r"/(\.git(/|$)|\.claude/settings(\.local)?\.json$|\.sdlc/(state|fleet|stack)\.json$)", re.IGNORECASE)
+CONTROL_ITSELF = re.compile(r"/\.(git|claude|sdlc)$", re.IGNORECASE)
+MANY = 100
+CONTROL_NAMES = {".git", ".claude", ".sdlc", "settings.json", "settings.local.json", "state.json", "fleet.json", "stack.json"}
+
+
+class Unreadable(Exception):
+    """A line that names more than the hook will read: refused."""
+
+
+READERS = {"grep", "wc", "cat", "stat", "ls", "head", "du", "test", "shasum"}
+FIND_ACTS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+
+
+class Write(NamedTuple):
+    path: str  # where it lands
+    removes: bool  # it can take away what is there, a whole folder too
+    here: str  # the folder the command runs in
+
+
+def simple_commands(command: str, cwd: str, separators: re.Pattern = shellread.SEPARATOR):
+    """(segment, masked segment, folder) for every simple command, those handed to a shell or substituted too."""
+    line, _ = shellread.without_heredocs(command)
+    for inner in shellread.substitutions(line):
+        yield from simple_commands(inner, cwd, separators)
+    for segment, shown, here in walk(line, cwd, separators):
+        for inner in shell_strings(segment, shown):
+            yield from simple_commands(inner, here, separators)
+        yield segment, shown, here
+
+
+def command_start(shown: str) -> int:
+    found = shellread.AT_COMMAND.match(shown)  # every part of it is optional, so it matches any text
+    return found.end() if found else 0
+
+
+def command_words(segment: str, shown: str) -> list[str]:
+    """The words from the command name on, wrappers and assignments left out."""
+    return shell_words(segment[command_start(shown):])
+
+
+def brace_count(word: str) -> int:
+    """How many words the braces of this one make."""
+    count = 1
+    for found in re.finditer(r"\{([^{}]*,[^{}]*)\}", word):
+        count *= found.group(1).count(",") + 1
+    return count
+
+
+def telling(paths: list[str]) -> list[str]:
+    """Of very many files only a link, a folder, a control name or a protected place can change the answer, and one more stands
+    for the other files of each folder."""
+    if len(paths) <= MANY:
+        return paths
+    first: dict = {}
+    for path in paths:
+        first.setdefault(os.path.dirname(path), path)
+    return [p for p in paths if p == first[os.path.dirname(p)] or os.path.basename(p).lower() in CONTROL_NAMES or INTERNALS.search(p)
+            or os.path.islink(p) or os.path.isdir(p)]
+
+
+def expanded(word: str, here: str) -> list[str]:
+    """The paths a word names: braces and patterns as the shell would open them. A variable nobody set is left to the caller."""
+    braces = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    if braces:
+        if brace_count(word) > MANY:
+            raise Unreadable(f"one word names more than {MANY} files through braces; write the command in smaller parts")
+        return [p for part in braces.group(1).split(",") for p in expanded(word[:braces.start()] + part + word[braces.end():], here)]
+    path = os.path.expandvars(os.path.expanduser(word))
+    if not path or "$" in path:
+        return []
+    path = os.path.join(here, path)
+    if not re.search(r"[*?\[]", word):
+        return [path]
+    import glob  # only a pattern needs it, and every call of the hook would pay for the import
+
+    return telling(glob.glob(path)) or [path]
+
+
+def landing(path: str, *, follow: bool) -> str:
+    """The real place: links on the way are followed, and the last name too when the write goes through it."""
+    if follow or os.path.basename(path) in ("", ".", ".."):
+        return os.path.realpath(path)
+    return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+def operands_of(command: str, args: list[str]) -> tuple[list[str], str | None]:
+    """(the files the command names, the folder -t names)."""
+    found, target, rest = [], None, iter(args)
+    for word in rest:
+        if word == "--":
+            found += list(rest)
+        elif command in COPIES - {"rsync"} and word in ("-t", "--target-directory"):
+            target = next(rest, None)
+        elif command in COPIES - {"rsync"} and word.startswith("--target-directory="):
+            target = word.partition("=")[2]
+        elif word in VALUE_FLAGS.get(command, ()):
+            next(rest, None)
+        elif not word.startswith("-") or len(word) == 1:
+            found.append(word)
+    return [w for w in found if w], target
+
+
+def script_left_out(command: str, args: list[str], operands: list[str]) -> list[str]:
+    """sed, perl, chmod and chown take a script or a mode first; sed and perl write their files only in place."""
+    if command in ("sed", "perl"):
+        if not any(re.match(r"-(?![MmI])[a-zA-Z0-9]*i|--in-place", w) for w in args):
+            return []
+        return operands if any(w in ("-e", "-f", "-E") and command == "perl" or w in ("-e", "-f") for w in args) else operands[1:]
+    if command in ("chmod", "chown") and not any(re.fullmatch(r"-[rwxXst]+", w) for w in args):
+        return operands[1:]
+    return operands
+
+
+def arriving(source: str, folder: str, excluded: set) -> list[str]:
+    """The names a copy of this folder's contents brings."""
+    from fnmatch import fnmatchcase
+
+    def skipped(name: str) -> bool:
+        folder = os.path.isdir(os.path.join(source, name))
+        return any(fnmatchcase(f"{name}/" if folder and p.endswith("/") else name, p) for p in excluded)
+
+    names = [n for n in os.listdir(source) if not skipped(n)]
+    if len(names) <= MANY:
+        return names
+    return [names[0], *(n for n in names[1:] if n.lower() in CONTROL_NAMES or os.path.islink(os.path.join(folder, n))
+                        or os.path.isdir(os.path.join(source, n)))]
+
+
+def brings_back(flag: str, value: str) -> bool:
+    """An rsync rule that can keep what a later exclude names: an include, or a filter not plainly an exclude."""
+    if flag.startswith("--include"):
+        return True
+    return bool(flag == "--filter" or re.match(r"-[a-zA-Z]*f", flag)) and not value.startswith(("- ", ":- "))
+
+
+def left_behind(args: list[str]) -> set:
+    """The name patterns rsync surely skips: its first matching rule wins, so only excludes ahead of any rule that brings back."""
+    named = []
+    for at, arg in enumerate(args):
+        flag, joined, value = arg.partition("=")
+        value = value if joined else "".join(args[at + 1 : at + 2])
+        if flag == "--exclude":
+            named.append(value.removeprefix("/"))
+        elif brings_back(flag, value):
+            break
+    return {n for n in named if "/" not in n.removesuffix("/")}
+
+
+def replaces(source: str, landed: str, here: str) -> bool:
+    """A folder lands on one that is there, or where it becomes the repository's own control folder."""
+    if not os.path.isdir(source):
+        return False
+    return os.path.lexists(landed) or os.path.dirname(landed) == os.path.realpath(here)
+
+
+def arrivals(sources: list[str], dest: str, here: str, *, contents: bool, excluded: set) -> list[Write]:
+    """Where each copied file lands. A folder copied over a folder can replace what it holds."""
+    folder = os.path.realpath(dest)
+    if not os.path.isdir(folder):
+        return [Write(folder, False, here)]
+    found = []
+    for source in sources:
+        inner = contents and source.endswith("/") or os.path.basename(source) in ("", ".")
+        names = arriving(source, folder, excluded) if inner and os.path.isdir(source) else [os.path.basename(source.rstrip("/"))]
+        brought = source if inner else os.path.dirname(source)
+        landed = [(os.path.join(folder, n), os.path.join(brought, n)) for n in names if n]
+        found += [Write(os.path.realpath(to), replaces(of, to, here), here) for to, of in landed]
+    return found
+
+
+def copy_writes(command: str, args: list[str], operands: list[str], target: str | None, here: str) -> list[Write]:
+    if target is None:
+        if command == "ln" and len(operands) == 1:
+            operands = [*operands, "."]
+        if len(operands) < 2:
+            return []
+        *operands, target = operands
+    sources = [p for w in operands for p in expanded(w, here)]
+    moved = [Write(landing(p, follow=False), True, here) for p in sources] if command == "mv" else []
+    swept = command == "rsync" and any(a.startswith("--del") for a in args)
+    excluded = left_behind(args) if command == "rsync" else set()
+    for dest in expanded(target, here):
+        moved += arrivals(sources, dest, here, contents=command in ("cp", "rsync"), excluded=excluded)
+        moved += [Write(os.path.realpath(dest), True, here)] if swept else []
+    return moved
+
+
+def verb_writes(words: list[str], here: str) -> list[Write]:
+    command, args = os.path.basename(words[0]), words[1:]
+    if command not in WRITE_VERBS:
+        return []
+    if command == "dd":
+        return [Write(landing(p, follow=True), False, here) for w in args if w.startswith("of=") for p in expanded(w[3:], here)]
+    operands, target = operands_of(command, args)
+    if command in COPIES:
+        return copy_writes(command, args, operands, target, here)
+    named = [p for w in script_left_out(command, args, operands) for p in expanded(w, here)]
+    follow = command not in ("rm", "rmdir", "unlink")
+    return [Write(landing(p, follow=follow or p.endswith("/")), command in REMOVES, here) for p in named]
+
+
+def repository_of(options: str, here: str) -> str:
+    """Where git's own options put the repository: each -C from the last, unless --git-dir names it. A work tree is not it."""
+    for found in re.finditer(r"(?<!\S)-C\s+(\S+)", options):
+        here = resolve(found.group(1), here)
+    named = re.findall(r"--git-dir(?:=|\s+)(\S+)", options)
+    return resolve(named[-1], here) if named else here
+
+
+def git_reaches(segment: str, shown: str, here: str) -> list[Write]:
+    """What a git command writes besides its repository: a new worktree, or a config file outside it."""
+    git = GIT_WRITE.match(shown, command_start(shown))
+    if not git or git_read_only(git.group(2), git_rest(segment, git)):
+        return []
+    repo = repository_of(segment[git.start(1):git.end(1)], here)
+    reached = beyond_repository(git.group(2), shell_words(segment[git.end(2):]), repo)
+    return [Write(os.path.realpath(p), False, here) for p in reached if "$" not in p]
+
+
+def landed_writes(command: str, cwd: str) -> list[Write]:
+    """Every file a redirect or a write verb on this line reaches, by its real place."""
+    found = []
+    for segment, shown, here in simple_commands(command, cwd):
+        found += [Write(os.path.realpath(p), False, here) for name in redirect_targets(segment, shown, here) if "$" not in name
+                  for p in expanded(name, here)]
+        words = command_words(segment, shown)
+        found += (verb_writes(words, here) if words else []) + git_reaches(segment, shown, here)
+    return found
+
+
+def guarded(write: Write, workspace: str) -> bool:
+    """A file that carries the isolation, or a removal that would take one with it."""
+    if INTERNALS.search(write.path):
+        return True
+    if not write.removes:
+        return False
+    here, home = os.path.realpath(write.here), os.path.realpath(workspace)
+    holds = here.startswith(home) and (repo_of(here, home) + os.sep).startswith(write.path + os.sep)
+    return bool(CONTROL_ITSELF.search(write.path)) or holds
+
+
+def only_reads_found(words: list[str]) -> bool:
+    """Every action of this find runs a reader, by its plain name or from a system folder."""
+    acts = [at for at, word in enumerate(words) if word in FIND_ACTS]
+    if any(words[at] not in ("-exec", "-execdir", "-ok", "-okdir") for at in acts):
+        return False
+    run = [words[at + 1] if at + 1 < len(words) else "" for at in acts]
+    return all(os.path.basename(w) in READERS and os.path.dirname(w) in ("", "/bin", "/usr/bin") for w in run)
+
+
+def find_writes(command: str, cwd: str) -> list[Write]:
+    """The folders a `find` that deletes or runs commands starts in, and the files it prints into."""
+    found = []
+    for segment, shown, here in simple_commands(command, cwd, shellread.SIMPLE_END):
+        words = command_words(segment, shown)
+        if not words or os.path.basename(words[0]) != "find" or not FIND_ACTS & set(words) or only_reads_found(words):
+            continue
+        rest = words[1:]
+        while rest and re.fullmatch(r"-[HLPEXdsx]+|-f", rest[0]):
+            rest = rest[1:]
+        first = next((i for i, w in enumerate(rest) if w.startswith("-") or w in ("(", "!", ")")), len(rest))
+        printed = [rest[i + 1] for i, w in enumerate(rest[:-1]) if w.startswith(("-fprint", "-fls"))]
+        found += [Write(os.path.realpath(p), "-delete" in words, here) for w in rest[:first] or ["."] for p in expanded(w, here)]
+        found += [Write(os.path.realpath(p), False, here) for w in printed for p in expanded(w, here)]
+    return found
+
+
+def shares_repository(folder: str) -> bool:
+    """A linked worktree, or a clone that has one: their stash is a single one."""
+    here = os.path.realpath(folder)
+    while True:
+        dot = os.path.join(here, ".git")
+        if os.path.isfile(dot):
+            return "/worktrees/" in Path(dot).read_text()
+        if os.path.isdir(dot):
+            linked = os.path.join(dot, "worktrees")
+            return os.path.isdir(linked) and bool(os.listdir(linked))
+        if here == os.path.dirname(here):
+            return False
+        here = os.path.dirname(here)
+
+
+def takes_entry(rest: str) -> bool:
+    """pop, drop, clear and branch lose an entry; apply is safe only by the object id of one's own."""
+    words = [w.strip("\"'") for w in re.sub(r"\d*>>?\s*\S+|\d*>", " ", rest).split()]
+    if words[:1] == ["apply"]:
+        return not any(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", w) for w in words[1:])
+    return words[:1] in (["pop"], ["drop"], ["clear"], ["branch"])
+
+
+def takes_shared_stash(command: str, cwd: str) -> bool:
+    if "stash" not in command:
+        return False
+    for segment, shown, here in simple_commands(command, cwd):
+        git = GIT_WRITE.match(shown, command_start(shown))
+        if not git or git.group(2) != "stash" or not takes_entry(segment[git.start(3):git.end(3)]):
+            continue
+        repo = repository_of(segment[git.start(1):git.end(1)], here)
+        if "$" not in repo and shares_repository(repo):
+            return True
+    return False
+
+
+def landing_refusal(command: str, allowed: list[str], cwd: str) -> tuple[str, str] | None:
+    """(decision, reason) for a write refused by where it lands, however its path was spelled."""
+    workspace, question = os.environ["SDLC_AGENT_WORKSPACE"], None
+    for write in landed_writes(command, cwd):
+        if guarded(write, workspace):
+            return "deny", f"sdlc fleet: command writes a protected file (.claude/settings*.json, .git/ or a record): {write.path}"
+        place = os.path.dirname(write.path) if os.path.islink(write.path) else write.path  # a link left unfollowed is itself the target
+        if os.path.realpath(place).startswith(PLUGIN):
+            return "deny", f"sdlc fleet: write into the plugin denied: {write.path}"
+        if "$" not in place and not inside(place, allowed, system_ok=True) and os.path.exists("/" + write.path.split("/")[1]):  # else no real place
+            question = question or ("ask", f"sdlc fleet: command writes outside the workspace: {write.path}")
+    return question
+
+
+def searched_refusal(command: str, allowed: list[str], cwd: str) -> tuple[str, str] | None:
+    """(decision, reason) for a `find` that acts outside the workspace or deletes what carries the isolation."""
+    question = None
+    for write in find_writes(command, cwd):
+        if write.removes and (INTERNALS.search(write.path) or CONTROL_ITSELF.search(write.path)):
+            return "deny", f"sdlc fleet: find deletes a protected file: {write.path}"
+        if "$" not in write.path and not inside(write.path, allowed, system_ok=True):
+            question = question or ("ask", f"sdlc fleet: find deletes or runs commands outside the workspace: {write.path}")
+    return question
+
+
 def segment_targets(text: str, cwd: str) -> list[str]:
     return write_targets(text, cwd)
 
@@ -341,8 +790,9 @@ def code_bodies(command: str, cwd: str) -> list[tuple[str, str]]:
 
 
 def writes_protected(code: str, cwd: str) -> bool:
-    claude_settings = SETTINGS_NAME.search(code) and ".claude" in code + cwd
-    return bool(shellread.WRITE_SIGN.search(code) and (PROTECTED_NAME.search(code) or claude_settings))
+    claude_settings = SETTINGS_NAME.search(code) and ".claude" in (code + cwd).lower()
+    writes = shellread.WRITE_SIGN.search(code) or shellread.moves_file(code)
+    return bool(writes and (PROTECTED_NAME.search(code) or claude_settings))
 
 
 def grants_trust(command: str, cwd: str) -> bool:
@@ -413,8 +863,20 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
         return decide("deny", "sdlc fleet: only the owner trusts folders; ask them to run fleet.py trust --run from their own shell")
     if any(writes_protected(code, folder) for code, folder in code_bodies(command, cwd)):
         return decide("deny", f"sdlc fleet: code writes a protected file (.claude settings, .claude.json or .git/); {PROTECTED_ROUTE}")
+    told = shellread.with_assigned(command)
+    if takes_shared_stash(told, cwd):
+        return decide("deny", "sdlc fleet: this repository is shared by several worktrees, and so is its stash: another agent's work could be "
+                      "taken or lost. Apply your own entry by its id (git stash list --format='%H %gs'), or commit on your own branch")
     only = narrowed(command, cwd)
-    written = (write_targets(command, cwd) if only is None else only) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(command) else [])
+    try:
+        found = [searched_refusal(told, allowed, cwd),
+                 landing_refusal(told, allowed, cwd) if only is None else None]  # an exact shape names each file it writes
+    except Unreadable as why:
+        return decide("deny", f"sdlc fleet: {why}")
+    refused = min(filter(None, found), key=lambda r: r[0] != "deny", default=None)
+    if refused and refused[0] == "deny":
+        return decide(*refused)
+    written = (write_targets(told, cwd) if only is None else only) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(told) else [])
     targets = [t for t in written if "$" in t or real_place(t)]
     protected = next((t for t in targets if "$" not in t and PROTECTED.search(os.path.realpath(t))), None)
     if protected:
@@ -422,6 +884,8 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
     plugin = next((t for t in targets if "$" not in t and os.path.realpath(t).startswith(PLUGIN)), None)
     if plugin:
         return decide("deny", f"sdlc fleet: write into the plugin denied: {plugin}")
+    if refused:
+        return decide(*refused)
     strays = [t for t in targets if not inside(t, allowed, system_ok=True)]
     if strays:
         return decide("ask", f"sdlc fleet: command writes or changes git state outside the workspace: {strays[0]}")
@@ -431,7 +895,8 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
 def shell_process_gate(targets: list[str]) -> None:
     """Writes through the shell meet the same rule as edits: no source change before /sdlc:init and /sdlc:plan."""
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE", "")
-    missing = next((m for t in targets if "$" not in t for m in [process_gap(t, workspace)] if m), None)
+    edited = (t for t in targets if "$" not in t and not isinstance(t, OtherRepository))
+    missing = next((m for t in edited for m in [process_gap(t, workspace)] if m), None)
     if missing:
         decide("deny", f"sdlc fleet: no source edits before {missing}, through the shell either; run it first")
 
