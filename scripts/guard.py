@@ -43,8 +43,15 @@ PYTHON = re.compile(r"python[\d.]*")
 VERB_GATES = {**dict.fromkeys(("launch", "relaunch", "reset", "rename", "orchestrate", "up", "deps"), "launch"),
               "wake": "wake", "fanout": "wake", "retire": "retire", "prune": "cleanup", "cleanup": "cleanup",
               "trust": "trust"}  # trust is the owner's own yes: asked for whatever the gates say
+AS_WRITTEN = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust|plugin)\b(?P<rest>[^|&;]*)""")
 NOT_SPELLED = "sdlc: this line does not spell out the fleet.py verb, so it is held to the strictest gate"
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
+
+
+def concerns(command: str) -> bool:
+    """Worth judging: as written, or once quotes and wrapped lines are taken out. Either reading is enough."""
+    cleaned = re.sub(r"[\"'\\]|\\\n", "", command).replace("FLEET.PY", "fleet.py")
+    return bool(RELEVANT.search(command) or RELEVANT.search(cleaned))
 
 
 def decide(decision: str, reason: str) -> None:
@@ -573,6 +580,8 @@ def fleet_calls(line: str) -> list[list[str]]:
             found = next((at for at in range(len(words)) if runs_fleet(words, at)), None)
             if found is not None:
                 calls.append(words[found + 1:])
+    if written := AS_WRITTEN.search(line):  # a floor: what the line shows as it stands is judged whatever the words say
+        calls.append([written.group("verb"), *written.group("rest").split()])
     return calls
 
 
@@ -669,7 +678,7 @@ def confirmations(command: str, mode: str | None, cwd: str) -> None:
 def _main() -> int:
     event = json.load(sys.stdin)
     command = event.get("tool_input", {}).get("command", "")
-    if os.environ.get("SDLC_GATE") == "off" or only_names(command) or not (RELEVANT.search(re.sub(r"[\"'\\]|\\\n", "", command).replace("FLEET.PY", "fleet.py")) or forges_record(command, event.get("cwd") or "")):
+    if os.environ.get("SDLC_GATE") == "off" or only_names(command) or not (concerns(command) or forges_record(command, event.get("cwd") or "")):
         return 0
     problems = commit_problems(command, event.get("cwd"))
     if problems:

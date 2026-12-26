@@ -96,6 +96,9 @@ them to the program. A verb that the line does not spell out is held to the stri
 Lines wrapped with a backslash are joined first, and here-document bodies are read
 unless they only go to a file that nothing later names, as the commit gate reads them.
 
+That reading only adds: a `fleet.py` call that the line shows as written is judged too, so a way of splitting words
+never removes a gate.
+
 ## Pitfalls
 
 | Pitfall | State |

@@ -529,13 +529,25 @@ class Spellings(unittest.TestCase):
                    "python3 /p/FLEET.PY plugin --update --run")
         self.check("trust", "python3 /p/fleet.py plug[i]n --update --run")
 
+    def test_what_the_line_as_written_shows_stays_gated(self) -> None:
+        self.check("plugin_update", "# note \\\npython3 /p/fleet.py plugin --update --run",
+                   "python3 /p/fleet.py plugin --update --run&>/tmp/l", "cat <(python3 /p/fleet.py plugin --update --run | tail -3)",
+                   "cat > /tmp/r.sh <<'EOF'\npython3 /p/fleet.py plugin --update --run\nEOF\nbash /tmp/*.sh")
+        self.check("launch", "echo a\\\\\\\npython3 /p/fleet.py up --run", "python3 /p/fleet.py up --run&>/tmp/l")
+        self.check("clone_delete", "# note \\\npython3 /p/fleet.py retire a --delete-clone --run")
+
+    def test_the_first_filter_loses_nothing_to_the_cleaned_copy(self) -> None:
+        self.assertTrue(guard.concerns("# note \\\ngit push --force origin x"))  # cleaned alone reads "notegit"
+        self.assertTrue(guard.concerns('python3 /p/fle""et.py up --run'))
+        self.assertFalse(guard.concerns("ls -l"))
+
     def test_every_asked_call_of_a_line_counts(self) -> None:
         line = "python3 /p/fleet.py up --run && python3 /p/fleet.py prune --run"
         self.assertEqual(guard.gate_asked(line, gates.parse("cleanup=ask"))[0], "cleanup")
 
     def test_text_that_only_names_a_call_is_none(self) -> None:
         self.check(None, "python3 /p/fleet.py status", 'echo "fleet.py launch a --run"', 'grep -n "fleet.py launch" docs/x.md',
-                   "git diff scripts/fleet.py", "cat > notes.md <<'EOF'\npython3 fleet.py up --run\nEOF")
+                   "git diff scripts/fleet.py")
 
     def test_an_unspelled_verb_does_not_turn_a_force_push_into_a_question(self) -> None:
         out = io.StringIO()
