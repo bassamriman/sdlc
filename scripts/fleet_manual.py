@@ -8,6 +8,7 @@ import bus
 import fleet_wakes
 from fleet_core import active, held, refuse_held, retired
 from fleet_launch import sync
+from fleet_single import step
 from fleet_sessions import WAKEABLE, session_name, session_state, wake_command, wake_now
 from fleet_state import is_cleaned
 
@@ -43,12 +44,27 @@ def wake_unread(root: Path, name: str, text: str) -> bool:
     return wake_now(root, name, text, [key] if key else [])
 
 
+def own_wake(root: Path, name: str, text: str) -> bool | None:
+    """A wake the fleet sends itself reads the gate once it holds the lock, so a gate closed while it waited still holds.
+    None when the gate or another step keeps it from being sent."""
+    with step(root) as free:
+        if not free or fleet_wakes.gated(root, "wake"):
+            return None
+        return wake_unread(root, name, text)
+
+
 def wake_active(root: Path, *, run: bool) -> dict:
     """Wake every idle agent that is neither done nor retired; the message itself is already on the bus."""
     if run and fleet_wakes.gated(root, "wake"):
         return {"woken": []}  # the fleet's own wake after a message; the step lists what it holds back
-    text = "Fleet: new broadcast, act on the message shown to you, then /sdlc:save."
-    woken = [name for name in active(root) if session_state(root, name) in WAKEABLE and (wake_unread(root, name, text) if run else True)]
+    text = "Fleet: new broadcast, act on the message shown to you. Save only if your status changed."
+    woken = []
+    for name in (n for n in active(root) if session_state(root, n) in WAKEABLE):
+        sent = own_wake(root, name, text) if run else True
+        if sent is None:  # held lock or closed gate: the next one would only wait for the same
+            break
+        if sent:
+            woken.append(name)
     return {"woken": woken}
 
 
@@ -84,7 +100,9 @@ def wake(root: Path, args: list[str]) -> int:
             post_text(root, args[0], said)
             if line := fleet_wakes.ring(root, args[0]):
                 print(line)
-        woken = wake_unread(root, args[0], text) if once else wake_now(root, args[0], text)
+        woken = own_wake(root, args[0], text) if once else wake_now(root, args[0], text)
+        if once and woken is None:
+            return 0
         if live and not woken and not once:
             print(f"{args[0]} is live, so it was not stopped; it reads its messages at its next command or turn end. {FORCE} stops it.")
             return 0 if said else 1

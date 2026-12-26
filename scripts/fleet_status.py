@@ -71,13 +71,26 @@ def unswept(page: Page) -> list[str]:
     return ["a repository has not been swept yet: merges may be missing"] if missing else []
 
 
+def saved_prs(page: Page) -> dict[str, str]:
+    """Which agent saved which PR: it names the author of a merge whose branch did not, as after a squash read from git."""
+    import merges
+
+    claims: dict = {}
+    for agent in page.fleet["agents"]:
+        with contextlib.suppress(Exception):  # one unreadable agent only stays unnamed
+            if (pr := saved_pr(page, agent)) and (key := merges.key_of(pr)):
+                claims.setdefault(key, []).append(agent["name"])
+    return {key: names[0] for key, names in claims.items() if len(names) == 1}  # two claims name nobody
+
+
 def merged_lines(page: Page) -> list[str]:
     rows = merge_rows(page)
     if rows is None:
         return ["the list of merges is not available yet"]
-    lines = []
+    lines, saved = [], saved_prs(page)
     for row in rows:
-        agent = str(row["agent"]) if AGENT_NAME.fullmatch(str(row["agent"] or "")) else "no agent"
+        named = str(row["agent"] or saved.get(row["key"]) or "")
+        agent = named if AGENT_NAME.fullmatch(named) else "no agent"
         lines.append(f"- #{int(row['number'])} · {agent} · {stamp(row['at'])} · {link(row['url']) or 'no link'}")
     return capped(lines, MOST_MERGED) + unswept(page) or ["Nothing."]
 

@@ -30,6 +30,80 @@ def git_try(repo: Path, *args: str) -> tuple[bool, str, str]:
     return done.returncode == 0, done.stdout.strip(), error[0] if error else f"git exited {done.returncode}"
 
 
+def git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True).stdout.strip()
+
+
+def landed_on(repo: Path, branch: str, base: str) -> bool:
+    """True only when the branch's work is provably on the remote base: every commit has a patch-equal commit there (rebase
+    merge), or each file the branch changed is byte-identical on the base (squash merge). Anything unproven is not landed."""
+    if not git_out(repo, "rev-parse", "--verify", "-q", base):
+        return False
+    answered, cherry, _ = git_try(repo, "cherry", base, branch)
+    if not answered:
+        return False
+    if not any(line.startswith("+") for line in cherry.splitlines()):
+        return True
+    point = git_out(repo, "merge-base", base, branch)
+    listed = git_out(repo, "-c", "core.quotePath=false", "diff", "-z", "--no-renames", "--name-only", point, branch) if point else ""
+    files = [f for f in listed.split("\0") if f]  # NUL-separated and unquoted, so every changed path (renames included) is a real pathspec
+    return bool(files) and subprocess.run(["git", "-C", str(repo), "--literal-pathspecs", "diff", "--quiet", base, branch, "--", *files]).returncode == 0
+
+
+def at_risk(repo: Path, base: str | None) -> tuple[list[str], list[str], list[str]]:
+    """(why git could not answer, stashes, uncommitted files and commits on no remote branch). After one question goes
+    unanswered no more are asked: the answer is already "keep"."""
+    unknown: list[str] = []
+
+    def ask(*args: str) -> list[str]:
+        if unknown:
+            return []
+        answered, out, error = git_try(repo, *args)
+        if not answered:
+            unknown.append(f"git could not answer in {repo}: {error}")
+        return out.splitlines() if answered else []
+
+    top = ask("rev-parse", "--show-toplevel")
+    if top and not os.path.samefile(top[0], repo):  # a folder that lost its .git is answered by the repository around it
+        unknown.append(f"git could not answer in {repo}: it answers for {top[0]}")
+    lost, stashes = ask("status", "--porcelain"), []
+    if is_worktree(repo):  # the store's other branches are other agents' work, and they stay in the store either way
+        branches = ["HEAD"]
+    else:
+        branches = ask("for-each-ref", "--format=%(refname:short)", "refs/heads")
+        stashes = ask("stash", "list")  # it goes with a full clone; a worktree's stash is the store's and outlives the folder
+    for branch in branches:
+        commits = ask("log", "--oneline", branch, "--not", "--remotes")
+        if commits and not (base and landed_on(repo, branch, f"origin/{base}")):
+            lost += commits
+    return unknown, stashes, lost
+
+
+def unpushed(repo: Path, base: str | None = None) -> list[str]:
+    """Local commits or changes that would be lost with the clone: uncommitted files, stashes and commits on no remote branch,
+    minus branches whose work already landed on origin/<base> through a squash or rebase merge. A git that cannot answer
+    counts as work."""
+    unknown, stashes, lost = at_risk(repo, base)
+    return list(dict.fromkeys([*unknown, *stashes, *lost]))
+
+
+def fetched(repo: Path, base: str) -> bool:
+    try:
+        return subprocess.run(["git", "fetch", "-q", "origin", "--", base], cwd=repo, capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def contains_base(repo: Path, base: str, *, fetch: bool = True) -> bool:
+    """False only when the clone, with a fresh origin ref, lacks the base tip: unknown must not produce a "rebase" order."""
+    if fetch and not fetched(repo, base):
+        return True
+    try:
+        return subprocess.run(["git", "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"], cwd=repo, capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
 def add_publish_remote(source: str, repo: Path) -> None:
     """A clone of a local checkout has that checkout as origin; give it the checkout's own remote too, named for where it points."""
     url = subprocess.run(["git", "-C", source, "remote", "get-url", "origin"], capture_output=True, text=True)
@@ -58,7 +132,7 @@ def ensure_store(root: Path, agent: dict) -> Path:
     """The fleet's one copy of this source, fetched; created on first use with its HEAD detached so every branch is free."""
     store, source = store_dir(root, agent), source_of(agent)
     if store.exists():
-        run_git(store, "fetch", "-q", "origin")
+        git_try(store, "fetch", "-q", "origin")  # a time limit: a reset asks this while it holds the fleet's step
         return store
     store.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--quiet", "--no-checkout", source, str(store)], check=True)
@@ -111,6 +185,15 @@ def trust_folder(repo: Path) -> Path:
         return repo
     common = run_git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
     return Path(common).parent if common else repo
+
+
+def failure(command: list, seconds: float) -> str | None:
+    """Why a command did not succeed within `seconds`; None when it did."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=seconds)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if done.returncode == 0 else ((done.stderr or "").strip().splitlines() or [f"exit {done.returncode}"])[0]
 
 
 class NotRemoved(Exception):

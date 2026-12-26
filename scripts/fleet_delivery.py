@@ -29,6 +29,9 @@ RESTART_COOLDOWN_SECONDS = 900
 PROBE_LIMIT = 10  # seconds: ps and lsof
 
 
+STALE_WAIT_SECONDS = 30  # a waiter touches its place at every look; one that stopped doing so hangs
+
+
 BUSY_CPU = 5.0  # percent, over all of a session's children: idle servers stay under it
 
 
@@ -77,6 +80,9 @@ def clone_check_runs(root: Path, name: str) -> bool | None:
 
 def holds_slot(root: Path, name: str) -> bool:
     for slot in (root / ".sdlc" / "slots").glob("*.lock"):
+        with contextlib.suppress(OSError):  # gone since it was listed
+            if slot.name.startswith("wait-") and time.time() - slot.stat().st_mtime > STALE_WAIT_SECONDS:
+                continue
         holder = _load(slot, {})
         if isinstance(holder, dict) and holder.get("agent") == name and fleet_sessions.alive(holder):
             return True

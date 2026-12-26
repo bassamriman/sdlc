@@ -24,6 +24,9 @@ class BadFleet(SystemExit, ValueError):
 
 PHASES = ("start", "merge")
 
+
+FLEET_FOLDERS = ("orchestrator", "resources")  # beside the agents' own, under the fleet root
+
 NAMED = (lambda v: isinstance(v, str) and bool(v.strip()) and "\0" not in v, "must be a string that is not empty, with no null character")
 TEXT = (lambda v: isinstance(v, str), "must be a string")
 OPTIONAL_TEXT = (lambda v: v is None or isinstance(v, str), "must be a string")
@@ -72,6 +75,12 @@ class Findings:
                 self.unknown.append(f"fleet.json: {where}permission_mode {value!r} is never used; the session starts in auto")
             elif not known[key][0](value):
                 self.mistakes.append(f"fleet.json: {where}{prefix}{key} {value!r} {known[key][1]}")
+
+
+def deps_mistakes(specs) -> list[str]:
+    """"shared" copies one install to every agent, so only true and false are answers."""
+    found = [s for s in specs if isinstance(s, dict) and "shared" in s] if isinstance(specs, list) else []
+    return [f"fleet.json: deps.shared {s['shared']!r} {FLAG[1]}" for s in found if not FLAG[0](s["shared"])]
 
 
 def gate_mistakes(chosen) -> list[str]:
@@ -172,10 +181,15 @@ def circle(graph: dict[str, list[dict]]) -> list[str] | None:
 
 
 def required_mistakes(fleet: dict) -> list[str]:
-    """What init cannot work without; a file already in use is not refused for it."""
+    """What init cannot work without, and names it does not give out; a file already in use is not refused for them."""
     lines = []
+    listed = fleet.get("standing")
+    standing = [s.get("name") for s in listed if isinstance(s, dict)] if isinstance(listed, list) else []  # each has a folder too
+    taken_names = {str(n).casefold() for n in (*FLEET_FOLDERS, *standing)}  # a disk may ignore case
     for agent in (a for a in fleet.get("agents", []) if isinstance(a, dict)):
         who = f"fleet.json: agent {agent.get('name')}: "
+        if str(agent.get("name", "")).casefold() in taken_names:
+            lines.append(f"fleet.json: agent name {agent['name']!r} is taken by a folder of the fleet")
         lines += [] if agent.get("repo") or agent.get("path") else [who + 'neither "repo" nor "path" is given']
         lines += [] if agent.get("branch") else [who + '"branch" is missing']
     return lines
@@ -190,7 +204,7 @@ def mistakes_in(fleet) -> tuple[list[str], list[str]]:
     report.keys(fleet, TOP_KEYS)
     if isinstance(limits := fleet.get("limits"), dict):
         report.keys(limits, LIMIT_KEYS, ("", "limits."))
-    report.mistakes += gate_mistakes(fleet.get("gates"))
+    report.mistakes += gate_mistakes(fleet.get("gates")) + deps_mistakes(fleet.get("deps"))
     agents = fleet.get("agents", [])
     if found := circle(agent_mistakes(agents if isinstance(agents, list) else [], report)):
         report.mistakes.append(f"fleet.json: a circle of dependencies: {' -> '.join(found)}")
