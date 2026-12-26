@@ -10,6 +10,13 @@ copy of the plugin without it on a real PR: there a hung test holds the check sl
 - Removes every `SDLC_*` variable while they run, with a scratch `SDLC_DATA_DIR`.
 - Writes `<root>/orchestrator/land/<repo>-<n>.json`, the steps' output beside it in `.log`, and one usage row.
 
+## Waiting
+A land goes before every waiting check; lands go among themselves in the order they were asked for. A running check is never
+stopped. While it waits, `land` prints `WAIT:` lines at once and then every minute: who holds the slots (or that another land of
+the repository runs) and its place in the queue. `START:` says it has its turn. The report ends the wait with
+`waited <time>, tested <time>`; the verdict and its usage row hold both as seconds (`waited`, `testing`). Read the output as it
+comes: a silent `land` is running its steps, whose output is in the `.log`.
+
 ## Exit codes
 | Code | Meaning | What to do |
 |---|---|---|
