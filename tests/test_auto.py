@@ -58,7 +58,9 @@ class Fleet(unittest.TestCase):
         return {**HERMETIC, "PATH": f"{self.stubs}{os.pathsep}{HERMETIC['PATH']}", **identity, **extra}
 
     def script(self, script: str, *args: str, stdin: dict | None = None, env: dict | None = None):
-        return subprocess.run([sys.executable, str(SCRIPTS / script), *args], cwd=self.repo, text=True, capture_output=True,
+        # a fleet.py verb that changes something is run as the owner: who may run it is test_caller's
+        program = [str(Path(__file__).with_name("asowner.py"))] if script == "fleet.py" else [str(SCRIPTS / script)]
+        return subprocess.run([sys.executable, *program, *args], cwd=self.repo, text=True, capture_output=True,
                               input=json.dumps(stdin) if stdin is not None else "", env=env or self.env())
 
     def hook(self, script: str, tool: str, tool_input: dict, mode: str | None = "default", env: dict | None = None) -> tuple:

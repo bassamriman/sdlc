@@ -11,22 +11,25 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+import fleetenv
 import gates
 import notify
 import shellread
+from fleetenv import shell_strings
 
 PLUGIN = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir)) + os.sep
 SYSTEM = ("/usr/", "/bin/", "/sbin/", "/opt/", "/dev/", "/tmp/", "/private/tmp/", PLUGIN)  # Bash may name these; file tools never
 TEMP_ROOTS = ("/var/folders/", "/private/var/folders/")  # where the user's own $TMPDIR lies on macOS
 PATHS = re.compile(r"(?<![\w.-])(/[\w./@+-]+)(?![\w:])")  # not a /slash:command, not mid-word
 RELATIVE = re.compile(r"(?<![\w/.$-])((?:~|\.\.?|\$\{?\w+\}?)(?:/[\w.@+$-]+)*/?)(?![\w:])")
-OVERRIDES = re.compile(r"(^|[\s;&|(])((env\s+(-\S+\s+)*)?SDLC_[A-Z_]+=|(export|unset)\s+SDLC_[A-Z_]+)")  # identity and gates come from the launcher, never the command line
 PROTECTED = re.compile(r"/(\.claude/settings(\.local)?\.json|\.git(/|$)|\.sdlc/(state|fleet)\.json$)", re.IGNORECASE)  # these files carry the isolation itself and the check and review records; the macOS disk ignores case
 
 
 DEFINITIONS = re.compile(r"/(sdlc\.check\.json|\.sdlc/stack\.json)$", re.IGNORECASE)  # what "green" means is not the agent's to change
 PROTECTED_NAME = re.compile(r"\.claude\.json|\.git/|\.sdlc/(?:state|fleet)\.json", re.IGNORECASE)  # named by code that writes: these, and Claude's settings below
 SETTINGS_NAME = re.compile(r"settings(\.local)?\.json", re.IGNORECASE)
+RECORDS = ("decisions.json", "decisions.lock", "decisions.tell.lock")  # in the orchestrator's folder; only `fleet.py ask` and `answer` write them
+RECORDS_ROUTE = "sdlc fleet: the decision records are written by fleet.py ask and fleet.py answer only"
 PROTECTED_ROUTE = "to re-pin the fleet's settings run fleet.py sync (the orchestrator or the human), never code of your own"
 
 
@@ -722,20 +725,36 @@ def shares_repository(folder: str) -> bool:
         here = os.path.dirname(here)
 
 
+STASH_REF = re.compile(r"(?:refs/)?stash(?:@\{.*)?")
+STASH_KEEPS = {"push", "save", "store", "create", "list", "show"}  # none of them takes or drops an entry; save is the old push
+
+
 def takes_entry(rest: str) -> bool:
-    """pop, drop, clear and branch lose an entry; apply is safe only by the object id of one's own."""
+    """Anything but the listed forms: they keep every entry, and apply takes one's own by its object id."""
     words = [w.strip("\"'") for w in re.sub(r"\d*>>?\s*\S+|\d*>", " ", rest).split()]
-    if words[:1] == ["apply"]:
-        return not any(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", w) for w in words[1:])
-    return words[:1] in (["pop"], ["drop"], ["clear"], ["branch"])
+    if not words or words[0].startswith("-") or words[0] in STASH_KEEPS:  # options alone are a push
+        return False
+    return words[0] != "apply" or not any(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", w) for w in words[1:])
+
+
+def loses_stash(verb: str, rest: str) -> bool:
+    """`git stash` outside its list, or a ref command that deletes or expires the stash itself."""
+    if verb == "stash":
+        return takes_entry(rest)
+    words = [w.strip("\"'") for w in rest.split()]
+    if verb == "update-ref":
+        return "refs/stash" in rest or "--stdin" in words
+    removes = verb == "reflog" and words[:1] in (["delete"], ["expire"], ["drop"])
+    return removes and any(STASH_REF.fullmatch(w) or w == "--all" or "$" in w for w in words[1:])
 
 
 def takes_shared_stash(command: str, cwd: str) -> bool:
-    if "stash" not in command:
+    if not any(word in command for word in ("stash", "reflog", "update-ref")):
         return False
     for segment, shown, here in simple_commands(command, cwd):
         git = GIT_WRITE.match(shown, command_start(shown))
-        if not git or git.group(2) != "stash" or not takes_entry(segment[git.start(3):git.end(3)]):
+        unread = "$" if git and shown[git.end(3):git.end(3) + 1] in ("$", "`") else ""  # a word the line does not say
+        if not git or not loses_stash(git.group(2), segment[git.start(3):git.end(3)] + unread):
             continue
         repo = repository_of(segment[git.start(1):git.end(1)], here)
         if "$" not in repo and shares_repository(repo):
@@ -772,12 +791,6 @@ def segment_targets(text: str, cwd: str) -> list[str]:
     return write_targets(text, cwd)
 
 
-def shell_strings(segment: str, shown: str) -> list[str]:
-    """The command strings this simple command hands to another shell."""
-    shell = shellread.SHELL_CODE.match(shown, shellread.AT_COMMAND.match(shown).end())
-    return shellread.quoted_words(segment[shell.end():]) if shell else []
-
-
 def code_bodies(command: str, cwd: str) -> list[tuple[str, str]]:
     """(code, folder it runs in) for every piece of interpreter code on the line, inline or fed by a heredoc, however a shell wraps it."""
     line, fed = shellread.without_heredocs(command)
@@ -795,6 +808,19 @@ def writes_protected(code: str, cwd: str) -> bool:
     return bool(writes and (PROTECTED_NAME.search(code) or claude_settings))
 
 
+def is_record(path: str) -> bool:
+    root = os.environ.get("SDLC_FLEET_ROOT")
+    if not root:
+        return False
+    home = os.path.realpath(os.path.join(root, "orchestrator"))
+    return os.path.realpath(path).casefold() in {os.path.join(home, name).casefold() for name in RECORDS}  # the macOS disk ignores case
+
+
+def writes_record(code: str, cwd: str) -> bool:
+    named = any(name in code.casefold() for name in RECORDS) and "orchestrator" in (code + cwd).casefold()
+    return named and bool(shellread.WRITE_SIGN.search(code) or shellread.moves_file(code))
+
+
 def grants_trust(command: str, cwd: str) -> bool:
     """Trust is the owner's to give: the line runs `fleet.py trust --run` or the trust module, directly or through a shell or code."""
     if any(TRUST_CODE.search(code) for code, _ in code_bodies(command, cwd)):
@@ -807,18 +833,6 @@ def grants_trust(command: str, cwd: str) -> bool:
         if RUNS_FLEET.match(segment, at) and TRUST_RUN.search(segment[at:]):
             return True
     return any(grants_trust(inner, cwd) for inner in nested)
-
-
-def overrides_fleet(command: str) -> bool:
-    """The line sets or unsets an SDLC_* variable as a command, itself or in code it hands to a shell; text that only mentions one does not."""
-    line, _ = shellread.without_heredocs(command)
-    if OVERRIDES.search(shellread.mask(line)):
-        return True
-    nested = list(shellread.substitutions(line))
-    for segment, shown in shellread.segments(line):
-        code = shellread.SHELL_CODE.match(shown, shellread.AT_COMMAND.match(shown).end())
-        nested += shellread.quoted_words(segment[code.end():]) if code else []
-    return any(overrides_fleet(inner) for inner in nested)
 
 
 def recorded_name(meta: Path) -> str | None:
@@ -857,12 +871,14 @@ def message_decision(tool_input: dict, event: dict) -> None:
 
 def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
     command = tool_input.get("command", "")
-    if overrides_fleet(command):
-        return decide("deny", "sdlc fleet: command sets or unsets an SDLC_* variable; run it without the prefix")
+    if why := fleetenv.refusal(command, [code for code, _ in code_bodies(command, cwd)]):
+        return decide("deny", why)
     if grants_trust(command, cwd):
         return decide("deny", "sdlc fleet: only the owner trusts folders; ask them to run fleet.py trust --run from their own shell")
     if any(writes_protected(code, folder) for code, folder in code_bodies(command, cwd)):
         return decide("deny", f"sdlc fleet: code writes a protected file (.claude settings, .claude.json or .git/); {PROTECTED_ROUTE}")
+    if any(writes_record(code, folder) for code, folder in code_bodies(command, cwd)):
+        return decide("deny", RECORDS_ROUTE)
     told = shellread.with_assigned(command)
     if takes_shared_stash(told, cwd):
         return decide("deny", "sdlc fleet: this repository is shared by several worktrees, and so is its stash: another agent's work could be "
@@ -878,6 +894,8 @@ def bash_decision(tool_input: dict, allowed: list[str], cwd: str) -> None:
         return decide(*refused)
     written = (write_targets(told, cwd) if only is None else only) + ([cwd] if not inside(cwd, allowed, system_ok=True) and line_writes(told) else [])
     targets = [t for t in written if "$" in t or real_place(t)]
+    if any(is_record(t) for t in targets if "$" not in t):
+        return decide("deny", RECORDS_ROUTE)
     protected = next((t for t in targets if "$" not in t and PROTECTED.search(os.path.realpath(t))), None)
     if protected:
         return decide("deny", f"sdlc fleet: command writes a protected file (.claude/settings*.json or .git/): {protected}")
@@ -903,6 +921,9 @@ def shell_process_gate(targets: list[str]) -> None:
 
 def edit_decision(tool_input: dict, allowed: list[str], workspace: str) -> int:
     target = tool_input.get("file_path") or tool_input.get("notebook_path")
+    if target and is_record(target):
+        print(f"{RECORDS_ROUTE}: {target}", file=sys.stderr)
+        return 2
     if target and (not inside(target, allowed) or PROTECTED.search(os.path.realpath(target))):
         print(f"sdlc fleet: write outside workspace {workspace} or to a protected file denied: {target}", file=sys.stderr)
         return 2

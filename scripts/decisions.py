@@ -15,6 +15,7 @@ from collections.abc import Generator
 from pathlib import Path
 
 import bus
+import caller
 from fleet_core import _load, load_fleet, sessions_file
 
 MARKUP = re.compile(r"[`*<>\[\]()|]")
@@ -95,8 +96,13 @@ def locked(root: Path) -> Generator[dict, None, None]:
 
 
 def speaker(root: Path) -> str:
-    """Who is typing: an agent's name, "orchestrator", "session" for one outside the fleet, or "terminal". Any sign of an
-    agent makes it that agent: its environment, the folder it works in, or its recorded session id."""
+    """Who is typing: an agent's name, "orchestrator", "session" for one outside the fleet, or "terminal". The evidence
+    decides; the signs below can only make the owner's own terminal less."""
+    return caller.name_of(root, lambda: carried(root), "session")
+
+
+def carried(root: Path) -> str:
+    """Any sign of an agent makes it that agent: its environment, the folder it works in, or its recorded session id."""
     fleet = load_fleet(root)
     names = [a["name"] for a in fleet["agents"]]
     workspace = os.environ.get("SDLC_AGENT_WORKSPACE")
@@ -294,6 +300,6 @@ def answer(root: Path, args: list[str]) -> int:
 def command(root: Path, verb: str, args: list[str]) -> int:
     try:
         return (ask if verb == "ask" else answer)(root, args)
-    except Damaged as damaged:
-        print(f"nothing changed: {damaged}", file=sys.stderr)
+    except (Damaged, caller.Refused) as why:
+        print(f"nothing changed: {why}", file=sys.stderr)
         return 2

@@ -108,7 +108,8 @@ class Dispatch(unittest.TestCase):
         (root / "me").mkdir(parents=True)
         env = {"SDLC_FLEET_ROOT": str(root), "SDLC_AGENT_WORKSPACE": str(root / "me"), "SDLC_AGENT_NAME": "me"}
         sender = {**env, "SDLC_AGENT_NAME": "orchestrator", "SDLC_AGENT_WORKSPACE": str(root / "orchestrator")}
-        self.run_script(["bus.py", "send", "me", "hello there"], "", sender)
+        owner = str(Path(__file__).with_name("asowner.py"))  # no session stands behind this send
+        self.run_script([owner, "bus.py", "send", "me", "hello there"], "", sender)
         out = self.dispatch("UserPromptSubmit", {"prompt": "go", "session_id": "s"}, env)
         self.assertIn("hello there", out.stdout)
 
