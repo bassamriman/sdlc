@@ -11,9 +11,11 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import allow
+import commitscope
 import gates
 import isolate
 import notify
@@ -35,7 +37,7 @@ PROSE = re.compile(r"""((?:--title|--body|-t|-b)(?:\s+|=))(?:'[^']*'|"(?:[^"\\$`
 MOVES_HEAD = re.compile(GIT + r"(commit|merge|rebase|reset|cherry-pick|am|pull|checkout|switch|revert)(?![\w-])|(^|[;&|(\n]\s*)cd\s")
 FORCE = re.compile(r"(^|\s)(--force|-[a-zA-Z]*f[a-zA-Z]*|\+\S+)(\s|$)")
 LEASE = re.compile(r"(^|\s)--force-(?:with-lease(=\S*)?|if-includes)(?=\s|$)")  # no force by themselves
-FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|migrate|deps|trust)\b(?P<rest>[^|&;]*)""")
+FLEET = re.compile(AT_COMMAND + r"""(?:\S*python[\d.]*(?:\s+-\S+)*\s+)?["']?\S*?fleet\.py["']?\s+(?P<verb>launch|relaunch|reset|rename|orchestrate|up|wake|fanout|retire|prune|cleanup|deps|trust)\b(?P<rest>[^|&;]*)""")
 RELEVANT = re.compile(r"\b(git|gh|fleet\.py)\b|sdlc\.check\.json|stack\.json")
 
 
@@ -65,8 +67,7 @@ def gate_open(cwd: str | None) -> bool:
 
 def merges_definition(command: str, cwd: str | None) -> bool:
     """A fleet session is merging from a branch that changes the tracked check definition: that PR is a human's to merge."""
-    pr = PR_ACTION.search(command)
-    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME"):
+    if not any(pr.group("verb") == "merge" for _, pr in pr_actions(command)) or not os.environ.get("SDLC_AGENT_NAME"):
         return False
     tip = st.base_tip(st.load(cwd), cwd)
     return bool(tip and st.git(st.root(cwd), "diff", "--name-only", f"{tip}...HEAD", "--", st.DEFINITION).strip())
@@ -126,15 +127,38 @@ def bypass(how: str) -> str:
     return "" if any(os.environ.get(name) for name in FLEET_SESSION) else how
 
 
+def tree_problems(command: str, cwd: str | None) -> list[str]:
+    """Each commit of the line is judged by the repository it goes to: green there, and of everything that was checked."""
+    found, ends = [], time.monotonic() + commitscope.REPLAY_S  # one limit for every commit of the line
+    for folder, commit in commitscope.judged(command, cwd):
+        part = STALE_TREE if not gate_open(str(folder)) else None if commit.dry else commitscope.partial(folder, commit, ends)
+        found += [part] if part and part not in found else []
+    return found
+
+
+def commits(command: str) -> bool:
+    return commitscope.runs_commit(command, COMMIT)
+
+
+def every_line(command: str) -> list[str]:
+    """The line itself, then what it gives something else to run."""
+    return [command, *commitscope.handed(command)]
+
+
+def pr_actions(command: str) -> list[tuple[str, re.Match]]:
+    """(line, its first PR action) for each of them that has one."""
+    return [(line, found) for line in every_line(command) if (found := PR_ACTION.search(line))]
+
+
 def commit_problems(command: str, cwd: str | None) -> list[str]:
     """Every reason to refuse this commit, in the order in which to fix them: the check runs over what the others add."""
-    if not COMMIT.search(command) or gates.current()["commit"] == "off":
+    if not commits(command) or gates.current()["commit"] == "off":
         return []
     missing = record_missing(command, cwd)
     found = [f"sdlc: commit lacks {', '.join(missing)}.\n{RECORD_TEMPLATE}"] if missing else []
     found += [NO_DIAGRAM] if diagram_missing(cwd) else []
     try:
-        found += [] if gate_open(cwd) else [STALE_TREE]
+        found += tree_problems(command, cwd)
     except Exception as exc:  # fail closed: an unreadable repo must not let a commit through
         found.append(f"sdlc: commit gate could not run ({exc}); fix the repo{bypass(' or set SDLC_GATE=off')}")
     return found
@@ -493,12 +517,13 @@ def unreviewed(cwd: str | None) -> str | None:
 
 def review_refusal(command: str, cwd: str | None) -> str | None:
     """With gates.review=require: a PR is opened only for the HEAD the last /sdlc:review recorded (written only by reviewrec.py on SubagentStop)."""
-    pr = PR_ACTION.search(command)
-    if not pr or pr.group("verb") == "merge" or gates.current()["review"] != "require":
+    opening = next(((line, pr) for line, pr in pr_actions(command) if pr.group("verb") != "merge"), None)
+    if not opening or gates.current()["review"] != "require":
         return None
-    if other_head(command[pr.end():], cwd):
+    line, pr = opening
+    if other_head(line[pr.end():], cwd):
         return "gh is given another branch in --head (or arguments that cannot be read): open the PR from the reviewed branch, checked out"
-    moved = moving_command(command, cwd)
+    moved = moving_command(command, cwd) or moving_command(line, cwd)
     if moved is not None:
         return f"`{moved}` can move HEAD or leave the repository on the same line: run gh pr create on its own, from the reviewed branch"
     return unreviewed(cwd)
@@ -507,8 +532,8 @@ def review_refusal(command: str, cwd: str | None) -> str | None:
 def behind_base(command: str, cwd: str | None) -> bool:
     """A fleet agent's gh pr merge needs a branch that contains the base tip and a check run against that tip (rebase, then /sdlc:check).
     An unknown base is not reported, so a repo without a recorded base is never blocked."""
-    pr = PR_ACTION.search(command)
-    if not pr or pr.group("verb") != "merge" or not os.environ.get("SDLC_AGENT_NAME") or os.environ["SDLC_AGENT_NAME"] == "orchestrator":
+    merging = any(pr.group("verb") == "merge" for _, pr in pr_actions(command))
+    if not merging or not os.environ.get("SDLC_AGENT_NAME") or os.environ["SDLC_AGENT_NAME"] == "orchestrator":
         return False
     state = st.load(cwd)
     tip = st.base_tip(state, cwd)
@@ -528,8 +553,6 @@ def fleet_gate(command: str) -> str | None:
         return "trust"  # the owner's own yes: asked for whatever the gates say
     if verb == "retire":
         return "clone_delete" if "--delete-clone" in rest else "retire"
-    if verb == "migrate":
-        return "clone_delete"
     return {"prune": "cleanup", "cleanup": "cleanup", "wake": "wake", "fanout": "wake"}.get(verb, "launch")
 
 
@@ -580,13 +603,14 @@ def forced(command: str) -> bool:
 def confirmations(command: str, mode: str | None, cwd: str) -> None:
     """Human gates, from fleet.json or SDLC_GATES; the bare force-push denial never relaxes."""
     gate, acting = gates.current(), fleet_gate(command)
-    if forced(command) and not (acting and gate[acting] == "ask"):
+    lines = every_line(command)
+    if any(map(forced, lines)) and not (acting and gate[acting] == "ask"):
         return decide("deny", allow.lease_problem("--force") or "sdlc: bare force-push denied; use --force-with-lease")
-    leased = next(filter(None, map(allow.lease_problem, pushes(command))), None)
+    leased = next(filter(None, map(allow.lease_problem, (rest for line in lines for rest in pushes(line)))), None)
     problem = leased or targets.problem(command, cwd)
     if problem:
         return decide("deny", problem)
-    asked = gate_asked(command, gate)
+    asked = next(filter(None, (gate_asked(line, gate) for line in lines)), None)
     if asked:
         return ask(asked[0], asked[1], mode, command)
     cleared = allow.actions(command, cwd) if gates.live() else None

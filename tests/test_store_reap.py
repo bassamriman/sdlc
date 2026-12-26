@@ -119,10 +119,8 @@ class Sweep(Hermetic):
 
 
 class Guard(unittest.TestCase):
-    def test_migrate_and_cleanup_commands_meet_their_gates(self) -> None:
-        self.assertEqual(guard.fleet_gate("python3 /p/fleet.py migrate --run"), "clone_delete")
+    def test_cleanup_commands_meet_their_gates(self) -> None:
         self.assertEqual(guard.fleet_gate("python3 /p/fleet.py cleanup --run"), "cleanup")
-        self.assertIsNone(guard.fleet_gate("python3 /p/fleet.py migrate"))
         self.assertIsNone(guard.fleet_gate("python3 /p/fleet.py sweep"))
 
 

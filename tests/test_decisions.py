@@ -16,7 +16,10 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_0hermetic  # noqa: F401  (first: nothing here looks at the real processes and sessions)
+
+# isort: split
 import bus
 import decisions
 import fleet

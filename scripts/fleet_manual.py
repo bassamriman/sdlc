@@ -14,6 +14,9 @@ from fleet_state import is_cleaned
 FORCE = "--force-restart"
 
 
+# what bus.py and notify.py send with --once
+OWN_WORDS = ("Fleet: new message for you; act on it. Save only if your status changed.", "Fleet: an agent reported; run fleet.py orchestrate --run.")
+
 LIVE = ("idle", "busy", "stuck", "waiting")
 
 
@@ -62,6 +65,8 @@ def wake(root: Path, args: list[str]) -> int:
         print(bus.cleaned_advice(args[0]))
         return 2
     said = " ".join(a for a in args[1:] if a not in ("--run", "--once", FORCE))
+    if once and said not in OWN_WORDS:
+        said = ""  # anyone may deliver, so a delivery says nothing of the sender's own
     text = said or "Fleet: new messages, act on them and continue your brief."
     force = FORCE in args
     if force and (refused := force_refusal(root, args[0])):
