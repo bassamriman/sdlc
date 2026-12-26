@@ -545,6 +545,10 @@ class Spellings(unittest.TestCase):
         self.check(None, "python3 /p/fleet.py plugin\nls *.py", 'python3 /p/fleet.py plugin\necho "$HOME"')
         self.check("plugin_update", "python3 /p/fleet.py plugin\npython3 /p/fleet.py plugin --update --run&>/tmp/l")
 
+    def test_a_wrapped_update_with_a_joined_redirect_is_asked(self) -> None:
+        self.check("plugin_update", "python3 /p/fleet.py plugin --update \\\n --run&>/tmp/l",
+                   "python3 /p/fleet.py plugin\\\n --update --run&>/tmp/l", "python3 /p/fleet.py \\\n plugin --update --run&>/tmp/l")
+
     def test_the_first_filter_loses_nothing_to_the_cleaned_copy(self) -> None:
         self.assertTrue(guard.concerns("# note \\\ngit push --force origin x"))  # cleaned alone reads "notegit"
         self.assertTrue(guard.concerns('python3 /p/fle""et.py up --run'))

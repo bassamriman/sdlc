@@ -582,7 +582,8 @@ def fleet_calls(line: str) -> list[list[str]]:
             if found is not None:
                 calls.append(words[found + 1:])
     # a floor: what the line shows as it stands is judged whatever the words say
-    for written in filter(None, (AS_WRITTEN.search(line), *PLUGIN_AS_WRITTEN.finditer(line))):
+    joined = line.replace("\\\n", " ")  # a wrapped update is read joined as well; the line as written stays a reading
+    for written in filter(None, (AS_WRITTEN.search(line), *PLUGIN_AS_WRITTEN.finditer(line), *PLUGIN_AS_WRITTEN.finditer(joined))):
         calls.append([written.group("verb"), *written.group("rest").split()])
     return calls
 

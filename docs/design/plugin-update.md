@@ -119,3 +119,4 @@ never removes a gate.
 | A hook that leaves a process holding its output stalls the update | fixed: the collection is bounded (`plugin_update.drain`); verified by test |
 | The watcher restarting on a new commit before the check after the move ends | fixed: `fleet_watch.reload_if_updated` asks `plugin_update.under_way`; verified by test |
 | A call to one verb using up the match another verb needs | fixed: `plugin` has its own pattern and main's is unchanged (`guard.fleet_calls`); verified by test |
+| A wrapped update command read only as written | fixed: `plugin` is searched joined as well (`guard.fleet_calls`); verified by test |
