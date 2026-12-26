@@ -3,6 +3,8 @@
 The owner sees what a fleet holds on the disk, including what its sessions keep in Claude Code's folder, and a fleet that
 stops for lack of space says where the space went. Nothing new is deleted.
 
+Repairs: 22, 25
+
 ## du
 
 Per agent (and the orchestrator, and standing agents): the workspace, the job folders and the session records, in
@@ -13,8 +15,19 @@ A job folder is an agent's when its own state record carries the fleet's session
 when its id is in the session listing or the saved sessions file. A record is an agent's when its id is one of those, or
 it sits in the records folder of the agent's own workspace (which finds sessions whose job record is already gone).
 
-The walk has one time limit. The fleet's own sessions are read first and everyone else's last; every sum that holds a part
-cut short says "at least". A folder that vanishes while it is read is left out.
+The walk has one time limit: 60 seconds for `du`, which a person asks for and which says so on stderr, and 3 seconds inside
+a refusal and a warning. What is quick is read first, records then workspaces and shared, in at most half of the time; the
+job folders follow in turns, each an equal share of what is left, the unfinished going round again, so a big one cannot
+starve the rest. A sum cut short says "at least", one of which nothing was read says "not measured", and a row with such a
+part is listed first, since it may be the largest. In the text, rows under 1% of the total are one line; `--json` keeps
+all. A folder that vanishes while it is read is left out.
+
+```mermaid
+flowchart LR
+  R[records] --> W[workspaces and shared] --> J[job folders, in turns] --> O{time up?}
+  O -- no, unfinished ones --> J
+  O -- yes --> P[say at least, or not measured]
+```
 
 ## Refusal and warning
 
@@ -28,7 +41,8 @@ The telemetry disk row cannot drive this: telemetry is off by default. The watch
 every tick, so the look happens there, at most every 15 minutes, under 3 seconds for the whole pass, and only at the job
 folder of the present session of each agent that is not done, retired or paused. Over 2 GB the agent gets one quiet
 message (it wakes nobody) and is told again only after a complete walk showed it below. A walk cut short that already
-counted 2 GB is enough to tell; the next pass starts with the first agent this one did not finish. The agent decides what
+counted 2 GB is enough to tell. The leading agent gets half the pass, then all take turns; while one is unfinished the next
+pass is led by the next agent, so that a large folder gets a long read in its turn. The agent decides what
 to delete.
 
 ## A finished agent's folder

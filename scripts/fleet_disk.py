@@ -24,7 +24,8 @@ from fleet_state import agent_saved
 GB = 1024 ** 3
 FREE_GB = 20
 WARN_FACTOR = 1.5  # the owner hears about it while there is still room to act
-DU_SECONDS = 15  # past this a sum is said to be "at least"
+DU_SECONDS = 60  # du is asked for by a person; past this a sum is said to be "at least", or "not measured"
+LOG_SECONDS = 15  # the telemetry rows, which the watcher waits for
 NAMED_SECONDS = 3  # naming the largest, inside a refusal or a warning
 PASS_SECONDS = 3  # one look at the job folders: the watcher must not be late
 LOOK_EVERY = 15 * 60
@@ -38,7 +39,9 @@ class Size(NamedTuple):
     complete: bool = True
 
     def text(self) -> str:
-        return human(self.bytes) if self.complete else f"at least {human(self.bytes)}"
+        if self.complete:
+            return human(self.bytes)
+        return f"at least {human(self.bytes)}" if self.bytes else "not measured"
 
 
 def summed(sizes) -> Size:
@@ -46,47 +49,79 @@ def summed(sizes) -> Size:
     return Size(sum(s.bytes for s in sizes), all(s.complete for s in sizes))
 
 
-def walk(path: Path, seen: set, skip: set | frozenset = frozenset(), deadline: float | None = None) -> tuple[int, bool]:
-    """(bytes the tree or file occupies, whether all of it was read before the deadline). Each hard-linked file counts
-    once; folders in skip are not walked; what vanishes or cannot be read while walking is left out."""
-    total, stack = 0, [str(path)]
+class Walk:
+    """One tree, read in as many turns as it takes. Each hard-linked file counts once over all walks sharing `seen`;
+    folders in skip are not walked; what vanishes or cannot be read while walking is left out."""
 
-    def late() -> bool:
-        return deadline is not None and clock() >= deadline
+    def __init__(self, path: Path, seen: set, skip: set | frozenset = frozenset()) -> None:
+        self.seen, self.skip = seen, skip
+        self.folders, self.entries, self.bytes = [str(path)], [], 0
 
-    def count(info) -> int:
-        if (info.st_dev, info.st_ino) in seen:
-            return 0
-        seen.add((info.st_dev, info.st_ino))
-        return info.st_blocks * 512
+    @property
+    def done(self) -> bool:
+        return not self.folders and not self.entries
 
-    while stack:
-        if late():
-            return total, False
-        folder = stack.pop()
+    def size(self) -> Size:
+        return Size(self.bytes, self.done)
+
+    def count(self, info) -> None:
+        if (info.st_dev, info.st_ino) not in self.seen:
+            self.seen.add((info.st_dev, info.st_ino))
+            self.bytes += info.st_blocks * 512
+
+    def open(self) -> None:
+        folder = self.folders.pop()
         try:
             with os.scandir(folder) as entries:
-                for index, entry in enumerate(entries):
-                    if index % 512 == 511 and late():
-                        return total, False
-                    if entry.path in skip:
-                        continue
-                    try:
-                        info = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if stat.S_ISDIR(info.st_mode):
-                        stack.append(entry.path)
-                    else:
-                        total += count(info)
+                self.entries = list(entries)
         except NotADirectoryError:
             try:
-                total += count(os.lstat(folder))
+                self.count(os.lstat(folder))
             except OSError:
-                continue
+                return
         except OSError:
-            continue
-    return total, True
+            return
+
+    def take(self, entry) -> None:
+        if entry.path in self.skip:
+            return
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            return
+        if stat.S_ISDIR(info.st_mode):
+            self.folders.append(entry.path)
+        else:
+            self.count(info)
+
+    def run(self, until: float | None) -> None:
+        """Read on until the tree is done or the time is up."""
+        taken = 0
+        while not self.done:
+            if until is not None and (self.entries == [] or taken % 512 == 511) and clock() >= until:
+                return
+            if self.entries:
+                self.take(self.entries.pop())
+                taken += 1
+            else:
+                self.open()
+
+
+def turns(walks: list[Walk], deadline: float) -> None:
+    """Every walk gets an equal share of what is left; the unfinished go round again, so a big one cannot starve the rest."""
+    left = [w for w in walks if not w.done]
+    while left and clock() < deadline:
+        share = (deadline - clock()) / len(left)
+        for one in left:
+            one.run(min(clock() + share, deadline))
+        left = [w for w in left if not w.done]
+
+
+def walk(path: Path, seen: set, skip: set | frozenset = frozenset(), deadline: float | None = None) -> tuple[int, bool]:
+    """(bytes the tree or file occupies, whether all of it was read before the deadline)."""
+    found = Walk(path, seen, skip)
+    found.run(deadline)
+    return found.bytes, found.done
 
 
 def allocated(path: Path, seen: set, skip: set | frozenset = frozenset()) -> int:
@@ -195,15 +230,19 @@ def fleet_folders(root: Path, deadline: float | None) -> tuple[dict, dict, dict]
 
 
 def used(root: Path, listing: list[dict], seconds: float) -> Used:
-    """One walk under one time limit; the fleet's own sessions first, everyone else's last, and of those the records, which
-    are few files, before the job folders, which can take all the time there is."""
-    deadline, seen = clock() + seconds, set()
+    """One time limit: what is quick first (records, then workspaces and shared), in at most half of it, then the job
+    folders, which can take all the time there is, in turns."""
+    start, seen = clock(), set()
+    quick, deadline = start + seconds / 2, start + seconds
     found = sessions(root, listing)
-    jobs = {n: measure(paths, seen, deadline) for n, paths in found.jobs.items()}
-    records = {n: measure(paths, seen, deadline) for n, paths in found.records.items()}
-    shared, workspaces, copies = fleet_folders(root, deadline)
-    other_records = measure(found.other_records, seen, deadline)
-    return Used(jobs, records, shared, workspaces, copies, measure(found.other_jobs, seen, deadline), other_records)
+    records = {n: measure(paths, seen, quick) for n, paths in found.records.items()}
+    other_records = measure(found.other_records, seen, quick)
+    shared, workspaces, copies = fleet_folders(root, quick)
+    mine = {n: [Walk(p, seen) for p in paths] for n, paths in found.jobs.items()}
+    others = [Walk(p, seen) for p in found.other_jobs]
+    turns([*(w for walks in mine.values() for w in walks), *others], deadline)
+    jobs = {n: summed(w.size() for w in walks) for n, walks in mine.items()}
+    return Used(jobs, records, shared, workspaces, copies, summed(w.size() for w in others), other_records)
 
 
 def usage(root: Path) -> tuple[dict, dict, dict, int]:
@@ -226,7 +265,7 @@ def du(root: Path) -> dict:
     counted = summed([shared, *all_used.workspaces.values()])
     free = free_bytes(root)
     report = {name: row_json(total, parts, all_used.copies.get(name, 0)) for name, (total, parts) in
-              sorted(rows.items(), key=lambda item: -item[1][0].bytes)}
+              sorted(rows.items(), key=lambda item: order(item[1][0], item[1][1]))}
     other = summed([all_used.other_jobs, all_used.other_records])
     reclaimable = {"unused_deps": measure(unused_keys(root), set(), clock() + NAMED_SECONDS).bytes,
                    "caches": all_used.shared["cache"].bytes}
@@ -244,11 +283,22 @@ def row_json(total: Size, parts: list, copies: int) -> dict:
             "record_bytes": rec.bytes, "all_bytes": total.bytes, "at_least": not total.complete}
 
 
+def order(total: Size, parts: list) -> tuple[bool, int]:
+    """Largest first; before them whoever has a part never read, who may be larger than any."""
+    return all(p.complete or p.bytes for p in parts), -total.bytes
+
+
 def lines(fleet: dict, rows: dict, shared: Size, total: Size, all_used: Used, free: int | None, reclaimable: dict) -> list[str]:
-    """`du` as text, largest first."""
-    named = [(total_.bytes, f"{name:<14}{total_.text()} = job folder {job.text()}, session record {rec.text()}"
-              + (f", workspace {work.text()}" if name in all_used.workspaces else "")) for name, (total_, (job, rec, work)) in rows.items()]
-    named.append((shared.bytes, f"{'shared':<14}{shared.text()} (repos, installs, caches)"))
+    """`du` as text, largest first; the rows under 1% of the total are one line."""
+    width = max(map(len, [*rows, "shared"])) + 2
+    named = [(order(sum_, [job, rec, work]), sum_, f"{name:<{width}}{sum_.text()} = job folder {job.text()}, session record {rec.text()}"
+              + (f", workspace {work.text()}" if name in all_used.workspaces else "")) for name, (sum_, (job, rec, work)) in rows.items()]
+    named.append((order(shared, [shared]), shared, f"{'shared':<{width}}{shared.text()} (repos, installs, caches)"))
+    small = [size for key, size, _ in named if key[0] and size.complete and size.bytes * 100 < total.bytes]
+    shown_rows = [text for key, size, text in sorted(named, key=lambda item: item[0])
+                  if not (key[0] and size.complete and size.bytes * 100 < total.bytes)]
+    if small:
+        shown_rows.append(f"and {len(small)} more: {summed(small).text()}")
     other = summed([all_used.other_jobs, all_used.other_records])
     room = human(free) if free is not None else "unknown space"
     head = f"fleet {fleet.get('name')}: {total.text()} in workspaces, job folders, session records and shared; {room} free"
@@ -256,7 +306,7 @@ def lines(fleet: dict, rows: dict, shared: Size, total: Size, all_used: Used, fr
               "not this fleet's, not in its total)")
     shown = ("job folders and session records are only shown, nothing here deletes them; fleet.py cleanup frees unused installs "
              f"({human(reclaimable['unused_deps'])}) and caches ({human(reclaimable['caches'])})")
-    return [head, *(text for _, text in sorted(named, key=lambda item: -item[0])), others, shown]
+    return [head, *shown_rows, others, shown]
 
 
 def who(name: str) -> str:
@@ -352,7 +402,8 @@ def told_once(root: Path, name: str, size: Size, told: set) -> None:
 
 def tell_heavy(root: Path) -> None:
     """Now and then, tell each agent still at work whose job folder is too large; once until it fell below and rose again.
-    One time limit for the whole pass, and the next pass starts with the first agent this one did not finish."""
+    One time limit for the whole pass: the leading agent gets half, then all take turns. While one is unfinished, the
+    next pass is led by the next agent."""
     path = root / bus.ORCHESTRATOR / "jobs.told.json"
     state = _load(path, {})
     if 0 <= now() - state.get("at", 0) < LOOK_EVERY:
@@ -362,21 +413,17 @@ def tell_heavy(root: Path) -> None:
              and not agent_saved(root, a).startswith("done")]
     start = names.index(state["next"]) if state.get("next") in names else 0
     names = names[start:] + names[:start]
-    found, told, unfinished = sessions(root, []), set(state.get("told", [])), None
+    found, told = sessions(root, []), set(state.get("told", []))
+    folders = {n: current_folder(root, n, found.jobs.get(n, [])) for n in names}
+    walks = {n: Walk(folder, set()) for n, folder in folders.items() if folder is not None}
     deadline = clock() + PASS_SECONDS
-    for index, name in enumerate(names):
-        if clock() >= deadline:
-            unfinished = name
-            break
-        folder = current_folder(root, name, found.jobs.get(name, []))
-        if folder is None:
-            continue
-        size = Size(*walk(folder, set(), deadline=deadline))
-        told_once(root, name, size, told)
-        if not size.complete:  # one that had the whole pass to itself does not start the next one too
-            unfinished = name if index else (names[1:] or [None])[0]
-            break
-    _store(path, {"at": now(), "told": sorted(told), "next": unfinished})
+    for lead in list(walks.values())[:1]:
+        lead.run(clock() + PASS_SECONDS / 2)
+    turns(list(walks.values()), deadline)
+    for name, one in walks.items():
+        told_once(root, name, one.size(), told)
+    unfinished = any(not one.done for one in walks.values())
+    _store(path, {"at": now(), "told": sorted(told), "next": (names[1:] or [None])[0] if unfinished else None})
 
 
 def warning(root: Path) -> str | None:
@@ -402,7 +449,7 @@ def log_usage(root: Path) -> None:
     if not record.enabled():
         return
     fleet = fleet_of(root)
-    for name, size in fleet_folders(root, clock() + DU_SECONDS)[1].items():
+    for name, size in fleet_folders(root, clock() + LOG_SECONDS)[1].items():
         if size.complete:
             record.append({"kind": "disk", "epic": fleet.get("name"), "agent": name, "bytes": size.bytes})
 

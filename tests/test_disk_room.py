@@ -103,10 +103,10 @@ class Show(Claude):
         root = make_fleet()
         self.job(1, "sdlc/epic/orchestrator", 20 * MB, str(root))
         self.job(2, "sdlc/epic/b", 30 * MB)
+        self.job(3, "sdlc/epic/a", 10 * MB)
         report = fleet_disk.du(root)
-        rows = [row.split()[0] for row in report["report"][1:] if not row.startswith(("other", "job folders"))]
-        self.assertEqual(rows[:2], ["b", "orchestrator"])
-        self.assertEqual(sorted(rows[2:]), ["a", "shared"])
+        rows = [row.split()[0] for row in report["report"][1:] if not row.startswith(("other", "job folders", "and "))]
+        self.assertEqual(rows, ["b", "orchestrator", "a"])
 
     def test_sessions_of_no_agent_are_one_line_with_no_name(self) -> None:
         root = make_fleet()
@@ -136,31 +136,75 @@ class Show(Claude):
         with unittest.mock.patch.object(fleet_disk.os, "scandir", gone):
             self.assertLess(fleet_disk.du(root)["agents"]["a"]["job_bytes"], MB)
 
-    def test_a_walk_past_its_time_limit_says_at_least_on_every_sum_holding_it(self) -> None:
+    def test_what_was_never_read_says_not_measured_and_is_not_sorted_as_small(self) -> None:
         root = make_fleet()
         self.job(1, "sdlc/epic/a", MB)
         self.job(2, "not ours", MB)
         with unittest.mock.patch.object(fleet_disk, "DU_SECONDS", -1):
             report = fleet_disk.du(root)
-        self.assertIn("at least", report["report"][0])
+        self.assertNotIn("at least 0 B", "\n".join(report["report"]))
         for start in ("a ", "b ", "shared", "other sessions"):
-            self.assertIn("at least", line(report, start))
+            self.assertIn("not measured", line(report, start))
         self.assertTrue(report["agents"]["a"]["at_least"])
 
-    def test_others_records_are_read_before_their_job_folders_which_can_take_the_whole_time(self) -> None:
+    def slow_job_folders(self, root: Path, seconds: float) -> dict:
+        """du on a clock that moves one second for each folder opened under the job folders."""
+        spent, real = [0.0], os.scandir
+
+        def opened(path):
+            if str(path).startswith(str(self.home / "jobs") + os.sep):
+                spent[0] += 1
+            return real(path)
+
+        with unittest.mock.patch.object(fleet_disk.os, "scandir", opened), \
+                unittest.mock.patch.object(fleet_disk, "clock", lambda: spent[0]), \
+                unittest.mock.patch.object(fleet_disk, "DU_SECONDS", seconds):
+            return fleet_disk.du(root)
+
+    def test_a_big_job_folder_cannot_starve_the_others(self) -> None:
         root = make_fleet()
-        folder = self.job(4, "not ours", MB)
+        big = self.job(1, "sdlc/epic/a", 1)
+        for d in range(400):
+            fill(big / "tmp" / str(d) / "f", 1)
+        self.job(2, "sdlc/epic/b", 6 * MB)
+        report = self.slow_job_folders(root, 100)
+        self.assertTrue(report["agents"]["a"]["at_least"])
+        self.assertFalse(report["agents"]["b"]["at_least"])
+        self.assertGreaterEqual(report["agents"]["b"]["job_bytes"], 6 * MB)
+
+    def test_long_names_keep_their_distance_from_the_number(self) -> None:
+        root = make_fleet(names=("models-projectiles", "b"))
+        report = fleet_disk.du(root)
+        self.assertRegex(line(report, "models-projectiles"), r"^models-projectiles +\d")
+
+    def test_rows_under_one_percent_are_one_line_and_json_keeps_them(self) -> None:
+        root = make_fleet(names=("a", "b", "c"))
+        self.job(1, "sdlc/epic/a", 60 * MB)
+        report = fleet_disk.du(root)
+        self.assertIn("and 3 more: ", "\n".join(report["report"]))  # b, c and shared
+        self.assertFalse([r for r in report["report"] if r.startswith(("b ", "c ", "shared"))])
+        self.assertEqual(sorted(report["agents"]), ["a", "b", "c"])
+
+    def test_records_then_workspaces_and_shared_then_job_folders(self) -> None:
+        root = make_fleet()
+        self.job(1, "sdlc/epic/a", MB)
+        self.job(4, "not ours", MB)
         self.record(5, MB, "their-project")
-        real, order = fleet_disk.walk, []
+        real, order = os.scandir, []
 
-        def noted(path, seen, skip=frozenset(), deadline=None):
+        def opened(path):
             order.append(str(path))
-            return real(path, seen, deadline=deadline)
+            return real(path)
 
-        with unittest.mock.patch.object(fleet_disk, "walk", noted):
+        with unittest.mock.patch.object(fleet_disk.os, "scandir", opened):
             fleet_disk.du(root)
-        last_record = max(i for i, p in enumerate(order) if "their-project" in p)
-        self.assertLess(last_record, order.index(str(folder)))
+
+        def last(part: str) -> int:
+            return max(i for i, p in enumerate(order) if part in p)
+
+        first_job = min(i for i, p in enumerate(order) if p.startswith(str(self.home / "jobs") + os.sep) and p.endswith("tmp"))
+        self.assertLess(last(os.sep + "their-project" + os.sep), last(str(root / "a")))
+        self.assertLess(last(str(root / "a")), first_job)
 
     def test_telemetry_off_walks_nothing_for_its_rows(self) -> None:
         root = make_fleet()
@@ -176,7 +220,7 @@ class Show(Claude):
                 os.close(os.open(folder / "tmp" / str(d) / str(f), os.O_CREAT | os.O_WRONLY))
         started = time.monotonic()
         report = fleet_disk.du(root)
-        self.assertLess(time.monotonic() - started, fleet_disk.DU_SECONDS + 2)
+        self.assertLess(time.monotonic() - started, 17)
         self.assertFalse(report["agents"]["a"]["at_least"])
 
     def test_nothing_under_the_real_claude_folder_is_opened(self) -> None:
@@ -274,19 +318,22 @@ class Told(Claude):
         (clone_of(self.root, "a") / ".sdlc" / "context.md").write_text("**Status**: done\n")
         self.assertEqual(self.look(), [])
 
-    def test_a_pass_that_runs_out_of_time_starts_the_next_with_the_agent_it_did_not_reach(self) -> None:
-        self.job(1, "sdlc/epic/a", MB)
+    def test_in_a_short_pass_every_folder_gets_a_turn_and_each_leads_in_its_pass(self) -> None:
+        big = self.job(1, "sdlc/epic/a", 1)
+        for d in range(100):
+            fill(big / "tmp" / str(d) / "f", 1)
         self.job(2, "sdlc/epic/b", 6 * MB)
-        real, spent = fleet_disk.walk, [0.0]
+        spent, real = [0.0], os.scandir
 
-        def slow(path, seen, skip=None, deadline=None):
-            spent[0] += 10  # one folder uses up the whole pass
-            return real(path, seen)[0], False
+        def opened(path):
+            if str(path).startswith(str(self.home / "jobs") + os.sep):
+                spent[0] += 0.1
+            return real(path)
 
-        with unittest.mock.patch.object(fleet_disk, "walk", slow), unittest.mock.patch.object(fleet_disk, "clock", lambda: spent[0]):
-            self.assertEqual(self.look(), [])
-            self.assertEqual([m["to"] for m in self.look(900)], ["b"])
-
+        with unittest.mock.patch.object(fleet_disk.os, "scandir", opened), unittest.mock.patch.object(fleet_disk, "clock", lambda: spent[0]):
+            self.assertEqual([m["to"] for m in self.look()], ["b"])
+        state = json.loads((self.root / "orchestrator" / "jobs.told.json").read_text())
+        self.assertEqual(state["next"], "b")
 
 class Release(Claude):
     """A finished agent gives its folder back."""
@@ -450,6 +497,15 @@ class MigrateIsGone(Claude):
         self.assertEqual(self.printed(root, "retire", "a", "--run")[0], 0)
         self.assertTrue((clone_of(root, "a") / ".git").is_dir())
         self.assertIn("a", fleet.waves(root)["done"])
+
+    def test_du_says_on_stderr_that_it_takes_a_while(self) -> None:
+        root = make_fleet()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), no_sessions(), \
+                unittest.mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(root)}):
+            fleet.main(["du", "--json"])
+        self.assertIn("may take a minute", err.getvalue())
+        json.loads(out.getvalue())
 
     def test_du_prints_text_and_json_when_asked(self) -> None:
         root = make_fleet()

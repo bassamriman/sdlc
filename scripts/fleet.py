@@ -74,6 +74,7 @@ def report(root: Path, cmd: str, args: list[str]) -> dict:
 
 def du_report(root: Path, args: list[str], run: bool) -> dict:
     log_usage(root)
+    print("measuring, this may take a minute", file=sys.stderr, flush=True)
     return du(root)
 
 
