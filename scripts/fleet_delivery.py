@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -13,7 +14,10 @@ import fleet_sessions
 import fleet_wakes
 from fleet_core import _load, _store, load_fleet, repo_dir
 
-UNREAD_RESTART_SECONDS = 900
+UNREAD_RESTART_SECONDS = 120
+
+
+OWNER_RESTART_SECONDS = 900  # the orchestrator's session is where the owner types: a stop throws away what they are writing
 
 
 RESTART_COOLDOWN_SECONDS = 900
@@ -82,16 +86,36 @@ def working(root: Path, name: str, row: dict) -> str | None:
     return None
 
 
+def in_flight(row: dict) -> bool:
+    """The job record lists work of the session's own that is still to come back: stopping it would lose that."""
+    folder = fleet_sessions.job_folder(row)
+    try:
+        flight = _load(folder / "state.json", {}).get("inFlight") if folder else None
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(flight, dict) and bool(flight.get("tasks") or flight.get("queued"))
+
+
+def attached(row: dict) -> bool:
+    """A `claude attach` process names the session; with no process list nobody can tell, so it counts as attached."""
+    listed = probe(["ps", "-A", "-o", "command="])
+    short = re.escape(str(row.get("sessionId") or "")[:8])
+    return not listed or re.search(rf"claude\S*\s+attach\s+{short}", listed) is not None
+
+
 def overdue(root: Path, name: str) -> str | None:
     """Why a live idle session may be restarted, else None: its oldest unread message and its job record are both older than
-    `unread_restart_seconds`. No job record proves nothing, so it restarts nothing."""
+    the limit, and nothing shows work of its own or a person on it. No job record proves nothing, so it restarts nothing."""
     waiting = bus.waking(root, name)
     if not waiting:
         return None
     age = time.time() - dt.datetime.fromisoformat(waiting[0]["ts"]).timestamp()
     row = fleet_sessions.session_row(root, name)
     quiet = fleet_sessions.quiet_seconds(row) if row else None
-    if quiet is None or min(age, quiet) <= load_fleet(root).get("unread_restart_seconds", UNREAD_RESTART_SECONDS):
+    own = OWNER_RESTART_SECONDS if name == bus.ORCHESTRATOR else UNREAD_RESTART_SECONDS
+    if row is None or quiet is None or min(age, quiet) <= load_fleet(root).get("unread_restart_seconds", own):
+        return None
+    if in_flight(row) or working(root, name, row) or attached(row):
         return None
     return f"unread {int(age)}s, idle {int(quiet)}s"
 

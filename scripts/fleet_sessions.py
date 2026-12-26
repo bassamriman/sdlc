@@ -91,12 +91,16 @@ def jobs_dir() -> Path:
     return Path(os.environ.get("SDLC_JOBS_DIR") or Path.home() / ".claude" / "jobs")
 
 
+def job_folder(row: dict) -> Path | None:
+    key = row.get("id") or str(row.get("sessionId") or "")[:8]
+    return jobs_dir() / str(key) if key else None
+
+
 def quiet_seconds(row: dict) -> float | None:
     """Seconds since the session's job record last changed; None when it has no record (then nothing proves it stuck)."""
-    key = row.get("id") or str(row.get("sessionId") or "")[:8]
-    if not key:
+    record = job_folder(row)
+    if record is None:
         return None
-    record = jobs_dir() / str(key)
     try:
         return time.time() - max(f.stat().st_mtime for f in record.iterdir() if f.is_file())
     except (OSError, ValueError):
@@ -238,6 +242,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
         if not command:
             return "no-command"
         if live:
+            if not force and (session_state(root, name) != "idle" or not fleet_delivery.overdue(root, name)):
+                return "live"  # a turn or a check began while the command was built
             if not stop_and_wait(root, name):
                 return "not-stopped"
             fleet_wakes.record(root, name, list(keys), "stopped")

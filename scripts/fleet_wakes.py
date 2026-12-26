@@ -19,7 +19,7 @@ from fleet_single import BUSY, log_for_owner, step, unlisted
 from fleet_state import agent_saved, is_cleaned
 
 
-RING_GRACE = 180
+RING_GRACE = 120
 
 
 KEPT = 200
@@ -156,13 +156,13 @@ def done_reasons(root: Path, name: str) -> list[str]:
 
 
 def _used(entry: dict | None, state: str) -> bool:
-    """sent: the resume ran; a session with no process that still has the reason after the retry time never acted on it. stopped: the one stop is used up, only a process-less session may still be resumed. rung: the sender's
-    session has RING_GRACE to deliver it."""
+    """sent: the resume ran; a session with no process that still has the reason after the retry time never acted on it. stopped: the one stop is used up, only a process-less session may still be resumed. asked: the sender's
+    session was asked to ring and has RING_GRACE to do it, which delivers nothing by itself ("rung" in older ledgers)."""
     if entry is None:
         return False
     if entry["how"] == "stopped":
         return state in ("idle", "stuck")
-    if entry["how"] == "rung":
+    if entry["how"] in ("asked", "rung"):
         return state != "stopped" and time.time() - entry["at"] < RING_GRACE
     wait = min(RETRY_FIRST * 2 ** (entry.get("tries", 1) - 1), RETRY_CAP)
     return state != "stopped" or time.time() - entry["at"] < wait
@@ -176,7 +176,7 @@ def spent(root: Path, name: str, keys: list[str], state: str) -> bool:
 
 def ringing(root: Path, name: str) -> bool:
     """A sender was just asked to deliver to this agent: no wake of any key stops it meanwhile."""
-    return any(e["how"] == "rung" and time.time() - e["at"] < RING_GRACE for e in _load(ledger_file(root, name), {}).values())
+    return any(e["how"] in ("asked", "rung") and time.time() - e["at"] < RING_GRACE for e in _load(ledger_file(root, name), {}).values())
 
 
 def record(root: Path, name: str, keys: list[str], how: str) -> None:
@@ -214,6 +214,6 @@ def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None
         return None
     if key in _load(ledger_file(root, name), {}) or fleet_sessions.session_state(root, name, listing) != "idle":
         return None
-    record(root, name, [key], "rung")
+    record(root, name, [key], "asked")
     return (f'[fleet bus] {name} is idle: deliver now with the SendMessage tool, to="{fleet_sessions.session_name(root, name)}", '
             'message="Fleet: new bus message for you; act on it. Save only if your status changed."')
