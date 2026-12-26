@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import bus
 import datetime as dt
+import events
 import os
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import merges
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
-from fleet_delivery import working
+from fleet_delivery import account_tick, quiet_tick, working
 from fleet_disk import warning
 from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
@@ -129,10 +130,15 @@ def watch_tick(root: Path, last: str | None, owed: bool) -> tuple[str, bool, boo
     now = watch_signature(root)
     if last:
         last, now = same_base(last, now)
-    stall_alarms(root, listed_sessions())
+    listing = listed_sessions()
+    stall_alarms(root, listing)
     if tight := warning(root):
         tell_owner(root, tight)
     last = last or now
+    account_tick(root, listing)
+    if events.paused(root):
+        return last, owed, False  # whatever changed is looked at once a session works again
+    quiet_tick(root, listing)
     unread = bus.unread_count(root, bus.ORCHESTRATOR)
     retry_owed(root)
     changed = now != last and (unread or now.rsplit("|", 1)[0] != last.rsplit("|", 1)[0])  # reading the messages alone wakes nobody

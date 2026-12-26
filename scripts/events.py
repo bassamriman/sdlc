@@ -2,9 +2,13 @@
 (record.identity), and carries no command text, file content or message body."""
 from __future__ import annotations
 
+import contextlib
+import datetime as dt
+import fcntl
 import json
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -49,10 +53,83 @@ def classify_denial(reason: str) -> tuple[str, str]:
     return found, policy.group(1) if policy and found == "verdict" else ""
 
 
+# The documented StopFailure values that say the account, not the turn, is the trouble: every session on it fails alike.
+ACCOUNT = ("rate_limit", "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error", "cloud_credential_error")
+TRY_EVERY = 720  # seconds
+SAME_OUTAGE = 1800  # a failure this soon after a recovery is not told again
+# Seen in a usage limit's rendered text. Any other wording means no time is known, and one is tried every TRY_EVERY.
+RESETS = re.compile(r"resets (\d{1,2})(?::(\d\d))? ?(am|pm) \(([A-Za-z_]+(?:/[A-Za-z_]+)+)\)")
+
+
+def named_time(text: str, now: float) -> float | None:
+    """The next time of day the text names as the reset; None when it names none."""
+    found = RESETS.search(text)
+    if not found:
+        return None
+    hour, minute, half, zone = found.groups()
+    try:
+        import zoneinfo
+
+        local = dt.datetime.fromtimestamp(now, zoneinfo.ZoneInfo(zone))
+        at = local.replace(hour=int(hour) % 12 + (12 if half == "pm" else 0), minute=int(minute or 0), second=0, microsecond=0)
+    except (ImportError, KeyError, ValueError):
+        return None
+    return (at if at > local else at + dt.timedelta(days=1)).timestamp()
+
+
+def pause_file(root: Path) -> Path:
+    return root / "orchestrator" / "pause.json"
+
+
+def pause_state(root: Path) -> dict:
+    try:
+        found = json.loads(pause_file(root).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+@contextlib.contextmanager
+def pause_edit(root: Path):
+    """The pause as a dict to change; several dying sessions write it at once, so under a lock and swapped in whole."""
+    path = pause_file(root)
+    path.parent.mkdir(exist_ok=True)
+    with path.with_suffix(".lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        state = pause_state(root)
+        yield state
+        tmp = path.with_suffix(f".{os.getpid()}")
+        tmp.write_text(json.dumps(state))
+        os.replace(tmp, path)
+
+
+def paused(root: Path) -> dict | None:
+    state = pause_state(root)
+    return state if state.get("died") else None
+
+
+def account_death(event: dict) -> None:
+    """A fleet session's turn ended on the account: pause the fleet. Only the error's kind and times are kept."""
+    root, error = os.environ.get("SDLC_FLEET_ROOT"), event.get("error")
+    if not root or error not in ACCOUNT or event.get("agent_id"):
+        return
+    name = os.environ.get("SDLC_AGENT_NAME") or "orchestrator"
+    now = time.time()
+    said = f"{event.get('error_details', '')} {event.get('last_assistant_message', '')}"
+    named = named_time(said, now)
+    with contextlib.suppress(OSError), pause_edit(Path(root)) as state:
+        if not state.get("died") and now - state.get("recovered", 0) > SAME_OUTAGE:
+            state.clear()
+            state["since"] = now
+        died = {**state.get("died", {}), name: now}
+        state.update(died=died, error=error, next=named + 120 if named else now + TRY_EVERY)
+
+
 def lifecycle(event: dict) -> dict | None:
     """The row for a session event no tool hook sees: an API error that ended the turn, a session end, an auto-mode denial."""
     name = event.get("hook_event_name")
     if name == "StopFailure":
+        account_death(event)
         helper = event.get("agent_id")  # a helper agent's death is not the fleet session's; the session id is in every row
         return {"kind": "death", "error": short(str(event.get("error", "unknown"))), **({"agent_id": str(helper)[:REASON_MAX]} if helper else {})}
     if name == "SessionEnd":

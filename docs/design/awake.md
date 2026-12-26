@@ -79,3 +79,35 @@ Limit: someone attached from inside the agent view leaves no process or field th
 | a turn begins between the decision and the stop | `fleet_sessions.attempt_wake` | narrowed to seconds |
 | the job record's `inFlight` field is not documented; if it goes, only the check and child signals remain | `fleet_delivery.in_flight` | deferred (inferred) |
 | attach from the agent view cannot be seen | `fleet_delivery.attached` | deferred, accepted |
+
+## A fleet that cannot work says so once
+
+`StopFailure` gives `error`, and optionally `error_details` and `last_assistant_message`; no field carries a reset time.
+`rate_limit`, `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `billing_error` and
+`cloud_credential_error` are the account's: every session on it fails alike. The hook writes only the kind and times to
+`orchestrator/pause.json`, never the text. A usage limit's text was seen to end `resets 8pm (America/New_York)`: that
+form alone is read for a time; anything else is tried every 12 minutes.
+
+```mermaid
+stateDiagram-v2
+  [*] --> working
+  working --> paused: a turn ends on the account
+  paused --> paused: a trial fails, wait again
+  paused --> working: a trial has lasted 120s, or a failed session is busy again
+```
+
+While paused nothing is woken or asked to ring (`paused`), except `--force-restart` and the watcher's one trial, which
+the wake gate must allow. The owner is told once (log and desktop notification), and the status page shows the pause. A
+failure within 30 minutes of a recovery is the same outage. On recovery the failed sessions' wake ledgers are cleared, so
+what they were owed is delivered again.
+
+With agents not done, a fleet with no turn, check, commit or message for 15 minutes is told to the owner once, with each
+agent's status. Nothing open is silence; new activity starts a new spell.
+
+| Pitfall | Where | State |
+|---|---|---|
+| several dying sessions write the pause at once | `events.pause_edit` | fixed: lock and atomic swap |
+| the trial stops a session that is at work or attached | `fleet_delivery.try_one` | fixed (verified by the same guards as delivery) |
+| the reset wording changes | `events.RESETS` | safe: falls back to every 12 minutes |
+| a trial that retries for over 120s before failing lifts the pause early | `fleet_delivery.recovered` | deferred: it pauses again, without a second notice |
+| a brief per-minute limit pauses the fleet for up to 12 minutes | `events.ACCOUNT` | deferred: the hook does not tell the two apart |

@@ -15,8 +15,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import bus
+import events
 import fleet_delivery
 import fleet_sessions
+import fleet_status
 import fleet_wakes
 import test_0hermetic  # noqa: F401  (a lone run of this module must not reach the real claude CLI)
 from test_fleet_slices import clone_dir, fleet, fleetpatch, make_root
@@ -199,6 +201,128 @@ class Delivery(unittest.TestCase):
     def test_busy_and_waiting_are_never_stopped(self) -> None:
         for state in ("busy", "stuck", "waiting"):
             self.assertEqual(self.wake(age=5000, states=(state,)), (state, 0))
+
+NOW = 1_798_232_000.0  # 2026-12-25 15:53:20 in New York
+LIMIT = "You've hit your weekly limit \u00b7 resets 8pm (America/New_York)"
+RESET = 1_798_246_800.0  # 8pm that day
+
+
+class Pause(unittest.TestCase):
+    """A login or usage failure ends every turn: wakes stop, the owner hears it once, one session tries again."""
+
+    def setUp(self) -> None:
+        self.root = make_root()
+        self.said: list[str] = []
+        self.now = NOW
+
+    def die(self, name: str = "api", error: str = "rate_limit", **extra) -> None:
+        event = {"hook_event_name": "StopFailure", "error": error, **extra}
+        env = {"SDLC_FLEET_ROOT": str(self.root), "SDLC_AGENT_NAME": name}
+        with unittest.mock.patch.dict(os.environ, env), unittest.mock.patch.object(time, "time", return_value=self.now):
+            events.lifecycle(event)
+
+    def tick(self, after: float, *, quiet: float = 0, status: str = "idle") -> int:
+        """The watcher looks `after` seconds past the start; how many sessions it resumed."""
+        now = NOW + after
+        listed = [dict(row(status), pid=500)]
+        with unittest.mock.patch.object(time, "time", return_value=now), fleetpatch.patch("quiet_seconds", return_value=quiet), \
+                fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("session_row", return_value=listed[0]), \
+                fleetpatch.patch("confirm_gone", return_value=True), fleetpatch.patch("wake_command", return_value="true"), \
+                fleetpatch.patch("resume_with", return_value="sent") as resume, fleetpatch.patch("active", return_value=["api"]), \
+                fleetpatch.patch("log_for_owner", side_effect=lambda _root, text: self.said.append(text)):
+            fleet_delivery.account_tick(self.root, listed)
+        return resume.call_count
+
+    def test_a_usage_limit_pauses_the_fleet_until_the_time_it_names_and_keeps_no_message(self) -> None:
+        self.die(last_assistant_message=LIMIT)
+        paused = events.paused(self.root)
+        assert paused is not None
+        self.assertEqual(paused["next"], RESET + 120)
+        self.assertNotIn("weekly", (self.root / "orchestrator" / "pause.json").read_text())
+
+    def test_a_server_error_or_a_helpers_death_pauses_nothing(self) -> None:
+        self.die(error="server_error")
+        self.die(agent_id="helper-1")
+        self.assertIsNone(events.paused(self.root))
+
+    def test_no_message_wakes_or_rings_anyone_while_paused(self) -> None:
+        self.die()
+        bus.send((self.root, "web"), "api", "hi")
+        with fleetpatch.patch("session_state", return_value="stopped"), fleetpatch.patch("resume_with") as resume:
+            self.assertEqual(fleet_sessions.attempt_wake(self.root, "api", "go", ["unread:1"]), "paused")
+        resume.assert_not_called()
+        with unittest.mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), fleetpatch.patch("session_state", return_value="idle"):
+            self.assertIsNone(fleet_wakes.ring(self.root, "api"))
+
+    def test_the_owner_is_told_once_what_since_when_and_what_to_do(self) -> None:
+        self.die(error="authentication_failed")
+        for after in (60, 120, 180):
+            self.assertEqual(self.tick(after), 0)
+        self.assertEqual(len(self.said), 1)
+        for part in ("login", time.strftime("%H:%M", time.localtime(NOW)), "/login"):
+            self.assertIn(part, self.said[0])
+
+    def test_one_session_tries_again_after_twelve_minutes_and_the_fleet_goes_on_when_it_works(self) -> None:
+        self.die()
+        self.die("orchestrator")
+        self.assertEqual(self.tick(600), 0)
+        self.assertEqual(self.tick(730), 1)
+        self.assertEqual(self.tick(790), 0)  # the trial is still under way
+        self.assertIsNotNone(events.paused(self.root))
+        self.assertEqual(self.tick(900, quiet=10), 0)
+        self.assertIsNone(events.paused(self.root))
+        self.now = NOW + 1000
+        self.die()
+        self.tick(1100)
+        self.assertEqual(len(self.said), 1, "a failure right after a recovery is the same outage")
+
+    def test_a_trial_that_fails_keeps_the_pause_and_waits_again(self) -> None:
+        self.die()
+        self.assertEqual(self.tick(730), 1)
+        self.now = NOW + 740
+        self.die()
+        self.assertEqual(self.tick(900, quiet=10), 0)
+        self.assertIsNotNone(events.paused(self.root))
+        self.assertEqual(self.tick(1500), 1)
+
+    def test_the_status_page_shows_the_pause(self) -> None:
+        self.die()
+        page = unittest.mock.Mock(root=self.root, fleet=fleet.load_fleet(self.root))
+        self.assertIn("paused", " ".join(fleet_status.health_lines(page)))
+
+
+class QuietFleet(unittest.TestCase):
+    """Work open and nothing happening is said once; nothing open is silence."""
+
+    def setUp(self) -> None:
+        self.root = make_root()
+        self.said: list[str] = []
+        clone_dir(self.root, "api")
+
+    def tick(self, after: float, *, quiet: float | None, open_work: tuple = ("api",)) -> None:
+        now = time.time() + after
+        with unittest.mock.patch.object(time, "time", return_value=now), fleetpatch.patch("quiet_seconds", return_value=quiet), \
+                fleetpatch.patch("active", return_value=list(open_work)), fleetpatch.patch("probe", return_value=""), \
+                fleetpatch.patch("log_for_owner", side_effect=lambda _root, text: self.said.append(text)):
+            fleet_delivery.quiet_tick(self.root, [dict(row("idle"))])
+
+    def test_fifteen_quiet_minutes_with_open_work_are_told_once_with_the_reason(self) -> None:
+        self.tick(1000, quiet=960)
+        self.tick(1060, quiet=1020)
+        self.assertEqual(len(self.said), 1)
+        self.assertIn("api is not-started", self.said[0])
+
+    def test_activity_starts_a_new_spell(self) -> None:
+        self.tick(1000, quiet=960)
+        self.tick(1100, quiet=5)
+        self.tick(2100, quiet=960)
+        self.assertEqual(len(self.said), 2)
+
+    def test_nothing_open_or_something_recent_is_silence(self) -> None:
+        self.tick(5000, quiet=4000, open_work=())
+        bus.send((self.root, "web"), "api", "hi")
+        self.tick(300, quiet=4000)
+        self.assertEqual(self.said, [])
 
 
 if __name__ == "__main__":

@@ -10,9 +10,11 @@ import time
 from pathlib import Path
 
 import bus
+import events
 import fleet_sessions
 import fleet_wakes
-from fleet_core import _load, _store, load_fleet, repo_dir
+from fleet_core import _load, _store, active, load_fleet, parked, read_status, repo_dir
+from fleet_single import OUTSIDE, log_for_owner
 
 UNREAD_RESTART_SECONDS = 120
 
@@ -167,3 +169,131 @@ def tell_forked(root: Path, name: str) -> None:
     _store(path, {**told, name: sid})
     (log_for_owner if name == bus.ORCHESTRATOR else tell_owner)(root, f"{name}: resuming forked a copy (the copy was stopped and removed), so nothing reached it. "
                      f"Look for a live process of its session in `claude agents`.")
+
+
+TRIAL_SECONDS = 120  # a trial that has not failed again by then works
+
+
+QUIET_FLEET_SECONDS = 900
+
+
+ADVICE = {"rate_limit": ("a usage limit", "wait for the reset, or raise the limit"),
+          "authentication_failed": ("an expired or invalid login", "run `claude` and /login"),
+          "oauth_org_not_allowed": ("a login the organisation refuses", "run `claude` and /login with an allowed account"),
+          "cloud_credential_error": ("cloud credentials that do not load", "refresh them")}
+
+
+def quiet_at(root: Path, name: str, listing: list[dict]) -> tuple[dict | None, float | None]:
+    """The session's row, and when its job record last changed."""
+    row = next((r for r in listing if r.get("name") == fleet_sessions.session_name(root, name)), None)
+    quiet = fleet_sessions.quiet_seconds(row) if row else None
+    return row, None if quiet is None else time.time() - quiet
+
+
+def recovered(root: Path, pause: dict, listing: list[dict]) -> bool:
+    """A session works again: the trial has lasted without failing, or one that died is busy well after its failure."""
+    trial = pause.get("trial")
+    if trial and time.time() - trial["at"] >= TRIAL_SECONDS and all(died < trial["at"] for died in pause["died"].values()):
+        wrote = quiet_at(root, trial["name"], listing)[1]
+        if wrote is not None and wrote >= trial["at"]:
+            return True
+    for name, died in pause["died"].items():
+        row, wrote = quiet_at(root, name, listing)
+        if row and row.get("status") == "busy" and wrote is not None and wrote > died + TRIAL_SECONDS:
+            return True
+    return False
+
+
+def try_one(root: Path, name: str) -> bool:
+    """Resume one session to see whether the account works; a live one only when stopping it loses nothing."""
+    with fleet_wakes.lock(root, name) as mine:
+        state = fleet_sessions.session_state(root, name) if mine else None
+        if state not in ("idle", "stopped"):
+            return False
+        if state == "idle":
+            row = fleet_sessions.session_row(root, name)
+            quiet = fleet_sessions.quiet_seconds(row) if row else None
+            if row is None or quiet is None or (name == bus.ORCHESTRATOR and quiet <= OWNER_RESTART_SECONDS):
+                return False
+            if in_flight(row) or working(root, name, row) or attached(row):
+                return False
+        command = fleet_sessions.wake_command(root, name, "Fleet: the account failed earlier. Continue where you were.")
+        if not command:
+            return False
+        stopped = fleet_sessions.stop_and_wait(root, name) if state == "idle" else fleet_sessions.confirm_gone(root, name)
+        if not stopped:
+            return False
+        result = fleet_sessions.resume_with(command)
+        log(root, name, "trial", result, "the account failed earlier")
+        return result == "sent"
+
+
+def account_tick(root: Path, listing: list[dict]) -> None:
+    """While the account fails: tell the owner once, try one session when due, and lift the pause when one works."""
+    pause = events.paused(root)
+    if not pause or not listing:
+        return
+    now = time.time()
+    if recovered(root, pause, listing):
+        for name in pause["died"]:
+            fleet_wakes.forget(root, name)  # its wakes never reached a turn: they are owed again
+        with events.pause_edit(root) as state:
+            state.update(died={}, recovered=now, trial=None)
+        return
+    if not pause.get("told"):
+        what, do = ADVICE.get(pause["error"], ("a problem with the account", "check the account"))
+        since = dt.datetime.fromtimestamp(pause["since"]).strftime("%H:%M")
+        log_for_owner(root, f"The fleet is paused since {since}: {what} ({pause['error']}). Nothing is woken. You can {do}; "
+                            f"one session tries again by itself, and the fleet goes on when it works.")
+        with events.pause_edit(root) as state:
+            state["told"] = True
+    trial = pause.get("trial")
+    if now < pause["next"] or (trial and now - trial["at"] < TRIAL_SECONDS) or fleet_wakes.gated(root, "wake"):
+        return
+    # an agent before the orchestrator: the owner types there
+    names = sorted({*pause["died"], *active(root)}, key=lambda n: (n == bus.ORCHESTRATOR, n not in pause["died"], n))
+    tried = next((n for n in names if n not in parked(root) and try_one(root, n)), None)
+    with events.pause_edit(root) as state:
+        state.update(next=now + events.TRY_EVERY, trial={"name": tried, "at": now} if tried else None)
+
+
+def last_activity(root: Path, names: list[str], listing: list[dict]) -> float | None:
+    """The newest turn, check, commit or message; None when there is no sign of any of them."""
+    times = []
+    for name in [*names, bus.ORCHESTRATOR]:
+        row, wrote = quiet_at(root, name, listing)
+        if row and row.get("status") == "busy" and working(root, name, row):
+            times.append(time.time())
+        times.append(wrote)
+    files = [p for p in root.glob("*/outbox.jsonl") if p.parent.name != OUTSIDE] + list((root / ".sdlc" / "slots").glob("*.lock"))
+    for agent in load_fleet(root)["agents"]:
+        repo = repo_dir(root, agent)
+        files += list((repo / ".sdlc" / "check").glob("*"))
+        committed = probe(["git", "-C", str(repo), "log", "-1", "--format=%ct"]).strip() if repo.exists() else ""
+        times.append(float(committed) if committed.isdigit() else None)
+    for path in files:
+        with contextlib.suppress(OSError):
+            times.append(path.stat().st_mtime)
+    return max((t for t in times if t is not None), default=None)
+
+
+def why_quiet(root: Path, names: list[str]) -> str:
+    agents = [a for a in load_fleet(root)["agents"] if a["name"] in names]
+    said = [f"{a['name']} is {read_status(root, a)['status']}" for a in agents]
+    if fleet_wakes.held_back(root).get("wake"):
+        said.insert(0, "the wake gate holds")
+    return ", ".join(said[:8])
+
+
+def quiet_tick(root: Path, listing: list[dict]) -> None:
+    """With work open and nothing happening for 15 minutes, tell the owner once; with nothing open, nothing."""
+    names = active(root) if listing else []
+    last = last_activity(root, names, listing) if names else None
+    if last is None or time.time() - last < QUIET_FLEET_SECONDS:
+        return
+    path = root / bus.ORCHESTRATOR / "quiet.json"
+    if _load(path, 0) >= last:  # told since anything last happened
+        return
+    _store(path, time.time())
+    log_for_owner(root, f"Nothing has happened in the fleet for {int((time.time() - last) // 60)} min with work open: "
+                        f"{why_quiet(root, names)}. Look at `claude agents`.")

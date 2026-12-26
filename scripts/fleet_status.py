@@ -12,6 +12,7 @@ from pathlib import Path
 
 import bus
 import drift
+import events
 import fleet_disk
 import gates
 from fleet_core import AGENT_NAME, PR_URL, _load, load_fleet, reaped_file, repo_dir
@@ -171,6 +172,10 @@ def agent_lines(page: Page) -> list[str]:
 def health_lines(page: Page) -> list[str]:
     """Only what is true now. fleet_disk.warning is not asked: it uses up the alarm the watcher sends."""
     lines = []
+    if pause := events.paused(page.root):
+        since = dt.datetime.fromtimestamp(pause["since"]).strftime("%H:%M")
+        lines.append(f"- wakes are paused since {since} ({pause['error']}); one session tries again at "
+                     f"{dt.datetime.fromtimestamp(pause['next']).strftime('%H:%M')}")
     if not watcher_alive(page.root):
         lines.append("- the watcher is not running: fleet.py up --run")
     if behind := drift.line(Path(__file__).resolve().parent.parent):  # local refs only: it never fetches

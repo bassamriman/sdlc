@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bus
 import contextlib
+import events
 import fcntl
 import fleet_sessions
 import gates
@@ -210,7 +211,7 @@ def ring(root: Path, name: str, listing: list[dict] | None = None) -> str | None
     without stopping it. None when no session is there to send, peers need a yes, the recipient is not idle, or this message had its ring (another
     would renew the grace for ever)."""
     key = unread_key(root, name)
-    if name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
+    if events.paused(root) or name in parked(root) or is_cleaned(root, name) or not key or not os.environ.get("CLAUDECODE") or gates.current_of(load_fleet(root))["message"] != "auto":
         return None
     if key in _load(ledger_file(root, name), {}) or fleet_sessions.session_state(root, name, listing) != "idle":
         return None

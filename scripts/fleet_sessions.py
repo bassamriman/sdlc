@@ -204,11 +204,11 @@ def wake_now(root: Path, name: str, text: str, keys: list[str] = (), *, force: b
     return result == "sent"
 
 
-QUIET_RESULTS = ("repeat", "pending", "live", "cooldown", "running")
+QUIET_RESULTS = ("paused", "repeat", "pending", "live", "cooldown", "running")
 
 
 def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, force: bool = False) -> str:
-    """sent, or why nothing reached the session: held, cleaned, locked, busy, waiting, absent, repeat, pending, live, cooldown,
+    """sent, or why nothing reached the session: held, cleaned, paused, locked, busy, waiting, absent, repeat, pending, live, cooldown,
     no-command,
     not-stopped, unconfirmed, running, forked or failed."""
     import fleet_delivery  # all three read session state from this module
@@ -219,6 +219,8 @@ def attempt_wake(root: Path, name: str, text: str, keys: list[str] = (), *, forc
         return "held"
     if is_cleaned(root, name):
         return "cleaned"
+    if not force and events.paused(root):
+        return "paused"  # the account failed: only the watcher's one trial starts a turn
     with fleet_wakes.lock(root, name) as mine:
         if not mine:
             return "locked"
