@@ -398,9 +398,13 @@ def warning(root: Path) -> str | None:
 
 
 def log_usage(root: Path) -> None:
+    """One row per agent, only when somebody keeps them, and only of a size read to the end."""
+    if not record.enabled():
+        return
     fleet = fleet_of(root)
-    for name, size in usage(root)[1].items():
-        record.append({"kind": "disk", "epic": fleet.get("name"), "agent": name, "bytes": size.bytes})
+    for name, size in fleet_folders(root, clock() + DU_SECONDS)[1].items():
+        if size.complete:
+            record.append({"kind": "disk", "epic": fleet.get("name"), "agent": name, "bytes": size.bytes})
 
 
 def log_freed(root: Path, agent: str | None, size: int, what: str) -> None:

@@ -24,6 +24,7 @@ import fleet_disk
 import fleet_lifecycle
 import fleet_reap
 import fleet_status_waits
+import fleet_wakes
 from test_store_disk import disk, set_limits
 from test_store_reap import no_sessions, save_done
 from test_store_worktree import Hermetic, clone_of, git, make_fleet
@@ -160,6 +161,11 @@ class Show(Claude):
             fleet_disk.du(root)
         last_record = max(i for i, p in enumerate(order) if "their-project" in p)
         self.assertLess(last_record, order.index(str(folder)))
+
+    def test_telemetry_off_walks_nothing_for_its_rows(self) -> None:
+        root = make_fleet()
+        with unittest.mock.patch.object(fleet_disk, "walk", side_effect=AssertionError("walked for no reader")):
+            fleet_disk.log_usage(root)
 
     def test_tens_of_thousands_of_small_files_stay_quick(self) -> None:
         root = make_fleet()
@@ -324,6 +330,26 @@ class Release(Claude):
         self.assertEqual(self.reap(root)["removed"], [])
         self.assertTrue(repo.exists())
 
+    def test_an_agent_woken_a_moment_ago_keeps_its_folder(self) -> None:
+        root = make_fleet()
+        repo = self.done(root)
+        bus.send((root, "orchestrator"), "all", "an announcement that wakes it")
+        fleet_wakes.record(root, "a", ["unread:1"], "sent")  # this step's wake; the listing may not show the session yet
+        self.assertEqual(self.reap(root)["removed"], [])
+        self.assertTrue(repo.exists())
+        with unittest.mock.patch.object(fleet_reap, "WOKEN_GRACE", 0):
+            self.assertEqual([r["agent"] for r in self.reap(root)["removed"]], ["a"])
+
+    def test_a_retired_agent_is_not_offered_a_wake_it_would_be_refused(self) -> None:
+        root = make_fleet()
+        self.done(root)
+        (root / "orchestrator").mkdir(exist_ok=True)
+        (root / "orchestrator" / "retired.json").write_text('["a"]')
+        bus.send((root, "orchestrator"), "a", "thanks")
+        why = self.reap(root)["kept"][0]["why"]
+        self.assertNotIn("fleet.py wake", why)
+        self.assertIn("fleet.py retire a --delete-clone --force --run", why)
+
     def test_the_kept_line_is_said_once_per_message(self) -> None:
         root = make_fleet()
         self.done(root)
@@ -332,7 +358,7 @@ class Release(Claude):
         self.assertEqual(self.reap(root)["kept"], [])
         self.assertEqual(len(self.reap(root, run=False)["kept"]), 1, "a dry run always shows what is kept")
         told = [m for m in bus.pending(root, "orchestrator") if "one question" not in m["text"] and "wake a" in m["text"]]
-        self.assertEqual([(m["quiet"]) for m in told], [True])
+        self.assertEqual([m.get("quiet", False) for m in told], [False])  # a quiet one would wake past the wake ledger
         bus.send((root, "orchestrator"), "a", "another")
         self.assertEqual(len(self.reap(root)["kept"]), 1)
 

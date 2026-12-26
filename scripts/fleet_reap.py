@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import bus
+import fleet_wakes
 import gates
 from fleet_clean import CLEAN_DEFAULT, human
 from fleet_core import _load, _store, held, load_fleet, read_status, reaped_file, repo_dir, retired
@@ -24,6 +25,7 @@ from fleet_waves import pr_merged
 
 
 UNLISTED = "sessions could not be listed"
+WOKEN_GRACE = 300  # a resumed session is not listed for a moment
 CARRIED = (".sdlc", ".claude")
 
 
@@ -56,10 +58,17 @@ def carry(old: Path, new: Path, skip: set | frozenset = frozenset(CLEAN_DEFAULT)
             shutil.copy2(source, target, follow_symlinks=False)
 
 
+def woken_lately(root: Path, name: str) -> bool:
+    entries = _load(fleet_wakes.ledger_file(root, name), {}).values()
+    return any(time.time() - e.get("at", 0) < WOKEN_GRACE for e in entries)
+
+
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:
     """Why this done agent's workspace stays; None when removing it loses nothing."""
     repo = repo_dir(root, agent)
     pr = read_status(root, agent)["pr"]
+    if woken_lately(root, agent["name"]):
+        return "it was woken a moment ago and may be at work in it"
     if pr and pr_merged(repo, pr) is not True:
         return f"the merge of {pr} is not confirmed"
     lost = unpushed(repo, fleet.get("base", "main"))
@@ -92,9 +101,11 @@ def holding_message(root: Path, agent: dict) -> dict | None:
     return found[-1] if found else None
 
 
-def held_line(name: str, message: dict) -> str:
-    return (f"an unread message from {message['from']} to {message['to']} ({message['ts'][:16]}) keeps its folder, and a finished "
-            f"session does not read on its own: `fleet.py wake {name} --run` lets it read it")
+def held_line(root: Path, name: str, message: dict) -> str:
+    remedy = (f"it is retired and is not woken: `fleet.py retire {name} --delete-clone --force --run` removes the folder "
+              "(refused while anything is unpushed), or leave it" if name in retired(root) else
+              f"a finished session does not read on its own: `fleet.py wake {name} --run` lets it read it")
+    return f"an unread message from {message['from']} to {message['to']} ({message['ts'][:16]}) keeps its folder, and {remedy}"
 
 
 def news(root: Path, name: str, message: dict) -> bool:
@@ -104,7 +115,7 @@ def news(root: Path, name: str, message: dict) -> bool:
     if told.get(name) == message["ts"]:
         return False
     _store(path, {**told, name: message["ts"]})
-    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, f"Fleet: {name}: {held_line(name, message)}.", quiet=True)
+    bus.send((root, OUTSIDE), bus.ORCHESTRATOR, f"Fleet: {name}: {held_line(root, name, message)}.")
     return True
 
 
@@ -176,7 +187,7 @@ def reap(root: Path, *, run: bool, finished: bool) -> dict:
     for agent in found:
         if message := holding_message(root, agent):
             if not run or news(root, agent["name"], message):
-                kept.append({"agent": agent["name"], "why": held_line(agent["name"], message)})
+                kept.append({"agent": agent["name"], "why": held_line(root, agent["name"], message)})
             continue
         reason = keep_reason(root, fleet, agent)
         if reason:
