@@ -8,14 +8,17 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import NamedTuple
 
+import followups
 import record
 from fleet_core import _load, _store, load_fleet, repo_dir
 from fleet_store import source_of, store_dir
 
 PROBE_SECONDS, FETCH_SECONDS, LIST_SECONDS = 30, 60, 60
+READ_SECONDS = 20  # per sweep, for reading what merges repaired; the rest is read when the tip next moves
 LIMIT = 1000  # a large repository takes longer to list than gh_out's 20s allows, hence LIST_SECONDS
 FIELDS = "number,url,title,state,createdAt,mergedAt,closedAt,mergeCommit,headRefName,additions,deletions,changedFiles"
 SLUG = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
@@ -123,7 +126,7 @@ def write_row(source: Source, kind: str, row: dict) -> None:
 
 
 def remember(book: dict, row: dict) -> None:
-    book["seen"][key_of(row["url"])] = {part: row[part] for part in ("url", "number", "merged_at", "agent")}
+    book["seen"][key_of(row["url"])] = {part: row.get(part) for part in ("url", "number", "merged_at", "agent", "merge_commit")}
 
 
 def merged_row(source: Source, pr: dict) -> dict:
@@ -165,17 +168,48 @@ def git_row(source: Source, slug: str, entry: str) -> dict | None:
             "agent": source.agents.get(found.group(2)), "revert": title.startswith("Revert "), "source": "git"}
 
 
+def known_merge(url: str, number: int, sha: str, merged_at: str, opened_at: str | None = None) -> followups.Merge:
+    return followups.Merge(number, sha, url, moment(merged_at), moment(opened_at or merged_at))
+
+
+def listed_merges(answer: list) -> dict:
+    """What gh listed as merged into the base, by number."""
+    return {pr["number"]: known_merge(pr["url"], pr["number"], (pr.get("mergeCommit") or {}).get("oid") or "", pr["mergedAt"],
+                                      pr.get("createdAt"))
+            for pr in answer if pr["state"] == "MERGED" and key_of(pr["url"])}
+
+
+def read_followups(book: dict, source: Source, todo: dict, known: dict) -> None:
+    """One followup row per merge, once. A commit that is missing is fetched first; a failed fetch leaves it for later."""
+    unread = [m for m in sorted(todo.values(), key=lambda m: m.merged_at, reverse=True)
+              if (entry := book["seen"].get(key_of(m.url))) is not None and not entry.get("read")]
+    if any(not followups.has_commit(source.repo, m.sha) for m in unread) and not fetched(source):
+        unread = [m for m in unread if followups.has_commit(source.repo, m.sha)]
+    until = time.monotonic() + READ_SECONDS
+    for merge in unread:
+        if time.monotonic() > until:
+            return
+        write_row(source, "followup", followups.reading(source.repo, merge, known))
+        book["seen"][key_of(merge.url)]["read"] = True
+
+
 def from_git(book: dict, source: Source, span: str) -> None:
     """The merge commits between two tips of the base, for when gh cannot say."""
     slug = SLUG.search(git(source.repo, "config", "--get", f"remote.{remote_of(source.repo)}.url") or "")
     log = git(source.repo, "log", "--first-parent", "--reverse", "--format=%H%x1f%cI%x1f%s%x1f%b%x1e", span)
     if not slug or not log:
         return
+    new = []
     for entry in filter(None, (e.strip() for e in log.split("\x1e"))):
         row = git_row(source, slug.group(1), entry)
         if row and key_of(row["url"]) not in book["seen"]:
             write_row(source, "merge", row)
             remember(book, row)
+            new.append(key_of(row["url"]))
+    mine = f"{slug.group(1).lower()}#"
+    seen = {key: entry for key, entry in book["seen"].items() if key.startswith(mine) and entry.get("merged_at")}
+    known = {e["number"]: known_merge(e["url"], e["number"], e.get("merge_commit") or "", e["merged_at"]) for e in seen.values()}
+    read_followups(book, source, {n: m for n, m in known.items() if key_of(m.url) in new}, known)
 
 
 def visit(book: dict, source: Source) -> None:
@@ -189,6 +223,8 @@ def visit(book: dict, source: Source) -> None:
         first_look = source._replace(history_before=None if noted else started)
         for pr in answer:
             note(book, first_look, pr)
+        known = listed_merges(answer)
+        read_followups(book, source, known, known)
         book["tips"][source.key] = tip
         book["named"][source.key] = True
     elif noted and tip != noted and fetched(source):
