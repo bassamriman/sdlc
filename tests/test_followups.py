@@ -75,7 +75,8 @@ class PushTarget(Fleet):
 
     def test_the_orchestrator_is_not_an_agent(self) -> None:
         (self.root / "orchestrator").mkdir()
-        self.assertNotEqual(self.guard("git push origin main", "default", self.env("orchestrator")), "deny")
+        self.assertNotEqual(self.guard("git push origin feature", "default", self.env("orchestrator")), "deny")
+        self.assertEqual(self.guard("git push origin main", "default", self.env("orchestrator")), "deny", "the base changes through a PR")
 
 
 class NoFleetFile(Fleet):

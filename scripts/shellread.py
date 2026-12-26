@@ -20,6 +20,7 @@ OPENERS = r"[({]\s*|\w+\s*\(\)\s*\{\s*|case\s+\S+\s+in\s+|[^\s()\"']*\)\s*"  # s
 AT_COMMAND = re.compile(  # where the command name starts
     rf"\s*(?:(?:{OPENERS}))*(?:(?:(?:\S*/)?(?:{WRAPPERS})(?![\w/.-])(?:\s+(?:-[ugkns]\s+\S+|-\S+|\d\S*|/\S+(?=\s+\S*git\b)))*|\w+=\S*)\s+)*")
 SEPARATOR = re.compile(r"&&|\|\||;|(?<!>)\||\n|(?<![<>&\\])&(?![>&])|\s-exec(?:dir)?\s")
+SIMPLE_END = re.compile(r"&&|\|\||;|(?<!>)\||\n|(?<![<>&\\])&(?![>&])")  # like SEPARATOR, but find's -exec stays in its command
 SHELL_CODE = re.compile(  # what follows is run by another shell
     r"[\"']?(?:\S*/)?(?:(?:ba|z|da)?sh[\"']?(?:\s+(?:-[oO]\s+\w+|-[\w-]+))*?\s+-\w*c\b|eval\b|ssh\b|(?:su|script)\b[^\n]*?\s-\w*c\b"
     r"|watch\b(?:\s+(?:-n\s+\S+|-\S+))*)")
@@ -36,6 +37,36 @@ WRITE_SIGN = re.compile(
 
 def unquoted(text: str) -> str:
     return text[1:-1] if len(text) > 1 and text[0] in "'\"" and text[-1] == text[0] else text
+
+
+MOVE_CALL = re.compile(r"\.\s*(?:replace|rename)\s*\(")
+UNBOUND_MOVE = re.compile(r"\bPath\s*\.\s*(?:replace|rename)\b")
+
+
+def call_arguments(code: str, start: int) -> list[str]:
+    """The arguments of the call whose opening parenthesis is at `start`, split at its own commas."""
+    end, depth, parts, at = closing_paren(code, start), 0, [""], start + 1
+    while at < end:
+        quoted = quote_end(code, at) if code[at] in "'\"" else -1
+        if code[at] == "\\":
+            quoted = at + 1
+        step = quoted - at + 1 if quoted >= at else 1
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(code[at], 0)
+        if code[at] == "," and not depth:
+            parts.append("")
+        else:
+            parts[-1] += code[at:at + step]
+        at += step
+    return [p.strip() for p in parts if p.strip()]
+
+
+def moves_file(code: str) -> bool:
+    """A replace or rename with one argument moves a file: pathlib's. A string's replace takes two, and a table's rename names a keyword."""
+    for found in MOVE_CALL.finditer(code):
+        arguments = call_arguments(code, found.end() - 1)
+        if len(arguments) == 1 and not re.match(r"(?!target\b)\w+\s*=(?!=)", arguments[0]):
+            return True
+    return bool(UNBOUND_MOVE.search(code))
 
 
 def double_end(text: str, start: int) -> int:
@@ -124,10 +155,77 @@ def mask(command: str) -> str:
     return "".join(out)
 
 
-def segments(command: str) -> list[tuple[str, str]]:
+COMMENT = re.compile(r"(?<![^ \t\n;&|(])#[^\n]*")
+
+
+def without_comments(command: str) -> str:
+    """The command less its comments: a `#` inside a word starts none."""
+    out, kept = [], 0
+    for found in COMMENT.finditer(mask(command)):
+        out.append(command[kept:found.start()])
+        kept = found.end()
+    return "".join(out) + command[kept:]
+
+
+ASSIGNED = re.compile(  # a plain value, or one under the session's job folder, alone as its own command
+    r"""(?:^|[;\n])[ \t]*(?:export[ \t]+)?(?P<name>[A-Za-z_]\w*)=(?P<quote>["']?)"""
+    r"""(?P<value>(?:\$\{?CLAUDE_JOB_DIR\}?(?!\w))?[\w./@%+=:,~-]*)(?P=quote)(?=[ \t]*(?:;|\n|&&|$))""")
+NOT_STRAIGHT = re.compile(r"(?<![\w$./-])(?:if|for|while|until|case|select|function|eval|source|trap)(?![\w./-])|\(\s*\)|<<")
+ASSIGNERS = r"(?<![\w-])(?:read|unset|declare|typeset|local|readonly|getopts|mapfile|printf[ \t]+-v)(?![\w-])[^;&|\n]*(?<![\w$])"
+
+
+def surely_assigned(command: str, masked: str, found: re.Match) -> bool:
+    """The assignment runs, outside every group and condition, and nothing else on the line sets the name."""
+    before, name = masked[:found.start()].rstrip(" \t\n"), found["name"]
+    if before.endswith(("&&", "||", "|")) or before.count("(") != before.count(")") or before.count("{") != before.count("}"):
+        return False
+    if found["quote"] == "'" and "$" in found["value"] or not found["value"]:
+        return False
+    return len(re.findall(rf"(?<![\w$]){name}\+?=", command)) == 1 and not re.search(ASSIGNERS + name + r"(?!\w)", command)
+
+
+def filled(text: str, name: str, value: str) -> str:
+    """`$name` and `${name}` replaced where the shell expands them: not in single quotes, a comment or after a backslash."""
+    use = re.compile(rf"\$(?:\{{{name}\}}|{name}(?![\w\[]|:[A-Za-z]))")
+    out, at = [], 0
+    while at < len(text):
+        found = use.match(text, at)
+        if found:
+            out.append(value)
+            at = found.end()
+            continue
+        end = hidden_at(text, at)[0]
+        span = text[at:end]
+        out.append(use.sub(lambda _: value, span) if span.startswith('"') else span)
+        at = end
+    return "".join(out)
+
+
+SHELL_SETS = {"PWD", "OLDPWD", "REPLY", "RANDOM", "SECONDS", "LINENO", "OPTARG", "OPTIND", "_"}  # the shell changes these itself
+
+
+def with_assigned(command: str) -> str:
+    """The command with each name it surely assigns once read as that value; every other name stays as written."""
+    masked = mask(command)
+    if NOT_STRAIGHT.search(masked) or len(ASSIGNED.findall(masked)) > 50:  # each one costs a pass over the line
+        return command
+    told, at, room = command, 0, 2 * len(command) + 4096
+    while found := ASSIGNED.search(masked, at):
+        at, name = found.end(), found["name"]
+        if name in SHELL_SETS or f"${name}" not in told[at:] and f"${{{name}}}" not in told[at:]:
+            continue
+        if surely_assigned(told, masked, found):
+            told = told[:at] + filled(told[at:], name, told[found.start("value") : found.end("value")])
+            if len(told) > room:  # values built from each other double at every step
+                return command
+            masked = mask(told)
+    return told
+
+
+def segments(command: str, separators: re.Pattern = SEPARATOR) -> list[tuple[str, str]]:
     """(original, masked) for every simple command in the line."""
     masked, start, found = mask(command), 0, []
-    for separator in SEPARATOR.finditer(masked):
+    for separator in separators.finditer(masked):
         found.append((command[start:separator.start()], masked[start:separator.start()]))
         start = separator.end()
     found.append((command[start:], masked[start:]))
