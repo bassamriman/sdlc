@@ -9,6 +9,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import test_0hermetic  # noqa: F401  (HOME is a scratch folder, also when this module runs alone)
 from test_store_worktree import Hermetic, clone_of, make_fleet
 
 import fleet  # noqa: E402

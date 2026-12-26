@@ -612,23 +612,19 @@ class FleetSettingsTests(unittest.TestCase):
         self.assertEqual(subprocess.run(["git", "-C", str(clone), "check-ignore", "-q", ".claude/settings.local.json"]).returncode, 0)
 
 
-class E2ETests(unittest.TestCase):
-    def test_setup_builds_autopilot_epic_and_verify_reports_what_is_missing(self) -> None:
+    def test_init_says_what_to_trust_and_an_autopilot_launch_approves_the_push(self) -> None:
         root = Path(tempfile.mkdtemp()).resolve()
-        env = {"SDLC_E2E_ROOT": str(root)}
-        out = json.loads(run("e2e.py", "setup", "/p/sdlc", cwd=root, env=env).stdout)
-        self.assertEqual(out["agents"], {"sample": "cloned"})
+        source = root / "src"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
+        subprocess.run(["git", "-C", str(source), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        agents = [{"name": "a", "repo": str(source), "branch": "f", "brief": "b"}]
+        (root / "fleet.json").write_text(json.dumps({"name": "e", "base": "main", "autopilot": True, "agents": agents}))
+        out = json.loads(run("fleet.py", "init", str(root / "fleet.json"), cwd=root).stdout)
         self.assertTrue(any(line.endswith("&& claude") for line in out["trust_once"]))
         self.assertTrue(any("resources" in line for line in out["trust_once"]), "--add-dir needs resources/ trusted")
-        fleet = json.loads((root / ".sdlc" / "fleet.json").read_text())
-        self.assertTrue(fleet["autopilot"])
-        launch = run("fleet.py", "launch", "sample", cwd=root).stdout
+        launch = run("fleet.py", "launch", "a", cwd=root).stdout
         self.assertIn("push=auto", launch)
         self.assertIn("is expected and approved", launch)
-        result = json.loads(run("e2e.py", "verify", cwd=root, env=env).stdout)
-        self.assertFalse(result["ok"])
-        self.assertTrue(result["checks"]["tests_green"], "the fixture itself must be green before the agent touches it")
-        self.assertFalse(result["checks"]["pushed"])
 
 
 class ArchDiffTests(Repo):

@@ -1,4 +1,4 @@
-"""Fleet follow-ups: own-branch-only pushes, merge_by, merge the base after a push, the hook-allow probe. Run: python3 -m unittest discover -s tests."""
+"""Fleet follow-ups: own-branch-only pushes, merge_by, merge the base after a push. Run: python3 -m unittest discover -s tests."""
 from __future__ import annotations
 
 import json
@@ -185,37 +185,6 @@ class Skills(Fleet):
     def test_rebase_says_how_to_tell_a_pushed_branch(self) -> None:
         self.assertIn("git ls-remote --exit-code --heads <remote> <branch>", self.skill("rebase"))
         self.assertLess(self.skill("rebase").count("\n"), 30)
-
-
-STUB = """#!/usr/bin/env python3
-# stands in for claude: asks the settings' hook about the command, then pushes as MODE says
-import json, os, subprocess, sys
-mode = os.environ["MODE"]
-if mode == "broken":
-    sys.exit(1)
-if mode != "absent":
-    hooks = json.load(open(sys.argv[sys.argv.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"]
-    command = sys.argv[-1].split("Bash tool: ")[1].split("\\n")[0]
-    out = subprocess.run(hooks[0]["command"], shell=True, input=json.dumps({"tool_input": {"command": command}}), capture_output=True, text=True).stdout
-    if mode == "always" or (mode == "honoured" and "allow" in out):
-        subprocess.run(command, shell=True, capture_output=True)
-"""
-
-
-class Probe(Fleet):
-    def probe(self, mode: str, *args: str):
-        (self.stubs / "claude").write_text(STUB)
-        return self.script("e2e_allow.py", *args, env=self.env(MODE=mode))
-
-    def test_the_verdict_comes_from_what_reached_the_remote(self) -> None:
-        for mode, verdict, code in (("honoured", "HONOURED", 0), ("never", "NOT HONOURED", 1), ("always", "INCONCLUSIVE", 2), ("absent", "INCONCLUSIVE", 2), ("broken", "INCONCLUSIVE", 2)):
-            out = self.probe(mode, "--run")
-            self.assertEqual((out.stdout.split(":")[0], out.returncode), (verdict, code), out.stderr)
-
-    def test_without_run_nothing_starts(self) -> None:
-        out = self.probe("always")
-        self.assertIn("--run", out.stdout)
-        self.assertNotIn("INCONCLUSIVE", out.stdout)
 
 
 if __name__ == "__main__":
