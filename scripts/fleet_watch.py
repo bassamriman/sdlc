@@ -14,6 +14,7 @@ import merges
 from pathlib import Path
 
 from fleet_core import _load, _store, active, load_fleet, read_status, waves
+from fleet_delivery import working
 from fleet_disk import warning
 from fleet_single import OUTSIDE, log_for_owner, step, tell_owner
 from fleet_sessions import STUCK_SECONDS, WAKEABLE, listed_sessions, quiet_seconds, session_name, session_state, wake_now
@@ -39,18 +40,21 @@ SCRIPTS = Path(__file__).resolve().parent
 
 
 def stall(root: Path, name: str, row: dict) -> tuple[str, str] | None:
-    """(what identifies this stall, what to tell) for a session waiting on a human, or busy with no output past `stuck_seconds`."""
+    """(what identifies this stall, what to tell) for a session waiting on a human, or busy with no output past `stuck_seconds`
+    while nothing of its own is at work."""
     quiet = quiet_seconds(row)
     if quiet is None:
         return None
     sid = str(row.get("sessionId"))
     opened = f"session {row['name']} ({sid[:8]}) with `claude attach {sid[:8]}` or in claude agents"
+    since = time.strftime("%H:%M", time.localtime(time.time() - quiet))
     if row.get("status") == "waiting" and quiet >= STALL_SECONDS:
         return (f"{row.get('sessionId')}:{row.get('waitingFor')}",
-                f"{name} has waited {int(quiet // 60)} min on you ({row.get('waitingFor') or 'input'}): open {opened}.")
-    if row.get("status") == "busy" and quiet > load_fleet(root).get("stuck_seconds", STUCK_SECONDS):
-        silent = (f"{name} is busy with no output for {int(quiet / 60)} min and is not stopped for you: look at {opened}; "
-                  f"`fleet.py wake {name} --force-restart --run` restarts it, which is the owner's call: a long check is silent too.")
+                f"{name} has waited {int(quiet // 60)} min, since {since}, on you ({row.get('waitingFor') or 'input'}): open {opened}.")
+    if row.get("status") == "busy" and quiet > load_fleet(root).get("stuck_seconds", STUCK_SECONDS) and not working(root, name, row):
+        silent = (f"{name} is listed busy but last wrote to its job record at {since} ({int(quiet / 60)} min ago); no check was "
+                  f"found running and no child process uses the processor. Look first: {opened}. Only if it hangs, "
+                  f"`fleet.py wake {name} --force-restart --run` restarts it (the owner's call).")
         return f"stuck:{row.get('sessionId')}", silent
     return None
 

@@ -2,19 +2,84 @@
 resume is for a process that is gone, or a message that sat unread while the session did nothing."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import subprocess
 import time
 from pathlib import Path
 
 import bus
 import fleet_sessions
 import fleet_wakes
-from fleet_core import _load, _store, load_fleet
+from fleet_core import _load, _store, load_fleet, repo_dir
 
 UNREAD_RESTART_SECONDS = 900
 
 
 RESTART_COOLDOWN_SECONDS = 900
+
+
+PROBE_LIMIT = 10  # seconds: ps and lsof
+
+
+BUSY_CPU = 5.0  # percent, over all of a session's children: idle servers stay under it
+
+
+def probe(command: list[str]) -> str:
+    """What a command printed; empty when it cannot run or does not answer in time."""
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=PROBE_LIMIT, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def processes() -> list[tuple[int, int, float]]:
+    """(pid, parent, percent of a processor) of every process."""
+    found = []
+    for line in probe(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pcpu="]).splitlines():
+        with contextlib.suppress(ValueError):
+            pid, parent, cpu = line.split()
+            found.append((int(pid), int(parent), float(cpu.replace(",", "."))))
+    return found
+
+
+def children_cpu(pid: int) -> float:
+    if pid <= 1:  # everything descends from the first process
+        return 0.0
+    table, family, total = processes(), [pid], 0.0
+    for parent in family:  # grows while it is walked
+        for child, its_parent, cpu in table:
+            if its_parent == parent and child not in family:
+                family.append(child)
+                total += cpu
+    return total
+
+
+def clone_check_runs(root: Path, name: str) -> bool:
+    """A check holds .sdlc/check/running.lock open for as long as it runs. lsof only looks: a probe lock would make a check
+    that is starting wait."""
+    agent = next((a for a in load_fleet(root)["agents"] if a["name"] == name), None)
+    if not agent:
+        return False
+    lock = repo_dir(root, agent) / ".sdlc" / "check" / "running.lock"
+    return lock.exists() and bool(probe(["lsof", "-t", "--", str(lock)]).strip())
+
+
+def holds_slot(root: Path, name: str) -> bool:
+    for slot in (root / ".sdlc" / "slots").glob("*.lock"):
+        holder = _load(slot, {})
+        if isinstance(holder, dict) and holder.get("agent") == name and fleet_sessions.alive(holder):
+            return True
+    return False
+
+
+def working(root: Path, name: str, row: dict) -> str | None:
+    """What shows that a silent session is waiting on its own work, else None."""
+    if holds_slot(root, name) or clone_check_runs(root, name):
+        return "a check runs"
+    if children_cpu(int(row.get("pid") or 0)) >= BUSY_CPU:
+        return "a child process uses the processor"
+    return None
 
 
 def overdue(root: Path, name: str) -> str | None:

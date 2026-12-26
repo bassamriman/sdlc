@@ -115,7 +115,9 @@ def session_state(root: Path, name: str, listing: list[dict] | None = None) -> s
     if row.get("status") == "busy":  # `state` is the session's own last label (working, done, blocked), not liveness
         quiet = quiet_seconds(row)
         limit = load_fleet(root).get("stuck_seconds", STUCK_SECONDS)
-        return "stuck" if quiet is not None and quiet > limit else "busy"
+        import fleet_delivery  # it reads session state from this module
+
+        return "stuck" if quiet is not None and quiet > limit and not fleet_delivery.working(root, name, row) else "busy"
     return "idle" if alive(row) else "stopped"
 
 
