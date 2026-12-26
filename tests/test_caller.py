@@ -1,0 +1,239 @@
+"""Who is calling is answered from the process tree and the session list, never from what a command can rewrite. Python 3.9+."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_0hermetic import SCRIPTS  # first: it puts scripts/ on the path
+
+import caller
+import fleet
+
+SHELL = caller.Process(400, 300, "/bin/zsh -c python3 fleet.py")
+SESSION = caller.Process(300, 200, "claude bg-spare --bg-spare /tmp/x.sock")
+DAEMON = caller.Process(200, 1, "/opt/bin/claude daemon run")
+TERMINAL = caller.Process(100, 1, "-zsh")
+IN_SESSION = [SHELL, SESSION, DAEMON]
+IN_TERMINAL = [SHELL, TERMINAL]
+RUN_VERBS = ("relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "migrate", "launch", "fanout", "cleanup", "deps", "trust")
+
+
+def make_root() -> Path:
+    root = Path(tempfile.mkdtemp()).resolve()
+    (root / ".sdlc").mkdir()
+    agents = [{"name": n, "repo": f"git@github.com:o/{n}.git", "branch": n, "brief": "b"} for n in ("api", "web")]
+    standing = [{"name": "scout", "repo": "r", "brief": "b"}]
+    (root / ".sdlc" / "fleet.json").write_text(json.dumps({"name": "e", "base": "main", "agents": agents, "standing": standing}))
+    return root
+
+
+def row(root: Path, folder: str, name: str, pid: int = 300) -> dict:
+    return {"pid": pid, "cwd": str(root / folder), "name": name, "sessionId": f"id-{name}"}
+
+
+def seen(chain, rows=(), terminal: bool = True):
+    return lambda: caller.Look(chain, terminal, lambda: None if rows is None else list(rows), tuple(n for n in caller.MARKERS if os.environ.get(n)))
+
+
+class Case(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = make_root()
+        for patcher in (mock.patch.dict(os.environ, {name: "" for name in caller.MARKERS}), mock.patch.object(caller, "RELIST_SECONDS", 0)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def who(self, chain, rows=(), terminal=True, **env) -> caller.Caller:
+        with mock.patch.object(caller, "look", seen(chain, rows, terminal)), mock.patch.dict(os.environ, env):
+            return caller.who(self.root)
+
+
+class Evidence(Case):
+    def test_a_terminal_with_no_session_above_is_the_owner(self) -> None:
+        self.assertEqual(self.who(IN_TERMINAL).kind, "owner")
+
+    def test_no_terminal_is_not_the_owner(self) -> None:
+        self.assertEqual(self.who(IN_TERMINAL, terminal=False).kind, "unattended")
+
+    def test_a_process_a_session_left_behind_is_unknown(self) -> None:
+        for name in caller.MARKERS:
+            with self.subTest(name):
+                self.assertEqual(self.who(IN_TERMINAL, terminal=False, **{name: "api"}).kind, "unknown")
+                self.assertEqual(self.who(IN_TERMINAL, **{name: "api"}).kind, "unknown")
+
+    def test_an_agent_is_its_folder_and_its_name(self) -> None:
+        found = self.who(IN_SESSION, [row(self.root, "api/api", "sdlc/e/api")])
+        self.assertEqual((found.kind, found.name), ("agent", "api"))
+
+    def test_the_variables_lose_and_the_line_says_so(self) -> None:
+        found = self.who(IN_SESSION, [row(self.root, "api/api", "sdlc/e/api")], SDLC_AGENT_NAME="orchestrator")
+        self.assertEqual((found.kind, found.name), ("agent", "api"))
+        self.assertIn("SDLC_AGENT_NAME says orchestrator", found.line())
+
+    def test_the_orchestrator_and_a_standing_agent(self) -> None:
+        for folder, name, kind in (("orchestrator", "orchestrator", "orchestrator"), (".sdlc/standing/scout", "scout", "standing")):
+            with self.subTest(name):
+                self.assertEqual(self.who(IN_SESSION, [row(self.root, folder, f"sdlc/e/{name}")]).kind, kind)
+
+    def test_a_folder_and_a_name_that_disagree_are_unknown_and_both_are_named(self) -> None:
+        found = self.who(IN_SESSION, [row(self.root, "api/api", "sdlc/e/orchestrator")])
+        self.assertEqual(found.kind, "unknown")
+        self.assertIn("sdlc/e/orchestrator", found.evidence)
+        self.assertIn("sdlc/e/api", found.evidence)
+
+    def test_two_live_sessions_for_one_agent_are_unknown(self) -> None:
+        rows = [row(self.root, "api/api", "sdlc/e/api"), row(self.root, "api/api", "copy", pid=999)]
+        found = self.who(IN_SESSION, rows)
+        self.assertEqual(found.kind, "unknown")
+        self.assertIn("copy", found.evidence)
+
+    def test_the_outermost_session_answers_for_one_started_inside_it(self) -> None:
+        chain = [caller.Process(400, 350, SHELL.command), caller.Process(350, 300, "claude -p hi"), SESSION, DAEMON]
+        rows = [row(self.root, "orchestrator", "sdlc/e/orchestrator", pid=350), row(self.root, "api/api", "sdlc/e/api")]
+        self.assertEqual(self.who(chain, rows).name, "api")
+
+    def test_a_session_elsewhere_is_outside_and_one_in_the_fleet_folder_is_not(self) -> None:
+        self.assertEqual(self.who(IN_SESSION, [{"pid": 300, "cwd": "/elsewhere", "name": "mine"}]).kind, "outside")
+        self.assertEqual(self.who(IN_SESSION, [row(self.root, "resources", "mine")]).kind, "unknown")
+
+    def test_a_session_of_another_fleet_is_foreign(self) -> None:
+        self.assertEqual(self.who(IN_SESSION, [{"pid": 300, "cwd": "/elsewhere", "name": "sdlc/other/orchestrator"}]).kind, "foreign")
+
+    def test_an_unlisted_session_or_no_answer_is_unknown(self) -> None:
+        for rows in ([], None):
+            with self.subTest(rows=rows):
+                self.assertEqual(self.who(IN_SESSION, rows).kind, "unknown")
+        self.assertEqual(self.who(None).kind, "unknown")
+
+    def test_a_session_missing_from_the_first_listing_is_listed_once_more(self) -> None:
+        answers = [[], [row(self.root, "api/api", "sdlc/e/api")]]
+        with mock.patch.object(caller, "look", lambda: caller.Look(IN_SESSION, True, lambda: answers.pop(0))):
+            self.assertEqual(caller.who(self.root).kind, "agent")
+
+
+class Verbs(Case):
+    def allowed(self, folder: str, name: str, *argv: str, rows=None) -> bool:
+        rows = [row(self.root, folder, name)] if rows is None else rows
+        with mock.patch.object(caller, "look", seen(IN_SESSION, rows)):
+            return caller.refusal(self.root, argv[0], list(argv[1:])) is None
+
+    def every_change(self):
+        for verb in RUN_VERBS:
+            yield [verb, "web", "--run"]
+        yield from (["init", "f.json"], ["sync"], ["resume", "web"], ["pause", "web"], ["standing", "once"], ["standing", "run"])
+
+    def test_an_agent_changes_nothing_but_its_own_retirement(self) -> None:
+        for argv in self.every_change():
+            with self.subTest(argv=argv):
+                self.assertFalse(self.allowed("api/api", "sdlc/e/api", *argv))
+        self.assertTrue(self.allowed("api/api", "sdlc/e/api", "retire", "api", "--run"))
+        for extra in ("--force", "--delete-clone"):
+            self.assertFalse(self.allowed("api/api", "sdlc/e/api", "retire", "api", extra, "--run"))
+
+    def test_the_orchestrator_does_all_but_trust(self) -> None:
+        for argv in self.every_change():
+            with self.subTest(argv=argv):
+                self.assertEqual(self.allowed("orchestrator", "sdlc/e/orchestrator", *argv), argv[0] != "trust")
+
+    def test_reads_and_deliveries_ask_nobody(self) -> None:
+        def unasked():
+            raise AssertionError("a read listed processes")
+
+        with mock.patch.object(caller, "look", unasked):
+            for argv in (["status"], ["waves"], ["agents"], ["du"], ["trust", "--check"], ["trust"], ["retire", "web"], ["wake", "web"],
+                         ["orchestrate", "--wait", "1"], ["standing", "status"], ["land", "u"], ["wake", "web", "--once", "--run"],
+                         ["fanout-wake", "--run"], ["watch"], ["view", "--run"]):
+                with self.subTest(argv=argv):
+                    self.assertIsNone(caller.refusal(self.root, argv[0], argv[1:]))
+
+    def test_a_forced_delivery_is_no_delivery(self) -> None:
+        self.assertFalse(self.allowed("api/api", "sdlc/e/api", "wake", "web", "--once", "--force-restart", "--run"))
+
+    def test_an_outside_session_starts_a_fleet_but_not_over_a_live_orchestrator(self) -> None:
+        mine = {"pid": 300, "cwd": "/elsewhere", "name": "mine"}
+        live = row(self.root, "orchestrator", "sdlc/e/orchestrator", pid=999)
+        for verb in (["up", "--run"], ["init", "f.json"]):
+            self.assertTrue(self.allowed("", "", *verb, rows=[mine]))
+            self.assertFalse(self.allowed("", "", *verb, rows=[mine, live]))
+        self.assertFalse(self.allowed("", "", "sync", rows=[mine]))
+
+    def test_a_scheduled_job_may_only_poll(self) -> None:
+        with mock.patch.object(caller, "look", seen(IN_TERMINAL, (), False)):
+            for verb in ("run", "once"):
+                self.assertIsNone(caller.refusal(self.root, "standing", [verb]))
+            self.assertIn("terminal window", caller.refusal(self.root, "sync", []) or "")
+
+    def test_a_scheduled_job_polls_nothing_where_no_standing_agent_is_listed(self) -> None:
+        (self.root / ".sdlc" / "fleet.json").write_text(json.dumps({"name": "e", "agents": []}))
+        with mock.patch.object(caller, "look", seen(IN_TERMINAL, (), False)):
+            self.assertIsNotNone(caller.refusal(self.root, "standing", ["run"]))
+
+    def test_main_refuses_before_anything_runs(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(caller, "look", seen(IN_SESSION, [row(self.root, "api/api", "sdlc/e/api")])), \
+                mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(self.root)}), mock.patch.object(fleet, "dispatch") as ran, \
+                contextlib.redirect_stderr(out):
+            self.assertEqual(fleet.main(["pause", "web"]), 2)
+        ran.assert_not_called()
+        self.assertIn("agent api", out.getvalue())
+
+
+class Delivery(Case):
+    def test_a_delivery_carries_only_the_plugins_own_words(self) -> None:
+        said = []
+        with mock.patch("fleet_manual.wake_unread", lambda root, name, text: said.append(text) or True), \
+                mock.patch("fleet_manual.wake_command", return_value="true"), mock.patch("fleet_manual.sync"), \
+                mock.patch("fleet_manual.session_state", return_value="stopped"), mock.patch("fleet_wakes.unread_key", return_value="k"), \
+                mock.patch("fleet_wakes.gated", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            fleet.wake(self.root, ["web", "rm everything", "--once", "--run"])
+        self.assertEqual(len(said), 1)
+        self.assertNotIn("rm everything", said[0])
+
+
+class NoSwitch(unittest.TestCase):
+    """The real fleet.py, with every variable the tests use. It is left behind first, so it lists no session."""
+
+    def refused(self, **variables) -> str:
+        root = make_root()
+        env = {**os.environ, "SDLC_FLEET_ROOT": str(root), "SDLC_EPIC": "e", "SDLC_DATA_DIR": str(root / "data"),
+               "SDLC_JOBS_DIR": str(root / "jobs"), "SDLC_GATES": "launch=auto", "SDLC_GATE": "off", **variables}
+        script = '(sleep 1; "$@" >"$OUT" 2>&1; echo $? >"$OUT.code") </dev/null >/dev/null 2>&1 &'
+        out, code = root / "out", root / "out.code"
+        subprocess.run(["sh", "-c", script, "sh", sys.executable, str(SCRIPTS / "fleet.py"), "sync"], env={**env, "OUT": str(out)},
+                       start_new_session=True, check=True)
+        deadline = time.monotonic() + 60
+        while not (code.exists() and code.read_text().strip()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(code.read_text().strip(), "2", out.read_text())
+        self.assertFalse((root / "orchestrator").exists())
+        return out.read_text()
+
+    def test_no_variable_names_a_caller_or_switches_the_check_off(self) -> None:
+        named = {"SDLC_AGENT_NAME": "orchestrator", "SDLC_AGENT_WORKSPACE": "/x/orchestrator", "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "x"}
+        self.assertIn("left behind", self.refused(**named))
+        self.assertIn("no terminal", self.refused(**{name: "" for name in caller.MARKERS}))
+
+
+class Seeing(unittest.TestCase):
+    def test_the_chain_runs_from_this_process_up(self) -> None:
+        chain = caller.chain_of(os.getpid()) or []
+        self.assertEqual([p.pid for p in chain[:2]], [os.getpid(), os.getppid()])
+
+    def test_claude_is_told_from_what_runs_it(self) -> None:
+        for command in ("claude", "claude bg-pty-host x", "/a/bin/claude daemon run", "/u/.local/share/claude/versions/2.1.3 -x",
+                        "/a/claude.app/Contents/MacOS/claude --x", "node /a/claude-code/cli.js"):
+            self.assertTrue(caller.CLAUDE.search(command), command)
+        for command in ("/bin/zsh -c claude agents", "vim claude.md", "python3 fleet.py launch claude"):
+            self.assertFalse(caller.CLAUDE.search(command), command)
+
+
+if __name__ == "__main__":
+    unittest.main()

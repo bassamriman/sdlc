@@ -13,6 +13,7 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import caller
 import test_leftovers
 
 test_leftovers.claim()  # before anything below, or any later module, makes a temporary folder
@@ -33,6 +34,10 @@ if shutil.which("git") == "/usr/bin/git" and Path("/usr/bin/xcrun").exists():
     found = subprocess.run(["/usr/bin/xcrun", "-f", "git"], capture_output=True, text=True, check=False).stdout.strip()
     if found and Path(found).exists():
         (STUBS / "git").symlink_to(found)
+
+
+# nor a look at the real processes and sessions: a test is the owner at a terminal, unless it says otherwise
+caller.look = lambda: caller.Look([caller.Process(2, 1, "-zsh")], True, list)
 
 
 class Hermetic(unittest.TestCase):

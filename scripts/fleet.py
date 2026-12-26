@@ -15,6 +15,7 @@ import time  # noqa: F401  (tests patch fleet.time)
 from pathlib import Path
 
 import bus  # noqa: F401
+import caller
 import gates  # noqa: F401
 import trust
 import fleet_standing
@@ -193,6 +194,13 @@ def usage(cmd: str) -> int:
     return 0 if out is sys.stdout else 2
 
 
+def refused(root: Path | None, cmd: str, args: list[str]) -> bool:
+    """Says why this caller may not do it."""
+    if why := caller.refusal(root, cmd, args):
+        print(why, file=sys.stderr)
+    return bool(why)
+
+
 def main(argv: list[str]) -> int:
     cmd, args = (argv[0] if argv else "status"), argv[1:]
     if cmd not in VERBS:
@@ -202,13 +210,19 @@ def main(argv: list[str]) -> int:
             print("usage: fleet.py init <fleet.json> [--root <dir>]")
             return 0 if args and args[0] in ("-h", "--help") else 2
         root_arg = Path(args[args.index("--root") + 1]) if "--root" in args else None
+        if refused(root_arg or Path(args[0]).resolve().parent, cmd, args):
+            return 2
         print(json.dumps(init(Path(args[0]), root_arg), indent=2))
         return 0
     root = find_root(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()))
     if root is None and cmd == "up":
+        if refused(None, cmd, args):
+            return 2
         root = bootstrap(Path(os.environ.get("SDLC_FLEET_ROOT") or Path.cwd()).resolve(), epic_name(args))
     if root is None:
         print("no .sdlc/fleet.json found here or above; run: fleet.py init <fleet.json>")
+        return 2
+    if refused(root, cmd, args):
         return 2
     return dispatch(root, cmd, args)
 
