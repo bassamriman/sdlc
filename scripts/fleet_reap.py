@@ -59,10 +59,9 @@ def carry(old: Path, new: Path, skip: set | frozenset = frozenset(CLEAN_DEFAULT)
 
 
 def woken_lately(root: Path, name: str) -> bool:
-    """Read or not: its prompt hook reads the messages as the turn starts. The wake to finish after a merge does not count,
-    since an agent that has saved done since has been at work long enough to be listed."""
-    entries = _load(fleet_wakes.ledger_file(root, name), {}).items()
-    return any(time.time() - e.get("at", 0) < WOKEN_GRACE for key, e in entries if not key.startswith("landed:"))
+    """Read or not: its prompt hook reads the messages as the turn starts, before the listing shows it."""
+    entries = _load(fleet_wakes.ledger_file(root, name), {}).values()
+    return any(time.time() - e.get("at", 0) < WOKEN_GRACE for e in entries)
 
 
 def keep_reason(root: Path, fleet: dict, agent: dict) -> str | None:

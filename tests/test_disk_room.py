@@ -360,12 +360,6 @@ class Release(Claude):
         self.assertEqual(self.reap(root)["removed"], [])
         self.assertTrue(repo.exists())
 
-    def test_the_wake_to_finish_after_a_merge_holds_nothing_once_done(self) -> None:
-        root = make_fleet()
-        self.done(root)
-        fleet_wakes.record(root, "a", ["landed:x"], "sent")  # woken to finish, which it now has
-        self.assertEqual([r["agent"] for r in self.reap(root)["removed"]], ["a"])
-
     def test_the_kept_line_is_said_once_per_message(self) -> None:
         root = make_fleet()
         self.done(root)

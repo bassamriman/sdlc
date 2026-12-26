@@ -38,8 +38,8 @@ was sent to everyone before the agent saved done. One sent to everyone after tha
 nothing. "Saved done" is the time the saved context was last written; with no such time, or one later than now, the folder
 is kept. The kept line appears in the step's output once per message, and the same line goes to the orchestrator as one
 message, because a step the watcher runs has no reader. A folder is also kept for five minutes after a wake of its
-agent, read or not, since a resumed session reads its messages before it is listed; the wake to finish after a merge does
-not count. A retired agent is never
+agent, read or not, since a resumed session reads its messages before it is listed. The price: when that wake was the epic's
+last step, the watcher ends and the folder waits for the next `orchestrate` or `cleanup`. A retired agent is never
 woken, so its line says the folder stays; no command is offered, because deleting a clone by hand skips the archive and
 the record that keeps the agent done. A dry run always shows it. `prune --done` and `retire` are
 unchanged: they remove no session they kept before.
