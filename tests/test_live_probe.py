@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -488,6 +489,22 @@ class Guards(Probe):
         verdict = live_probe.attempt(live_probe.Part("x", "?", 0.0, fails), running.Ledger(time.monotonic() + 9), self.tmp / "x")
         self.assertEqual(verdict.answer, running.Answer.UNCLEAR)
         self.assertEqual(verdict.sentence, "the probe itself failed (RuntimeError)")
+
+    def test_a_start_with_no_usable_id_is_named_when_the_listing_does_not_have_it(self) -> None:
+        own = background.Own(self.tmp, running.Ledger(time.monotonic() + 9), {"sdlc-probe-a": None})
+        with unittest.mock.patch.object(background, "listed", return_value=[]):
+            self.assertEqual(own.remove(), ["sdlc-probe-a"])
+
+    def test_a_second_ctrl_c_does_not_cut_the_ending_of_a_session_short(self) -> None:
+        process = subprocess.Popen(["sleep", "60"], start_new_session=True, stdout=subprocess.PIPE, text=True)
+
+        def interrupted(pid: int) -> list:
+            os.kill(os.getpid(), signal.SIGINT)
+            return []
+
+        with unittest.mock.patch.object(running, "descendants", interrupted):
+            running.end(process)
+        self.assertIsNotNone(process.poll())
 
     def test_a_failing_stop_still_removes_the_others(self) -> None:
         own = background.Own(self.tmp, running.Ledger(time.monotonic() + 9), {"a": "aaaa", "b": "bbbb"})

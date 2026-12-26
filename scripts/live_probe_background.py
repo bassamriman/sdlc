@@ -81,8 +81,8 @@ class Own:
         self.ledger.spent += SESSION_USD
         said = claude(work, *asked, *SHUT_OUT.flags, "--bg", "--model", MODEL, "--name", name, prompt)
         if said.returncode != 0:
-            del self.ids[name]
             if "Workspace not trusted" in said.stdout + said.stderr:
+                del self.ids[name]
                 raise SessionFailed("the folder is not trusted by Claude Code, so no background session started")
             raise SessionFailed(f"claude --bg ended with code {said.returncode}")
         printed = re.search(r"backgrounded\W+([0-9a-f]{4,})\b", said.stdout)
@@ -113,7 +113,7 @@ class Own:
             one = known or identifier(self.entry(entries or [], name).get("id"))
             if one:
                 ids[one] = name
-            elif entries is None:
+            else:
                 unknown.append(name)
         return unknown + [one for one in ids if not removed(self.folder, one)]
 

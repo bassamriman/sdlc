@@ -125,6 +125,7 @@ nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
 |---|---|---|
 | a session, or a command it started, outliving the run | `scripts/live_probe_run.py` `end` | fixed: its group and its descendants are killed |
 | a second Ctrl-C cutting a clean-up short | `scripts/live_probe_run.py` `unstoppable` | fixed: signals ignored meanwhile |
+| a start with no usable id dropped without a word | `scripts/live_probe_background.py` `Own.remove` | fixed: its name is printed |
 | a listing that fails taken for no session | `scripts/live_probe_background.py` `Own.remove` | fixed: ids kept from the start, unconfirmed ones named |
 | a command a session detaches and leaves behind after it ends | `scripts/live_probe_run.py` `output_of` | deferred: only its own process group can still be found then |
 | a model's words or a path in the published result | `scripts/live_probe.py` `attempt` | fixed: only the kind of an error is kept |

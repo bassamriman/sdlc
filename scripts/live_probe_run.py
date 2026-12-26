@@ -119,17 +119,6 @@ def gathered(process: subprocess.Popen) -> None:
         pass
 
 
-def end(process: subprocess.Popen) -> None:
-    """Ask the session to stop, then kill it and everything it started."""
-    family = descendants(process.pid)
-    signalled(os.killpg, process.pid, signal.SIGTERM)
-    gathered(process)
-    for pid in family:
-        signalled(os.kill, pid, signal.SIGKILL)
-    signalled(os.killpg, process.pid, signal.SIGKILL)
-    gathered(process)
-
-
 @contextlib.contextmanager
 def unstoppable() -> Generator[None, None, None]:
     """A clean-up that a second Ctrl-C or a closing terminal does not cut short."""
@@ -140,6 +129,18 @@ def unstoppable() -> Generator[None, None, None]:
     finally:
         for name, handler in zip(names, before):
             signal.signal(name, handler)
+
+
+def end(process: subprocess.Popen) -> None:
+    """Ask the session to stop, then kill it and everything it started."""
+    with unstoppable():
+        family = descendants(process.pid)
+        signalled(os.killpg, process.pid, signal.SIGTERM)
+        gathered(process)
+        for pid in family:
+            signalled(os.kill, pid, signal.SIGKILL)
+        signalled(os.killpg, process.pid, signal.SIGKILL)
+        gathered(process)
 
 
 def output_of(session: Session, seconds: float) -> tuple:
