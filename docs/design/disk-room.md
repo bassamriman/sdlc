@@ -15,7 +15,7 @@ A job folder is an agent's when its own state record carries the fleet's session
 when its id is in the session listing or the saved sessions file. A record is an agent's when its id is one of those, or
 it sits in the records folder of the agent's own workspace (which finds sessions whose job record is already gone).
 
-The walk has one time limit: 60 seconds for `du`, which a person asks for and which says so on stderr, and 3 seconds inside
+The walk has one time limit: 60 seconds for `du`, which a person asks for and which says so on stderr before any walk, and 3 seconds inside
 a refusal and a warning. What is quick is read first, records then workspaces and shared, in at most half of the time; the
 job folders follow in turns, each an equal share of what is left, the unfinished going round again, so a big one cannot
 starve the rest. A sum cut short says "at least", one of which nothing was read says "not measured", and a row with such a
