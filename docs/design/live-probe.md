@@ -40,6 +40,43 @@ flowchart LR
 - The hook that is too slow has a limit of 2 s and sleeps 20 s, so that slow is not taken for blocked.
 - `review` judges the run outside auto mode; the auto mode run only adds where a handed-over report was.
 
+## Connectors, sandbox and background
+
+```mermaid
+flowchart LR
+    K[connectors: with and without --strict-mcp-config] --> I[init event: counts per source only]
+    B[sandbox: five commands in a linked worktree, sandbox off then on] --> D[(refs and files on disk)]
+    G[background: bg, stop, resume with no flags, and a manual mode prompt] --> D
+    G --> A[claude agents --json: state, status, waitingFor]
+```
+
+`background` runs only as `--run --only background --folder <trusted folder>`:
+
+```mermaid
+sequenceDiagram
+    participant P as live_probe.py
+    participant F as new folder inside the trusted folder
+    participant C as claude
+    P->>C: --bg --settings hook --name unique (stdin closed)
+    alt folder not trusted
+        C-->>P: Workspace not trusted, nothing starts
+    else
+        C->>F: touch first.txt, hook logs
+        P->>C: stop, then --resume id --bg with no settings
+        C->>F: touch second.txt, does the hook log?
+        P->>C: --bg in manual mode, touch blocked.txt
+        P->>C: agents --json --all: state, status, waitingFor
+    end
+    P->>C: stop and rm each session it named, by its id, also after Ctrl-C
+    Note over P: an id that will not go is named on the screen
+```
+
+- Trust given to a folder covers the folders below it, except a git repository nested inside, so the probe's folder
+  there is no repository and the question about a linked worktree's own settings is answered "not possible to try".
+- `--bg` takes no budget and no turn limit and reports no cost. The time limit bounds it, and each start counts as one
+  session's cap (0.60 USD for the three). Claude Code keeps the removed sessions' conversations.
+- `sandbox` judges "yes" when the commit and the local push work and the write outside is blocked.
+
 ## State of one part
 
 ```mermaid
@@ -66,7 +103,7 @@ classDiagram
 
 ## API
 
-`live_probe.py [--run] [--only <part>]`. Without `--run` it prints the parts, the limits and where it works, and starts
+`live_probe.py [--run] [--only <part>] [--folder <trusted folder>]` (`--folder` only with `--only background`). Without `--run` it prints the parts, the limits and where it works, and starts
 nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
 
 ## Choices
@@ -83,4 +120,6 @@ nothing. Exit 0 after a run, whatever the answers; 2 when refused or misused.
 | a session outliving the run | `scripts/live_probe_run.py` `output_of` | fixed: its process group is killed |
 | a model's words or a path in the published result | `scripts/live_probe.py` `attempt` | fixed: only the kind of an error is kept |
 | removing more than this run made | `scripts/live_probe.py` `removed` | fixed: only the path `mkdtemp` returned |
+| a connector's name reaching the screen or the file | `scripts/live_probe_session.py` `counted` | fixed: counts only |
+| removing a background session this run did not start | `scripts/live_probe_background.py` `Own.remove` | fixed: only ids listed under the names it made |
 | the flags and events behave unlike the documentation | every part | deferred: only the owner's run can show it |

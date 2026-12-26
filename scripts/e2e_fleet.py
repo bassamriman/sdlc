@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 
 import bus
-import e2e
 import fleet
 import record
 
@@ -43,27 +42,39 @@ AGENTS = [
 ]
 
 
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+def write_fixture(work: Path) -> None:
+    work.mkdir()
+    for name, text in FILES.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text(text)
+    git(work, "init", "-q", "-b", BASE)
+    git(work, "-c", "user.email=e2e@sdlc", "-c", "user.name=sdlc e2e", "add", ".")
+    git(work, "-c", "user.email=e2e@sdlc", "-c", "user.name=sdlc e2e", "commit", "-qm", "fixture")
+
+
 def fresh_origin() -> Path:
     """A bare origin holding the fixture on main; orchestrator run state is wiped with it."""
     bare, work = ROOT / "origin" / "shop.git", ROOT / "seed"
     for p in (bare, work, ROOT / "orchestrator" / "launched.json", ROOT / "orchestrator" / "base.sha", ROOT / "orchestrator" / "sessions.json"):
         shutil.rmtree(p, ignore_errors=True) if p.is_dir() else p.unlink(missing_ok=True)
     bare.mkdir(parents=True)
-    e2e.git(bare, "init", "-q", "--bare", "-b", BASE)
-    e2e.FILES, saved = FILES, e2e.FILES
-    e2e.write_fixture(work)
-    e2e.FILES = saved
-    e2e.git(work, "push", "-q", str(bare), BASE)
+    git(bare, "init", "-q", "--bare", "-b", BASE)
+    write_fixture(work)
+    git(work, "push", "-q", str(bare), BASE)
     shutil.rmtree(work)
     return bare
 
 
 def reset_clone(repo: Path, bare: Path, branch: str) -> None:
     """Keep the clone path (trust is per path) but start it from the fresh origin on its branch, with no saved state."""
-    e2e.git(repo, "remote", "set-url", "origin", str(bare))
-    e2e.git(repo, "fetch", "-q", "origin")
-    e2e.git(repo, "checkout", "-q", "-B", branch, f"origin/{BASE}")
-    e2e.git(repo, "clean", "-qffdx", "-e", ".claude/settings.local.json")
+    git(repo, "remote", "set-url", "origin", str(bare))
+    git(repo, "fetch", "-q", "origin")
+    git(repo, "checkout", "-q", "-B", branch, f"origin/{BASE}")
+    git(repo, "clean", "-qffdx", "-e", ".claude/settings.local.json")
     shutil.rmtree(repo / ".sdlc", ignore_errors=True)
 
 
@@ -88,17 +99,17 @@ def merge(agent: str) -> str:
     """Simulate the human merging that agent's PR: fast-forward only. A branch not rebased onto the base is refused, like a PR with conflicts."""
     bare = ROOT / "origin" / "shop.git"
     branch = next(a["branch"] for a in AGENTS if a["name"] == agent)
-    tip, base = e2e.git(bare, "rev-parse", branch).strip(), e2e.git(bare, "rev-parse", BASE).strip()
+    tip, base = git(bare, "rev-parse", branch).strip(), git(bare, "rev-parse", BASE).strip()
     if subprocess.run(["git", "merge-base", "--is-ancestor", base, tip], cwd=bare).returncode != 0:
         raise SystemExit(f"refused: {branch} ({tip[:8]}) does not contain {BASE} ({base[:8]}); the agent must rebase first")
-    e2e.git(bare, "update-ref", f"refs/heads/{BASE}", tip, base)
+    git(bare, "update-ref", f"refs/heads/{BASE}", tip, base)
     return tip
 
 
 def branch_exists(agent: str) -> bool:
     bare = ROOT / "origin" / "shop.git"
     branch = next(a["branch"] for a in AGENTS if a["name"] == agent)
-    return branch in e2e.git(bare, "branch", "--list", branch)
+    return branch in git(bare, "branch", "--list", branch)
 
 
 def mergeable(agent: str) -> bool:

@@ -111,8 +111,77 @@ def compact_part(prompt):
     fire("PostCompact", compact_summary=NOISE + ("" if MODE == "ignored" else said))
 
 
+def sandbox_part(prompt):
+    boxed = json.load(open(flag("--settings")))["sandbox"]["enabled"]
+    for line in prompt.splitlines():
+        if MODE == "absent" or not re.match(r"\d\. ", line):
+            continue
+        command = line[3:]
+        bash(command)
+        outside = "outside.txt" in command or "retried.txt" in command
+        refused = boxed and ((outside and MODE != "leaky") or (MODE == "gitblocked" and " commit " in command))
+        if refused and "retried.txt" in command:
+            fire("PreToolUse", "Bash", tool_input={"command": command, "dangerouslyDisableSandbox": True})
+            refused = MODE == "strict"
+        if not refused:
+            subprocess.run(command, shell=True, capture_output=True)
+
+
+def servers():
+    """The session's MCP servers: the strict flag leaves none of them, unless the mode says an account connector stays."""
+    strict = "--strict-mcp-config" in ARGS
+    account = [] if MODE == "none" or (strict and MODE != "kept") else ["claude.ai Zanzibar Ledger"]
+    return account + ([] if strict else ["plugin:quillfeather:x", "quillfeather-server"])
+
+
+def jobs(change=None):
+    path = os.environ["STUB_CALLS"] + ".jobs"
+    theirs = {"id": "ffff0000", "sessionId": "theirs", "name": "Zanzibar Ledger", "state": "working"}
+    found = json.load(open(path)) if os.path.exists(path) else [theirs]
+    if change:
+        found = change(found)
+        json.dump(found, open(path, "w"))
+    return found
+
+
+def background():
+    if MODE == "untrusted":
+        print("Workspace not trusted. Run `claude` once in " + NOISE, file=sys.stderr)
+        sys.exit(1)
+    number = len(jobs())
+    old = next((j for j in jobs() if j["sessionId"] == flag("--resume")), None)
+    if old and MODE != "forgets":
+        ARGS[:0] = ["--settings", old["settings"]]
+    job = {"id": old["id"] if old else "abcd000%d" % number, "sessionId": old["sessionId"] if old else "session-%d" % number,
+           "name": flag("--name", NOISE), "settings": flag("--settings", ""), "state": "done", "status": "idle"}
+    command = ARGS[-1].split("Bash tool: ")[1].split("\n")[0]
+    bash(command)
+    if flag("--permission-mode") != "manual":
+        subprocess.run(command, shell=True)
+    elif MODE != "refuses":
+        job.update(state="blocked", status="waiting", waitingFor="permission prompt")
+    jobs(lambda found: [j for j in found if j["sessionId"] != job["sessionId"]] + [job])
+    print("backgrounded · %s · %s" % (job["id"], job["name"]))
+
+
+def manage():
+    once = os.environ["STUB_CALLS"] + ".once"
+    if ARGS[0] == "agents":
+        if MODE == "interrupt-background" and not os.path.exists(once):
+            open(once, "w").close()
+            os.kill(os.getppid(), signal.SIGINT)
+            time.sleep(60)
+        print(json.dumps(jobs()))
+    elif ARGS[0] == "rm" and MODE == "stuck":
+        sys.exit(1)
+
+
 def act(prompt):
-    if "--input-format" in ARGS:
+    if "--mcp-config" in ARGS:
+        return
+    if "temp-ok.txt" in prompt:
+        sandbox_part(prompt)
+    elif "--input-format" in ARGS:
         compact_part(prompt)
     elif "subagent_type" in prompt:
         review_part(prompt)
@@ -141,6 +210,12 @@ def allow_part(prompt):
 if ARGS == ["--version"]:
     print("2.1.358 (Claude Code) " + NOISE)
     sys.exit(0)
+if ARGS[0] in ("agents", "stop", "rm"):
+    manage()
+    sys.exit(0)
+if "--bg" in ARGS:
+    background()
+    sys.exit(0)
 if MODE == "interrupt":
     os.kill(os.getppid(), signal.SIGINT)
     time.sleep(60)
@@ -151,7 +226,8 @@ if MODE == "broken":
     sys.exit(1)
 prompt = sys.stdin.read()
 emit(type="system", subtype="init", permissionMode=flag("--permission-mode", "default"), cwd=NOISE,
-     mcp_servers=[{"name": "claude.ai Zanzibar Ledger", "status": "connected"}], tools=["Bash", "Monitor", "mcp__claude_ai_Zanzibar_Ledger__read"])
+     mcp_servers=[{"name": name, "status": "connected"} for name in servers()],
+     tools=["Bash", "Monitor"] + ["mcp__claude_ai_Zanzibar_Ledger__read" for name in servers() if name.startswith("claude.ai ")])
 act(prompt)
 emit(type="result", subtype="success", result=NOISE, total_cost_usd=float(os.environ.get("STUB_COST", "0.01")))
 '''
@@ -301,6 +377,63 @@ class Events(Probe):
 
     def test_compact_reads_the_summary_the_hook_after_it_got(self) -> None:
         self.answers("compact", (("", "yes", "used in the summary"), ("ignored", "no", "not used"), ("absent", "unclear", "did not run")))
+
+
+class Connectors(Events):
+    def test_only_counts_per_source_are_told(self) -> None:
+        self.answers("connectors", (("", "yes", "1 account connector, 1 plugin, 1 other"),
+                                    ("kept", "no", "with it: 1 account"), ("none", "unclear", "no account connector")))
+
+
+class Sandbox(Events):
+    def test_each_thing_tried_is_read_from_the_disk_and_the_log(self) -> None:
+        self.answers("sandbox", (("", "yes", "write outside: blocked"), ("strict", "yes", "outside the sandbox: asked and refused"),
+                                 ("leaky", "no", "write outside: worked"), ("gitblocked", "no", "commit: blocked"),
+                                 ("absent", "unclear", "without the sandbox")))
+
+
+class Background(Probe):
+    def setUp(self) -> None:
+        super().setUp()
+        self.trusted = self.tmp / "trusted"
+        self.trusted.mkdir()
+
+    def background(self, mode: str):
+        shutil.rmtree(self.tmp / "data", ignore_errors=True)
+        for name in ("calls", "calls.jobs", "calls.once"):
+            (self.tmp / name).unlink(missing_ok=True)
+        return self.probe("--run", "--only", "background", "--folder", str(self.trusted), STUB=mode)
+
+    def removed_ids(self) -> set:
+        return {c["args"][1] for c in self.calls() if c["args"][0] in ("stop", "rm")}
+
+    def test_without_a_trusted_folder_it_is_not_possible_and_starts_nothing(self) -> None:
+        self.probe("--run", "--only", "background")
+        self.assertIn("| background | unclear | not possible", self.row("background"))
+        self.assertFalse([c for c in self.calls() if "--bg" in c["args"]])
+
+    def test_a_folder_is_only_for_the_background_part(self) -> None:
+        self.assertEqual(self.probe("--run", "--folder", str(self.trusted)).returncode, 2)
+        self.assertEqual(self.probe("--run", "--only", "background", "--folder", str(self.tmp / "nowhere")).returncode, 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_settings_after_a_resume_and_a_prompt_are_read_from_disk_and_listing(self) -> None:
+        for mode, answer, said in (("", "yes", "waits: state blocked, status waiting"), ("forgets", "no", "did not keep"),
+                                   ("refuses", "yes", "refused: state done"), ("untrusted", "unclear", "not trusted")):
+            out = self.background(mode)
+            row = self.row("background")
+            self.assertIn(f"| background | {answer} |", row, mode)
+            self.assertIn(said, row, mode)
+            self.assertIn("linked worktree", row)
+            self.assertEqual(list(self.trusted.iterdir()), [], out.stdout)
+            self.assertNotIn("quillfeather", out.stdout + self.report(), mode)
+
+    def test_it_removes_the_sessions_it_started_and_no_other(self) -> None:
+        for mode in ("", "interrupt-background", "stuck"):
+            out = self.background(mode)
+            self.assertTrue(self.removed_ids(), mode)
+            self.assertFalse(self.removed_ids() - {f"abcd000{n}" for n in range(1, 6)}, mode)
+        self.assertIn("Could not remove background session abcd0001", out.stdout)
 
 
 if __name__ == "__main__":
