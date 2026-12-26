@@ -17,6 +17,9 @@ import caller
 import test_leftovers
 
 test_leftovers.claim()  # before anything below, or any later module, makes a temporary folder
+# a run started inside a fleet session must not act as that session: hooks and the bus write wherever these point
+for name in ("SDLC_FLEET_ROOT", "SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE"):
+    os.environ.pop(name, None)
 REAL_HOME = os.environ.get("HOME", "")
 SANDBOX = tempfile.mkdtemp(prefix="sdlc-test-home-")
 os.environ["HOME"] = SANDBOX
@@ -46,6 +49,19 @@ class Hermetic(unittest.TestCase):
         out = subprocess.run([sys.executable, str(SCRIPTS / "record.py"), "status"], capture_output=True, text=True, env=bare, check=False).stdout
         self.assertIn(SANDBOX, out)
         self.assertNotIn(str(Path(REAL_HOME) / ".local/share/sdlc"), out)
+
+
+    def test_a_run_started_inside_an_agents_session_writes_nothing_into_its_fleet(self) -> None:
+        fleet = Path(tempfile.mkdtemp())
+        (fleet / ".sdlc").mkdir()
+        (fleet / ".sdlc" / "fleet.json").write_text('{"name": "e", "agents": [{"name": "api"}]}')
+        inside = {**os.environ, "SDLC_FLEET_ROOT": str(fleet), "SDLC_AGENT_NAME": "api", "SDLC_AGENT_WORKSPACE": str(fleet / "api")}
+        death = ('{"hook_event_name": "StopFailure", "error": "rate_limit", '
+                 '"session_id": "cccccccc-1111-2222-3333-444444444444"}')
+        script = f"import json, test_0hermetic, record; record.from_event(json.loads({death!r}))"
+        subprocess.run([sys.executable, "-c", script], cwd=Path(__file__).parent, env=inside, check=True, timeout=60,
+                       capture_output=True)
+        self.assertEqual(sorted(p.name for p in fleet.iterdir()), [".sdlc"])
 
 
 if __name__ == "__main__":

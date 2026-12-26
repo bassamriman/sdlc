@@ -2,13 +2,14 @@
 session they belong to. Variables only ever narrow the answer, and no evidence is never the owner. Not a sandbox. Python 3.9+."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -17,9 +18,11 @@ from fleet_file import AGENT_NAME
 CLAUDE = re.compile(r"^(?:\S*/)?claude(?:\s|$)|^\S*/claude/versions/|^\S*/claude\.app/Contents/MacOS/claude(?:\s|$)|^\S*node\S*\s+\S*/claude-code/cli\.js")
 MARKERS = ("SDLC_AGENT_NAME", "SDLC_AGENT_WORKSPACE", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID")  # a session hands these down
 PS_SECONDS, LIST_SECONDS, RELIST_SECONDS = 10, 20, 2.0
+MESSAGE_SECONDS = 5  # a message is not held up as long as a verb
 ALWAYS = frozenset({"init", "sync", "resume", "pause"})
 WITH_RUN = frozenset({"relaunch", "reset", "rename", "wake", "orchestrate", "up", "prune", "retire", "migrate", "trust", "launch",
                       "fanout", "cleanup", "deps"})
+UNANSWERED = "claude agents could not be asked"
 STARTS = ("init", "up")  # what /sdlc:orchestrate needs from a session outside the fleet
 
 
@@ -43,6 +46,7 @@ class Caller(NamedTuple):
     orchestrator_live: bool = False
     contradiction: str = ""
     polls: bool = False  # fleet.json lists a standing agent
+    unlisted: bool = False  # the processes or the sessions gave no answer
 
     def line(self) -> str:
         said = f"{self.kind} {self.name}".strip()
@@ -216,19 +220,19 @@ def session_above(seen: Look) -> tuple[dict, list] | str:
         time.sleep(RELIST_SECONDS)  # a session that was just resumed is missing for some seconds
         rows = seen.sessions()
     if rows is None:
-        return "claude agents could not be asked"
+        return UNANSWERED
     row = next((r for pid in above for r in rows if r.get("pid") == pid), None)
     return (row, rows) if row else "a claude process is above, and claude agents lists none of them"
 
 
 def identify(root: Path | None, seen: Look) -> Caller:
     if seen.chain is None:
-        return Caller("unknown", "", "the processes could not be listed")
+        return Caller("unknown", "", "the processes could not be listed", unlisted=True)
     if not any(CLAUDE.search(p.command) for p in seen.chain):
         return left_behind(seen)
     found, fleet = session_above(seen), fleet_of(root)
     if isinstance(found, str) or fleet is None:
-        return Caller("unknown", "", found if isinstance(found, str) else "fleet.json cannot be read")
+        return Caller("unknown", "", found if isinstance(found, str) else "fleet.json cannot be read", unlisted=found == UNANSWERED)
     at = Where(found[0], found[1], root, fleet)
     return place(at)._replace(orchestrator_live=orchestrator_live(at.rows, root, fleet))
 
@@ -280,3 +284,44 @@ def refusal(root: Path | None, cmd: str, args: list[str]) -> str | None:
         return None
     caller = who(root)
     return None if permitted(caller, cmd, args) else f"sdlc: `fleet.py {cmd}` is refused: {caller.line()}. {way(caller, cmd)}"
+
+
+@contextlib.contextmanager
+def waiting(seconds: int) -> Generator[None, None, None]:
+    """The listing is given this long, no more."""
+    global LIST_SECONDS  # noqa: PLW0603 - read where the listing is asked
+    before, LIST_SECONDS = LIST_SECONDS, seconds
+    try:
+        yield
+    finally:
+        LIST_SECONDS = before
+
+
+class Refused(Exception):
+    """Nothing proves whose name this command would speak in."""
+
+    def __init__(self, why: str, unlisted: bool = False) -> None:
+        super().__init__(why)
+        self.unlisted = unlisted
+
+
+def agreed(root: Path) -> str:
+    """The name the variables, the workspace and the current folder all give; "" when any of them differs or is missing."""
+    name, workspace = os.environ.get("SDLC_AGENT_NAME", ""), os.environ.get("SDLC_AGENT_WORKSPACE", "")
+    if not name or not workspace or name not in [*names_in(fleet_of(root) or {}, "agents"), "orchestrator"]:
+        return ""
+    home = root.resolve() / name
+    return name if Path(workspace).resolve() == home and under(Path.cwd().resolve(), home) else ""
+
+
+def name_of(root: Path, claimed: Callable[[], str], outsider: str) -> str:
+    """Whose name a command speaks in. The evidence decides; what the command carries is read for the owner's own terminal
+    only. A session outside the fleet speaks as `outsider` while the fleet has no live orchestrator."""
+    found = who(root)
+    if found.kind == "owner":
+        return claimed()
+    if found.kind in ("agent", "orchestrator"):
+        return found.name or found.kind
+    if found.kind == "outside" and not found.orchestrator_live:
+        return outsider
+    raise Refused(f"{found.line()}. {way(found, '')}", found.unlisted)

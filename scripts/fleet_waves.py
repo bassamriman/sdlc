@@ -72,7 +72,7 @@ def wake_reasons(root: Path, entry: dict) -> list[str]:
     gate = entry.get("gate")
     if gate and gates.current_of(load_fleet(root))[gate] == "auto":
         reasons.append(Reason(f"the {gate} gate is auto now: retry what it refused", f"gate:{gate}:{agent_head(root, name)}"))
-    elif entry["status"] == "blocked" and not gate and not entry["cannot_land_until"] and (prs := dependency_prs(root, name)):
+    elif (entry["status"] == "blocked" or entry["status"] == "waiting" and entry.get("who") != "owner") and not gate and not entry["cannot_land_until"] and (prs := dependency_prs(root, name)):
         # nothing left to wait on reads the same as never having had a dependency: prs tells them apart
         reasons.append(Reason(f"your merge dependencies landed ({prs}): /sdlc:rebase, /sdlc:check, then follow the merge rule in your brief", f"deps:{prs}"))
     if entry["status"] == "pr-open" and landed(root, name):
@@ -101,7 +101,7 @@ def wake_waiting(root: Path, current: dict, *, run: bool) -> tuple[list[str], li
         name, reasons = entry["name"], wake_reasons(root, entry)
         state = session_state(root, name)
         if entry["status"] == "in-progress" and not reasons and state in WAKEABLE:
-            reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: blocked with the reason",
+            reasons.append(Reason("your session stopped with **Status**: in-progress: /sdlc:load and resume, or save **Status**: waiting:<who> or blocked with the reason",
                                   f"stalled:{agent_head(root, name)}"))
             stalled.append(name)
         text = "Fleet orchestrator: " + "; ".join(reasons) + ". " + ending(reasons)

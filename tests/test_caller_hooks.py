@@ -2,15 +2,18 @@
 only a part of the checked files is refused. Run: python3 -m unittest discover -s tests. Python 3.9+."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import test_0hermetic  # noqa: F401  (first: the sandbox, and scripts/ on the path)
+
 # isort: split
 
 import guard
@@ -84,6 +87,96 @@ class Stash(safe.SharedRepository.__bases__[0]):
                                   "git update-ref -d refs/stash", "git reflog delete refs/stash@{0}", "git reflog expire --expire=now refs/stash"))
 
 
+class WaysOut(safe.Hooks):
+    """Every way out the refusal of a partial commit names is one an agent in a linked worktree may take."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        subprocess.run([*safe.GIT, "worktree", "add", "-q", "-b", "mine", str(self.own / "tree")], cwd=self.own, check=True,
+                       capture_output=True)
+        (self.own / "tree" / "left.txt").write_text("x\n")
+
+    def role(self, name: str) -> dict:
+        (self.home / "job" / "tmp").mkdir(parents=True, exist_ok=True)
+        return {**super().role(name), "CLAUDE_JOB_DIR": str(self.home / "job")}
+
+    def test_add_ignore_move_and_stash_pass(self) -> None:
+        self.assert_table(passes(
+            "cd tree && git add left.txt", "cd tree && git add -A", "git -C tree add left.txt", "cd tree && echo left.txt >> .gitignore",
+            "cd tree && mv left.txt $CLAUDE_JOB_DIR/tmp/", "cd tree && git stash push -u",
+        ))
+
+
+G = "git com" + "mit"
+COMMITS = (  # every one of these runs a commit
+    f"{G} -m x", f'bash -c "{G} -m x"', f"sh -c '{G} -m x'", f"zsh -c '{G} -m x'", f"eval '{G} -m x'", f"eval {G} -m x",
+    f"echo a | xargs {G} -m", f"xargs -I@ sh -c '{G} -m @'", f"find . -name a -exec {G} -m x \\;", f"find . -exec sh -c '{G} -m x' \\;",
+    f"env A=1 {G} -m x", f"nohup {G} -m x", f"time {G} -m x", f"nice -n 5 {G} -m x", f"timeout 60 {G} -m x", f"caffeinate -i {G} -m x",
+    f"nohup bash -c '{G} -m x'", f"echo $({G} -m x)", f"bash <<'E'\n{G} -m x\nE", f"cat <<'E' | bash\n{G} -m x\nE",
+    f"echo 'true; {G} -m x' | sh", f"cat > x.sh <<'E'\n{G} -m x\nE\nbash x.sh", f"cat > notes.py <<'E'\nnothing\nE\n{G} -m x",
+    f"true; {{ {G} -m x; }}", f"if true; then {G} -m x; fi",
+)
+MENTIONS = (  # and none of these does
+    f'grep -rn "{G}" scripts', f"grep -n '{G}\\|git push' a.md", f'echo "then run {G} -m x"', f"echo 'a; {G} -m x'",
+    f"rg 'x|{G}' .", f"cat > notes.py <<'E'\nfor c in ('git add -A && {G} -m x',): print(c)\nE",
+    f"cat > notes.md <<'E'\n{G} -m x\nE", f"cat <<'E' > notes.md\n{G} -m x\nE\necho done", f"python3 - <<'E'\nprint('{G}')\nE",
+    f"echo {G}", f"git log --grep='{G}'",
+)
+
+
+class WhatCommits(unittest.TestCase):
+    """The commit gate reads what a line runs, not only its outer words."""
+
+    def test_a_commit_handed_to_something_else_is_judged(self) -> None:
+        for command in COMMITS:
+            with self.subTest(command):
+                self.assertTrue(guard.commits(command))
+
+    def test_a_line_that_only_mentions_one_is_not(self) -> None:
+        for command in MENTIONS:
+            with self.subTest(command):
+                self.assertFalse(guard.commits(command))
+
+
+WRAPPED = ('bash -c "{}"', "sh -c '{}'", "eval '{}'", "echo a | xargs {}", "nohup {}", "nohup bash -c '{}'", "echo $({})")
+ASKS = {**safe.AUTO, "push": "ask", "pr": "ask", "merge": "ask", "branch_delete": "ask", "review": "off"}
+GATED = ("git push origin x", "git push origin --delete x", "git branch -D x", "gh pr create --fill", "gh pr merge 3 --squash")
+
+
+class Handed(safe.Hooks):
+    """A push, a PR, a merge and a branch delete are judged the same when something else runs them."""
+
+    def said(self, command: str, env: dict) -> tuple[str, str]:
+        event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.own), "permission_mode": "default"}
+        out = subprocess.run([sys.executable, str(safe.ROOT / "scripts" / "guard.py")], input=json.dumps(event), env=env,
+                             cwd=self.own, capture_output=True, text=True, check=False)
+        found = json.loads(out.stdout)["hookSpecificOutput"] if out.stdout.strip() else {}
+        return found.get("permissionDecision", "none"), found.get("permissionDecisionReason", "")
+
+    def same(self, role: str, commands: tuple, env: dict) -> None:
+        for command in commands:
+            plain = self.said(command, env)
+            self.assertIn(plain[0], ("deny", "ask"), f"{role}: {command}")
+            for shape in WRAPPED:
+                with self.subTest(role=role, command=shape.format(command)):
+                    self.assertEqual(self.said(shape.format(command), env), plain)
+
+    def test_a_push_to_main_and_a_forced_push_are_refused_in_the_same_words(self) -> None:
+        for role in ("agent", "orchestrator", "outside"):
+            forced = ("git push -f origin agent", "git push --force origin main")
+            self.same(role, forced if role == "outside" else ("git push origin main", *forced), self.role(role))
+
+    def test_an_ask_gate_asks_for_what_is_handed_on(self) -> None:
+        env = {**self.role("outside"), "SDLC_GATES": ",".join(f"{k}={v}" for k, v in ASKS.items())}
+        self.same("outside", GATED, env)
+
+    def test_a_merge_handed_to_a_shell_is_never_allowed_outright(self) -> None:
+        for shape in WRAPPED:
+            command = shape.format(f"gh pr merge 3 --squash --match-head-commit {'a' * 40}")
+            with self.subTest(command):
+                self.assertNotEqual(self.said(command, self.role("agent"))[0], "allow")
+
+
 class PartialCommit(green.Repo):
     def setUp(self) -> None:
         super().setUp()
@@ -107,7 +200,8 @@ class PartialCommit(green.Repo):
         for command in ("git commit -m x", "git commit -am x", "git commit a.txt -m x", "git add a.txt && git commit -m x"):
             with self.subTest(command):
                 self.assertIn("Left out: b.txt", self.problems(command))
-                self.assertIn(".git/info/exclude", self.problems(command))
+                self.assertIn(".gitignore", self.problems(command))
+                self.assertNotIn(".git/", self.problems(command))
 
     def test_at_most_three_left_out_files_are_named(self) -> None:
         for name in ("c.txt", "d.txt", "e.txt"):

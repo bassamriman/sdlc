@@ -27,7 +27,8 @@ HERMETIC = {k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}  #
 
 
 def run(script: str, *args: str, cwd: Path, stdin: dict | None = None, env: dict | None = None):
-    return subprocess.run([sys.executable, str(Path(__file__).with_name("asowner.py") if script == "fleet.py" else SCRIPTS / script), *args], cwd=cwd, text=True, capture_output=True,
+    return subprocess.run([sys.executable, str(Path(__file__).with_name("asowner.py") if script in ("fleet.py", "bus.py") else SCRIPTS / script),
+                           *(["bus.py"] if script == "bus.py" else []), *args], cwd=cwd, text=True, capture_output=True,
                           input=json.dumps(stdin) if stdin is not None else None,
                           env={**HERMETIC, "SDLC_DATA_DIR": SCRATCH_DATA, **(env or {})})
 

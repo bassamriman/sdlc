@@ -4,6 +4,8 @@ Python 3.9+."""
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +14,7 @@ from typing import NamedTuple
 
 import shellread
 import state as st
-from fleetenv import shell_strings, words_of
+from fleetenv import SPAWNS, commands, shell_strings, words_of
 
 VALUE_LETTERS = "mFCct"
 VALUE_OPTIONS = frozenset({"--message", "--file", "--reuse-message", "--reedit-message", "--author", "--date", "--fixup", "--squash",
@@ -26,7 +28,7 @@ NO_TREE = ("sdlc: the check recorded no tree a commit could hold: a file git is 
            "counts as changed, and so does a nested repository with changes of its own. Undo that, run /sdlc:check, then commit.")
 PART = """sdlc: this commit takes only a part of the checked files, a tree nobody tested. Left out: {}. Any one of:
   add them: git add <file>, or git add -A for all
-  ignore them: .gitignore or .git/info/exclude
+  ignore them: .gitignore
   move them away: to the job's temporary folder (a change to a tracked file: git stash push -u)
 Then /sdlc:check if the files changed, and commit."""
 
@@ -134,6 +136,64 @@ def hidden(command: str) -> bool:
     text, _ = shellread.without_heredocs(command)
     handed = [inner for segment, shown in shellread.segments(text) for inner in shell_strings(segment, shown)]
     return any("commit" in inner for inner in handed + shellread.substitutions(text))
+
+
+SHELL = re.compile(r"(?:ba|z|da)?sh")
+TO_A_FILE = re.compile(  # a whole line that only writes a heredoc, quoted so nothing in it runs, into a file
+    r"""(?m)^[ \t]*cat[ \t]*(?:>>?[ \t]*(?P<a>[\w./-]+)[ \t]*<<-?[ \t]*'(?P<ea>\w+)'|<<-?[ \t]*'(?P<eb>\w+)'[ \t]*>>?[ \t]*(?P<b>[\w./-]+))[ \t]*$""")
+FED = re.compile(r"""<<-?[ \t]*["']?(\w+)["']?[^\n]*\n(.*?)\n[ \t]*\1(?![\w])""", re.DOTALL)
+
+
+def without_written(command: str) -> str:
+    """The line less each body that is only written to a file which nothing later on the line names."""
+    shown, at = shellread.mask(command), 0
+    while found := TO_A_FILE.search(command, at):
+        at = found.end()
+        end = re.compile(rf"(?m)^{found['ea'] or found['eb']}$").search(command, at)
+        if end and "<<" in shown[found.start():found.end()] and os.path.basename(found["a"] or found["b"]) not in command[end.end():]:
+            command, shown = command[:at] + command[end.end():], shown[:at] + shown[end.end():]
+    return command
+
+
+def handed_on(words: list[str]) -> list[str]:
+    """The command strings these words give a shell, wherever in them the shell stands."""
+    if words[:1] == ["eval"]:
+        return [" ".join(words[1:])]
+    found = []
+    for at, word in enumerate(words):
+        if SHELL.fullmatch(os.path.basename(word)):
+            flag = next((i for i in range(at + 1, len(words)) if re.fullmatch(r"-\w*c", words[i])), None)
+            found += words[flag + 1:flag + 2] if flag else []
+    return found
+
+
+def handed(command: str) -> list[str]:
+    """Every command line this one gives something else to run: a shell's string, what a wrapper, xargs or find starts, and
+    what those give on in turn. The gates read each as they read the line itself."""
+    text = without_written(command)
+    line, _ = shellread.without_heredocs(text)
+    found: list[str] = []
+    for started, strings in commands(text):
+        words = started.words[next((i for i, w in enumerate(started.words) if w != "{"), len(started.words)):]
+        program = os.path.basename(words[0]) if words else ""
+        inner = [*strings, *handed_on(words)]
+        if SHELL.fullmatch(program) and all(w.startswith("-") for w in words[1:]):  # it reads what the line pipes or feeds it
+            inner += shellread.quoted_words(line)
+        for string in inner:
+            found += [string, *handed(string)]
+        if program in SPAWNS or program in ("git", "gh"):
+            at = next((i for i, w in enumerate(words) if os.path.basename(w) in ("git", "gh")), None)
+            found += [] if at is None else [shlex.join(words[at:])]
+    return found
+
+
+def runs_commit(command: str, written: re.Pattern) -> bool:
+    """Whether the line runs a commit: `written` finds one where a command starts, in the line or in what it hands on; quoted
+    text is data unless a shell reads it."""
+    text = without_written(command)
+    line, _ = shellread.without_heredocs(text)
+    plain = [line, *(body for _, body in FED.findall(text)), *handed(command)]
+    return any(written.search(shellread.mask(one)) for one in plain)
 
 
 def common_dir(folder: Path) -> str | None:

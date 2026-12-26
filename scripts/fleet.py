@@ -2,7 +2,7 @@
 """Multi-repo fleet: one workspace and one named Claude session per agent. Waves come from the dependency graph plus
 each workspace's saved context; status is computed, never messaged. CLI: init <fleet.json> [--root <dir>] | status [--owner] | waves |
 launch <agent|orchestrator> [--run] | relaunch <agent> [--run] | reset <agent> [--run] | rename <agent|orchestrator> [--run] |
-retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | land <PR url> | standing [status|once|run|plist] | sync."""
+retire <agent> [--delete-clone] [--run] | watch | ide <agent> | up [--run] | fanout <text> [--run] | wake <agent> [text] [--force-restart] [--run] | pause <agent> | resume <agent> | agents | view [--run] | trust [--check|--run] | prune [--done] [--run] | orchestrate [--run] [--wait <seconds>] | du | cleanup [--run] | sweep [--days n] | migrate [--run] | deps [--run] | land <PR url> | ask <question> --a .. --b .. --recommend a --meanwhile .. --unanswered .. | answer "1 a, 3 b" [--said <the owner's words>] | standing [status|once|run|plist] | sync."""
 from __future__ import annotations
 
 import json
@@ -16,6 +16,7 @@ from pathlib import Path
 
 import bus  # noqa: F401
 import caller
+import decisions
 import gates  # noqa: F401
 import trust
 import fleet_standing
@@ -98,7 +99,7 @@ STORAGE = {"du": du_report, "cleanup": cleanup_report, "sweep": sweep_report,
 
 VERBS = frozenset({"init", "status", "waves", "launch", "relaunch", "reset", "rename", "retire", "watch", "ide", "up", "fanout",
                    "fanout-wake", "wake", "pause", "resume", "agents", "view", "trust", "prune", "orchestrate", "du", "cleanup", "sweep",
-                   "migrate", "deps", "land", "standing", "sync"})
+                   "migrate", "deps", "land", "standing", "sync", "ask", "answer"})
 
 
 def relaunch_verb(root: Path, args: list[str]) -> int:
@@ -128,6 +129,8 @@ def owner_status(root: Path) -> int:
 def dispatch(root: Path, cmd: str, args: list[str]) -> int:
     if cmd == "status" and "--owner" in args:
         return owner_status(root)
+    if cmd in ("ask", "answer"):
+        return decisions.command(root, cmd, args)
     if cmd == "relaunch":
         return relaunch_verb(root, args)
     if cmd == "standing":

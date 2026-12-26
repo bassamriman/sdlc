@@ -54,9 +54,36 @@ them. A `--once` wake carries the plugin's own words, never the sender's.
 
 The hooks and this check are not a sandbox.
 
-## Later
+## What counts as a commit
 
-`bus.identity()` and the record of who asked and who answered still read the variables; they move to `caller.who()`.
+The commit gate reads what a line runs: a commit where a command starts, one handed to another shell as a string, piped or
+fed to it, or started by a wrapper, `xargs` or `find`. Quoted text is data unless a shell reads it, and so is a quoted
+heredoc that is only written to a file which the rest of the line does not name.
+
+The same reading serves the push, pull request, merge and branch delete gates: each judges the line and every command the
+line hands on. A merge handed to something else is never allowed outright.
+
+## Speaking in a name
+
+`bus.py send` and `inbox`, and `fleet.py ask` and `answer`, take the name from the same evidence (`caller.name_of`).
+
+| Caller | Speaks as |
+|---|---|
+| agent | itself, whatever it carries; it answers no question |
+| orchestrator | the orchestrator; an answer needs the owner's words (`--said`) |
+| owner's terminal | what the command carries, which can only be less than the owner; with nothing, the owner |
+| outside session, no live orchestrator | the orchestrator on the bus, a session that needs `--said` for an answer |
+| anything else | nothing |
+
+When the processes or the sessions give no answer at all, `send` and `inbox` still serve a command whose name, workspace
+and current folder agree, and the message carries `unproven`, which its reader sees: a message is only words, and a silent
+fleet is the greater harm. A question, an answer and a changing verb stay refused.
+
+`send` and `inbox` wait 5 s for the listing, the verbs 20 s.
+
+The hooks of a session (`bus.py nudge`, `deliver`, notices) run inside it, so they keep reading its own variables and never
+ask who is calling.
+`peek` and `log` only read.
 
 ## The hooks
 
@@ -97,7 +124,7 @@ sequenceDiagram
 Each commit on a line is judged by the repository it goes to (`git -C`, `cd`). A repository that was never initialised has
 no gate, so a throwaway repository commits freely; a worktree of the session's own repository without `.sdlc` is judged by
 the session's record. When a commit may hide in another shell or a substitution, the session's folder is judged too.
-Files under `.sdlc` are never counted as left out. A file that appears after the check changes the tree, so the gate asks
+Files under `.sdlc` are never counted as left out. The refusal names only ways an agent may take. A file that appears after the check changes the tree, so the gate asks
 for a new check as before.
 
 Staging keeps the check green, and a commit of what was staged passes when that is every checked file: a checked file left

@@ -13,10 +13,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_0hermetic import SCRIPTS  # first: it puts scripts/ on the path
-
+import bus
 import caller
 import fleet
+from test_0hermetic import SCRIPTS  # first: it puts scripts/ on the path
 
 SHELL = caller.Process(400, 300, "/bin/zsh -c python3 fleet.py")
 SESSION = caller.Process(300, 200, "claude bg-spare --bg-spare /tmp/x.sock")
@@ -196,6 +196,72 @@ class Delivery(Case):
             fleet.wake(self.root, ["web", "rm everything", "--once", "--run"])
         self.assertEqual(len(said), 1)
         self.assertNotIn("rm everything", said[0])
+
+
+class Speaking(Case):
+    """Whose name a message, a question or an answer carries."""
+
+    def say(self, rows, *argv: str, **env) -> tuple[int, str]:
+        out = io.StringIO()
+        with mock.patch.object(caller, "look", seen(IN_SESSION, rows)), mock.patch.object(bus, "wake_recipient"), \
+                mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(self.root), **env}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = bus.main(list(argv)) if argv[0] in ("send", "inbox") else fleet.main(list(argv))
+        return code, out.getvalue()
+
+    def agent(self) -> list:
+        return [row(self.root, "api/api", "sdlc/e/api")]
+
+    def orchestrator(self) -> list:
+        return [row(self.root, "orchestrator", "sdlc/e/orchestrator")]
+
+    def outsider(self, live: bool) -> list:
+        mine = [{"pid": 300, "cwd": "/elsewhere", "name": "mine"}]
+        return mine + [row(self.root, "orchestrator", "sdlc/e/orchestrator", pid=999)] * live
+
+    def test_a_message_carries_the_name_the_evidence_gives(self) -> None:
+        self.assertEqual(self.say(self.agent(), "send", "web", "hi", SDLC_AGENT_NAME="orchestrator")[0], 0)
+        self.assertEqual([(m["from"], m["to"]) for m in bus.all_messages(self.root)], [("api", "web")])
+
+    def test_nobody_reads_or_writes_the_bus_unproven(self) -> None:
+        for rows in ([], self.outsider(live=True)):
+            for argv in (["send", "web", "hi"], ["inbox"]):
+                with self.subTest(argv=argv, rows=rows):
+                    self.assertEqual(self.say(rows, *argv)[0], 2)
+        self.assertEqual(self.say(self.outsider(live=False), "send", "web", "hi")[0], 0)
+
+    def test_a_message_is_not_lost_when_the_listing_gives_no_answer(self) -> None:
+        mine = {"SDLC_AGENT_NAME": "api", "SDLC_AGENT_WORKSPACE": str(self.root / "api")}
+        (self.root / "api" / "api").mkdir(parents=True, exist_ok=True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root / "api" / "api")
+        self.assertEqual(self.say(None, "send", "web", "hi", **mine)[0], 0)
+        self.assertEqual([(m["from"], "unproven" in m) for m in bus.all_messages(self.root)], [("api", True)])
+        self.assertIn("api (unproven) -> web", self.say(None, "inbox", SDLC_AGENT_NAME="web",
+                                                        SDLC_AGENT_WORKSPACE=str(self.root / "web"))[1] + "\n".join(bus.lines(bus.all_messages(self.root))))
+        for env in ({**mine, "SDLC_AGENT_NAME": "web"}, {"SDLC_AGENT_NAME": "api"}, {}):
+            with self.subTest(env=env):
+                self.assertEqual(self.say(None, "send", "web", "hi", **env)[0], 2)
+        asked = ["ask", "which?", "--a", "one", "--b", "two", "--recommend", "a", "--meanwhile", "a", "--unanswered", "a"]
+        self.assertEqual(self.say(None, *asked, **mine)[0], 2)  # only words go unproven
+        self.assertEqual(self.say(None, "answer", "1 a", "--said", "1 a", **mine)[0], 2)
+
+    def test_a_message_waits_five_seconds_for_the_listing_and_no_longer(self) -> None:
+        waited = []
+        look = lambda: caller.Look(IN_SESSION, True, lambda: waited.append(caller.LIST_SECONDS))
+        with mock.patch.object(caller, "look", look), mock.patch.dict(os.environ, {"SDLC_FLEET_ROOT": str(self.root)}), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(bus.main(["send", "web", "hi"]), 2)
+        self.assertEqual((waited, caller.LIST_SECONDS), ([5], 20))
+
+    def test_an_agent_answers_no_question_whatever_it_carries(self) -> None:
+        asked = ["ask", "which store?", "--a", "one", "--b", "two", "--recommend", "a", "--meanwhile", "a", "--unanswered", "a"]
+        self.assertEqual(self.say(self.agent(), *asked)[0], 0)
+        self.assertEqual(self.say(self.agent(), "answer", "1 a", "--said", "1 a", SDLC_AGENT_NAME="orchestrator")[0], 2)
+        for rows in ([], self.outsider(live=True)):
+            self.assertEqual(self.say(rows, "answer", "1 a", "--said", "1 a")[0], 2)
+        self.assertEqual(self.say(self.orchestrator(), "answer", "1 a")[0], 2)  # without the owner's words
+        self.assertEqual(self.say(self.orchestrator(), "answer", "1 a", "--said", "1 a")[0], 0)
 
 
 class NoSwitch(unittest.TestCase):

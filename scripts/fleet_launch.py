@@ -52,12 +52,12 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
     name, epic = agent["name"], fleet["name"]
     workspace, repo = root / name, repo_dir(root, agent)
     base = fleet.get("base", "main")
-    work = ("Work through every slice of your plan without stopping between them: after each commit go straight to the next slice. "
-            "End your turn only when the brief is done, a gate is denied, or you need a decision only the human or the orchestrator can make, and say which.")
+    work = (f"Work through every slice without stopping. Never wait for a person or ask one directly: ask with python3 {Path(__file__).with_name('fleet.py')} ask, "
+            "take your recommended answer if it can be undone, and go on; never assume what cannot be undone. Save waiting:<who> only when nothing else is left.")
     where = publish_remote(root, agent)
     target = f"the remote named {where[0]} ({where[1]}; origin is the local checkout)" if where else "origin"
     remote, branch = where[0] if where else "origin", agent["branch"]
-    alone = (f"Run each gated action (git push, gh pr create, gh pr merge, branch delete) on its own as one command, with git -C {shlex.quote(str(repo))} "
+    alone = (f"Run each gated action (git push, gh pr create, gh pr merge, branch delete) on its own, with git -C {shlex.quote(str(repo))} "
              f"and no cd prefix, so the gate can approve it. Push only {branch}, only to {remote}. After a push, merge the base in (git merge origin/{base}) and "
              f"push normally: never rebase a pushed branch; a lease push is a last resort the owner runs.")
     ready = self_merges(root, fleet) or gates.merge_by(fleet, root) == "orchestrator"  # whoever merges it, a draft cannot be merged
@@ -67,13 +67,13 @@ def launch_command(root: Path, agent: dict, fleet: dict) -> str:
                 f"When every slice is done, run /sdlc:wrap, then open {pr}. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
     else:
         push = (f"{work} When every slice is done, run /sdlc:wrap, then push and open {pr}, pushing to {target} with git push -u {remote} {branch}; the push and PR gates ask the human, "
-                "so wait for that approval and never work around a denial. As soon as you learn the PR merged, run /sdlc:pr done without asking (it cleans up and reports done to the orchestrator).")
+                "a denial is final: save blocked:<gate>, never work around it. As soon as you learn the PR merged, run /sdlc:pr done without asking.")
     prompt = (f"You are fleet agent {name} of epic {epic}.{start_contract(root, agent, fleet)} {push} {alone} {merge_rule(root, fleet)} Start with /sdlc:init; then /sdlc:load if .sdlc/context.md exists, "
               f"otherwise read {workspace / 'BRIEF.md'} and start with /sdlc:orient. "
               "If the brief is ambiguous or touches stored data, run /sdlc:clarify and put its questions to the orchestrator over the bus before planning; "
               "when a test or command fails for a reason you cannot see in one look, run /sdlc:debug instead of retrying. "
               f"Read {shared_dir(root)} (the epic's resources: design, spec, contracts, decisions) "
-              f"before deciding anything, and ask the orchestrator over the bus to change it. To change only your status or PR url (blocked, pr-open, done), run "
+              f"before deciding anything, and ask the orchestrator over the bus to change it. To change only status or PR url, run "
               f"python3 {Path(__file__).with_name('state.py')} status <value> [--pr <url>] instead of /sdlc:save. Run /sdlc:save before you stop.")
     env = " ".join(f"{k}={shlex.quote(v)}" for k, v in agent_env(root, agent, fleet).items())
     return f"cd {shlex.quote(str(repo))} && {env} claude --bg{session_flags(root, name, fleet)} {shlex.quote(prompt)}"
@@ -104,8 +104,8 @@ def orchestrator_command(root: Path, fleet: dict) -> str:
     workspace = root / bus.ORCHESTRATOR
     env = pin_orchestrator(root, fleet)
     prompt = (f"You are the orchestrator of epic {fleet['name']} at {root}. You own {shared_dir(root)}, the epic's resources (design, spec, "
-              f"contracts, decisions): read it to split the epic, keep it current. Run /sdlc:orchestrate and keep going until every agent is done "
-              f"or you are blocked on a human; /sdlc:save before you stop.")
+              f"contracts, decisions): keep them current. Run /sdlc:orchestrate until every agent is done; what only the owner decides goes to "
+              f"fleet.py ask, never wait for them. /sdlc:save before you stop.")
     pairs = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
     return f"cd {shlex.quote(str(workspace))} && {pairs} claude --bg{session_flags(root, bus.ORCHESTRATOR, fleet)} {shlex.quote(prompt)}"
 
