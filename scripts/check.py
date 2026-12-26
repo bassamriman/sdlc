@@ -19,7 +19,7 @@ import gates
 import guard
 import perf
 import state as st
-from check_queue import Turn, acquire_slot, read_holder, slot_limit
+from check_queue import POLL_S, WAIT_REPEAT_S, Turn, acquire_slot, read_holder, slot_limit
 
 
 MISSING_TOOL = re.compile(r"command not found|Failed to spawn|No such file or directory: '[^']+'|not found in PATH|is not recognized", re.I)
@@ -332,7 +332,7 @@ def check_folder(root) -> Path:
     return folder
 
 
-NESTED = "SDLC_CHECK_CLONE"  # inherited by the steps: a check they run in this clone does not wait for its own parent
+NESTED = "SDLC_CHECK_NESTED"  # inherited by the steps: a check they run waits for no clone, or two could wait for each other
 
 
 def clock(since) -> str:
@@ -342,44 +342,48 @@ def clock(since) -> str:
 @contextlib.contextmanager
 def one_in_clone(root):
     """One check per clone: a second one waits here and takes no place for a slot. Yields whether it waited."""
-    if os.environ.get(NESTED) == str(root):
+    if os.environ.get(NESTED) or os.environ.get(HELD):
         yield False
         return
     lock = check_folder(root) / RUNNING
     with lock.open("a") as handle:
-        waited = False
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            first = read_holder(lock)
-            named = f" since {clock(first['since'])} (pid {first['pid']})" if {"pid", "since"} <= first.keys() else ""
-            print(f"WAIT: a check is running in this clone{named}", flush=True)
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            waited = True
+        said = None
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if said is None or time.monotonic() - said >= WAIT_REPEAT_S:
+                    first = read_holder(lock)
+                    known = type(first.get("pid")) is int and type(first.get("since")) is float
+                    named = f" since {clock(first['since'])} (pid {first['pid']})" if known else ""
+                    print(f"WAIT: a check is running in this clone{named}", flush=True)
+                    said = time.monotonic()
+                time.sleep(POLL_S)
         write_holder(handle, {"pid": os.getpid(), "since": time.time()})
-        os.environ[NESTED] = str(root)
+        os.environ[NESTED] = "1"
         try:
-            yield waited
+            yield said is not None
         finally:
             os.environ.pop(NESTED, None)
 
 
-def speaks_for(root, result: dict) -> bool:
-    """Whether an earlier run's answer holds now: the same definition and base, and for a green one the record of this tree,
-    for a red one the very tree it ran on."""
-    current = st.definition(root)
-    if isinstance(current, str) or result.get("code") is None or result.get("definition") != st.fingerprint(current):
+def speaks_for(root, result: dict, arrived: int) -> bool:
+    """Whether the answer of a run that ended since `arrived` holds now: the same definition and base, and for a green one the
+    record of this tree, for a red one a step that failed on the very tree."""
+    code, finished, current = result.get("code"), result.get("finished"), st.definition(root)
+    if isinstance(current, str) or type(code) is not int or code not in (0, 1) or type(finished) is not int or finished <= arrived:
         return False
-    if result.get("base") != st.base_tip(st.load(str(root)), str(root)):
+    if result.get("definition") != st.fingerprint(current) or result.get("base") != st.base_tip(st.load(str(root)), str(root)):
         return False
-    return recorded_green(root) if result["code"] == 0 else result.get("tree") == st.tree_hash(str(root))
+    return recorded_green(root) if code == 0 else bool(result.get("failed")) and result.get("tree") == st.tree_hash(str(root))
 
 
-def passed_on(root) -> int | None:
+def passed_on(root, arrived: int) -> int | None:
     """Print the answer of the check this one waited for and return its exit code; None when this one has to run."""
     result = read_holder(check_folder(root) / RESULT)  # a run that died left none
     try:
-        if not speaks_for(root, result):
+        if not speaks_for(root, result, arrived):
             return None
     except st.GitError:
         return None  # its own run says what git said
@@ -397,7 +401,7 @@ def announced(root):
     said = Tee(sys.stdout)
     with contextlib.redirect_stdout(said):
         yield ran
-    st.replace(folder / RESULT, json.dumps({**ran, "lines": "".join(said.said)}))
+    st.replace(folder / RESULT, json.dumps({**ran, "finished": time.time_ns(), "lines": "".join(said.said)}))
 
 
 def wait_for_running(root) -> tuple[bool, dict]:
@@ -459,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     arrived = time.time_ns()  # kept through a wait for this clone, so being polite sends nobody to the end of the queue
     with one_in_clone(root) as waited:
-        if waited and (code := passed_on(root)) is not None:
+        if waited and (code := passed_on(root, arrived)) is not None:
             return code
         with announced(root) as ran:
             ran.update(arrived=arrived, since=time.time())
@@ -496,6 +500,7 @@ def gate(root, stack: dict, ran: dict) -> int:
             return moved(before, root)
 
         def failed() -> None:
+            ran["failed"] = True  # a step said no: the one red another check may take
             try:
                 st.forget_green(before[0], str(root))
             except st.RecordError as exc:

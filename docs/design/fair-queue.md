@@ -15,7 +15,10 @@ The waiter holds an exclusive lock on it for as long as it waits. Only the first
   which is why no start time is compared here (the slot's holder record still needs it, for a process group).
 - Hung: a waiter touches its file at every look. One seen untouched for `STALE_S` by the looker's own monotonic clock is
   passed over; it keeps its file and its place for when it moves.
-- A crash at any point leaves at most an unheld file, which the next look removes. No daemon, no counter, no second lock.
+- A crash at any point leaves at most an unheld place, which the next look removes, or a `.new-<pid>` file nobody reads.
+  No daemon, no counter, no second lock.
+- Only regular files named `wait-<n>-<n>-<n>.lock` are places; anything else in the folder is passed by. What a holder or
+  place file says is cut to printable text before it is printed.
 
 The slot's lock stays the truth: the queue only says who tries for it, so two checks never share a slot.
 
@@ -72,10 +75,12 @@ sequenceDiagram
     end
 ```
 
-`speaks_for` is the one rule: same definition and base; green by the record (`recorded_green`, as `--wait` reads it), red only on
-the very tree it ran on, and passed on with its output. A check run by the steps of this clone's own check does not wait
-(`SDLC_CHECK_CLONE`). An older copy holds the file shared: each waits for the other, and its result, which names no
-definition or base, is never taken.
+`speaks_for` is the one rule. The run must have ended after the second arrived, with the same definition and base; green by
+the record (`recorded_green`, as `--wait` reads it), red only when a step or perf failed on the very tree, and passed on with its
+output. A tree that changed, a record that could not be written or a tool that is missing is not passed on. The `WAIT:` line
+repeats every 60 s. A check run by any check's steps waits for no clone (`SDLC_CHECK_NESTED`, or a held slot): two could
+otherwise wait for each other. An older copy holds the file shared: each waits for the other, and its result is never taken.
+A first check that is stopped but alive keeps the second waiting; the line names its pid.
 
 The second holds no place for a slot while it waits, so a slot the first frees goes to whoever is queued then. Its arrival time
 puts it before everybody who came after it from there on.

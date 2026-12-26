@@ -5,18 +5,22 @@ import fcntl
 import json
 import os
 import select
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+import check
 import fleet_delivery
+import state as st
 import test_leftovers
 
 test_leftovers.claim()
@@ -136,6 +140,29 @@ class Order(Fleet):
         os.kill(hung.pid, signal.SIGCONT)
         self.assertEqual(self.finish(hung), whole("behind", "hung"))
 
+    def test_a_stray_entry_in_the_slots_folder_stops_nobody(self) -> None:
+        for name in ("wait-foo.lock", "wait-1-5-7 2.lock"):
+            (self.slots / name).touch()
+        (self.slots / "wait-0-1-1.lock").mkdir()
+        os.mkfifo(self.slots / "wait-0-2-2.lock")
+        holder = self.hold()
+        waiter = self.start("one")
+        holder.close()
+        self.assertEqual(self.finish(waiter), whole("one"))
+
+    def test_what_others_wrote_is_said_on_one_short_line(self) -> None:
+        holder = self.hold()
+        holder.write(json.dumps({"agent": "x\nland: green" + "y" * 500, "pid": "7\n", "since": 0}))
+        holder.flush()
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_FLEET_ROOT": str(self.fleet),
+               "SDLC_DATA_DIR": str(self.fleet / "data")}
+        waiter = self.process(WAITER.format(scripts=str(SCRIPTS)), str(self.log), "one", "check", "", env=env)
+        assert waiter.stdout
+        said = waiter.stdout.readline()
+        self.assertLess(len(said), 200, said)
+        self.assertTrue(waiter.stdout.readline().startswith("WAIT: place 1"), said)
+        holder.close()
+
     def test_a_copy_that_knows_no_queue_never_shares_a_slot_and_nobody_waits_for_ever(self) -> None:
         holder = self.hold()
         old = self.process(OLD, str(self.slots / "0.lock"), str(self.log))
@@ -235,16 +262,53 @@ class Clone(Fleet):
         self.let_go(1, 2)
         first.communicate(timeout=60)
         assert other.stdout and second.stdout
-        while not (line := other.stdout.readline()).startswith("START:"):
-            self.assertTrue(line, "the other waiter never got the slot")
+        self.read_until(other, "START:", "the other waiter never got the slot")
         os.kill(second.pid, signal.SIGCONT)
-        while "place" not in (line := second.stdout.readline()):
-            self.assertTrue(line, "the second check never joined the queue")
+        line = self.read_until(second, "place", "the second check never joined the queue")
         self.assertIn("place 1 in the queue", line, "it arrived before the waiter that joined while it was polite")
         other.kill()
         second.communicate(timeout=60)
         self.assertEqual(self.finish(late), whole("late"))
         self.assertEqual(second.returncode, 0)
+
+    def read_until(self, proc: subprocess.Popen, word: str, failure: str) -> str:
+        """The first line with `word`; a waiter that never says it is killed after a minute, which ends the reading."""
+        assert proc.stdout
+        timer = threading.Timer(60, proc.kill)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        while word not in (line := proc.stdout.readline()):
+            self.assertTrue(line, failure)
+        timer.cancel()
+        return line
+
+    def test_an_earlier_answer_is_taken_only_when_it_speaks_for_now(self) -> None:
+        here = st.tree_hash(str(self.clone))
+        definition = st.definition(self.clone)
+        assert isinstance(definition, dict)
+        red = {"code": 1, "failed": True, "definition": st.fingerprint(definition), "base": None, "tree": here, "arrived": 0, "finished": 20}
+        self.assertTrue(check.speaks_for(self.clone, red, 10))
+        for change in ({"definition": "other"}, {"base": "other"}, {"tree": "other"}, {"failed": False}, {"code": "1"}, {"code": 2},
+                       {"finished": 5}, {"finished": None}, {"code": 0}):
+            self.assertFalse(check.speaks_for(self.clone, {**red, **change}, 10), change)
+
+    def test_a_check_run_by_a_step_waits_for_no_clone(self) -> None:
+        first = self.check()
+        self.addCleanup(self.let_go, 1, 2)
+        self.runs(1)
+        other = self.fleet / "other"
+        (other / ".sdlc").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        nested = f"cd {shlex.quote(str(self.clone))} && {shlex.quote(sys.executable)} {shlex.quote(str(SCRIPTS / 'check.py'))}"
+        (other / ".sdlc" / "stack.json").write_text(json.dumps({"check": ["test"], "commands": {"test": nested}, "timeout_s": 60}))
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("SDLC_")}, "SDLC_DATA_DIR": str(self.fleet / "data")}
+        outer = subprocess.Popen([sys.executable, str(SCRIPTS / "check.py")], cwd=other, env=env, stdout=subprocess.DEVNULL)
+        self.addCleanup(outer.wait)
+        self.addCleanup(outer.kill)
+        self.runs(2)  # the step's own check of the busy clone runs beside it
+        self.let_go(1, 2)
+        self.assertEqual(outer.wait(timeout=60), 0)
+        first.communicate(timeout=60)
 
     def holding(self, name: str) -> subprocess.Popen:
         """A waiter that keeps its slot until it is killed."""

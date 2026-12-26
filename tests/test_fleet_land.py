@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -153,7 +154,8 @@ class Verdict(Land):
             handle.close()
             sleep(seconds)
 
-        with unittest.mock.patch.object(check_queue.time, "sleep", release):
+        clock = types.SimpleNamespace(**{name: getattr(time, name) for name in ("monotonic", "time", "time_ns", "localtime", "strftime")}, sleep=release)
+        with unittest.mock.patch.object(check_queue, "time", clock):  # its name, not the module: subprocess sleeps too
             code, out = self.land()
         self.assertEqual(code, 0, out)
         return out

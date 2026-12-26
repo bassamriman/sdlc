@@ -8,12 +8,14 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
 RANKS = {"land": 0, "check": 1}
+PLACE = re.compile(r"wait-\d+-\d+-\d+\.lock")
 WAIT_REPEAT_S = 60
 HEAD_POLL_S = 0.1  # the first in line looks often, so an older copy that looks once a second rarely gets there first
 POLL_S = 0.5
@@ -51,12 +53,18 @@ def try_lock(path: Path):
         return None
 
 
+def said_of(value) -> str:
+    """A field of a file others write, fit for one line of output."""
+    return "".join(c for c in str(value) if c.isprintable())[:60]
+
+
 def held_by(folder: Path, slot: int) -> str:
     holder = read_holder(folder / f"{slot}.lock")
     since = holder.get("since")
     if type(since) not in (int, float):
         return f"slot {slot} is held by an unknown agent"
-    return f"slot {slot} is held by {holder.get('agent')} since {time.strftime('%H:%M', time.localtime(since))} (pid {holder.get('pid')})"
+    at = time.strftime("%H:%M", time.localtime(since))
+    return f"slot {slot} is held by {said_of(holder.get('agent'))} since {at} (pid {said_of(holder.get('pid'))})"
 
 
 def order_of(path: Path) -> tuple[int, ...]:
@@ -72,8 +80,8 @@ def abandoned(path: Path) -> bool:
             path.unlink()
     except BlockingIOError:
         return False
-    except FileNotFoundError:
-        pass
+    except OSError:
+        pass  # gone, or nothing that can be read: it is nobody's turn
     return True
 
 
@@ -112,7 +120,8 @@ class Place:
         """The places before this one whose owners are alive and moving, first first; this one is touched on the way."""
         os.utime(self.handle.fileno())
         mine = order_of(self.path)
-        before = sorted((p for p in self.folder.glob("wait-*.lock") if order_of(p) < mine), key=order_of)
+        places = (p for p in self.folder.glob("wait-*.lock") if PLACE.fullmatch(p.name) and p.is_file())  # not a stray entry
+        before = sorted((p for p in places if order_of(p) < mine), key=order_of)
         return [p for p in before if not abandoned(p) and self.moving(p)]
 
     def leave(self) -> None:
@@ -129,7 +138,7 @@ def place_line(ahead: list[Path]) -> str:
     if not ahead:
         return "WAIT: place 1 in the queue, next to run"
     others = [read_holder(path) for path in ahead]
-    named = ", ".join(f"{o.get('waits')} of {o.get('agent')} (pid {o.get('pid')})" for o in others)
+    named = ", ".join(f"{said_of(o.get('waits'))} of {said_of(o.get('agent'))} (pid {said_of(o.get('pid'))})" for o in others)
     return f"WAIT: place {len(ahead) + 1} in the queue, behind {named}"
 
 
